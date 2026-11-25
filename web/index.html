@@ -67,7 +67,7 @@
         "name": "__APP_TITLE__",
         "alternateName": ["NanoCell", "NanoCell CSV", "nanocell-csv"],
         "url": "https://nanocell-csv.com/",
-        "installUrl": "https://nanocell-csv.com/app/home.html",
+        "installUrl": "https://nanocell-csv.com/app/",
         "applicationCategory": "DeveloperApplication",
         "applicationSubCategory": "CSV & Delimited Text Editor",
         "operatingSystem": "All (Web, Windows, macOS, Linux, ChromeOS)",
@@ -181,10 +181,10 @@
       </a>
     </div>
     <div class="nav_element hide_phone" id="test-browser-nav">
-      <a class="btn btn-secondary" href="/app/home.html" target="_blank" rel="noopener">Open in Browser</a>
+      <a class="btn btn-secondary" href="/app/" target="_blank" rel="noopener">Open in Browser</a>
     </div>
     <div class="nav_element" id="install">
-      <a id="install-btn" class="btn btn-outline-green" href="/app/home.html" target="_blank" rel="noopener" role="button">Install</a>
+      <a id="install-btn" class="btn btn-outline-green" href="/app/" target="_blank" rel="noopener" role="button">Install</a>
     </div>
   </nav>
   <main id="container">
@@ -206,10 +206,10 @@
         </p>
 
         <div class="hero-cta-group">
-          <a class="btn btn-primary btn-lg" href="/app/home.html" target="_blank" rel="noopener">
+          <a class="btn btn-primary btn-lg" href="/app/" target="_blank" rel="noopener">
             Launch Editor in Browser &rarr;
           </a>
-          <a class="btn btn-secondary btn-lg" href="/app/home.html?sample=base-sample.csv" target="_blank" rel="noopener">
+          <a class="btn btn-secondary btn-lg" href="/app/?sample=base-sample.csv" target="_blank" rel="noopener">
             Test NanoCell with Sample Data
           </a>
         </div>
@@ -220,7 +220,7 @@
       </div>
 
       <div id="screenshots">
-        <a class="hero-window-frame" href="/app/home.html?sample=base-sample.csv" target="_blank" rel="noopener" aria-label="Launch NanoCell CSV Editor with Sample Data">
+        <a class="hero-window-frame" href="/app/?sample=base-sample.csv" target="_blank" rel="noopener" aria-label="Launch NanoCell CSV Editor with Sample Data">
           <div class="hero-window-bar">
             <div class="window-dots" aria-hidden="true">
               <span></span><span></span><span></span>
@@ -641,7 +641,7 @@
           <h2>Ready to Edit CSVs Without Fear?</h2>
           <p>Launch NanoCell directly in your browser right now. Zero sign-up, zero telemetry, 100% local execution.</p>
           <div class="cta-actions">
-            <a class="btn btn-primary btn-lg" href="/app/home.html" target="_blank" rel="noopener">
+            <a class="btn btn-primary btn-lg" href="/app/" target="_blank" rel="noopener">
               Launch NanoCell CSV Editor &rarr;
             </a>
           </div>
@@ -671,7 +671,7 @@
 
           <div class="footer-col">
             <strong>Product</strong>
-            <a href="/app/home.html" target="_blank" rel="noopener">Launch Web App</a>
+            <a href="/app/" target="_blank" rel="noopener">Launch Web App</a>
             <a href="#why-nanocell">Why NanoCell</a>
             <a href="#features">Features</a>
             <a href="#essentials">Power Tools</a>
@@ -731,7 +731,7 @@
 
     pwa.subscribe((state) => {
       if (state.isStandalone) {
-        window.location.replace('/app/home.html');
+        window.location.replace('/app/');
         return;
       }
       if (!installButton) return;
@@ -739,7 +739,7 @@
       if (state.status === 'installed') {
         if (testBrowserNav) testBrowserNav.style.display = '';
         installButton.removeAttribute('aria-disabled');
-        installButton.setAttribute('href', '/app/home.html');
+        installButton.setAttribute('href', '/app/');
         installButton.setAttribute('target', '_blank');
         installButton.setAttribute('rel', 'noopener');
         installButton.classList.remove('isMobileDnld');
@@ -785,7 +785,7 @@
 
       const outcome = await pwa.promptInstall();
       if (outcome === 'accepted') {
-        window.location.replace('/app/home.html');
+        window.location.replace('/app/');
       } else if (outcome === 'manual') {
         showWebInstallHint();
       }

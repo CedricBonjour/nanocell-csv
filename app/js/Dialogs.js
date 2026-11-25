@@ -1,10 +1,12 @@
 /**
  * @file app/js/Dialogs.js
- * Modal dialog manager (#dialog), Settings dialog, and About dialog (<ui-about>).
+ * Modal dialog manager (#dialog), Settings dialog, About dialog (<ui-about>),
+ * and Cell Preview / Editor layover dialog (<ui-cell-dialog>).
  */
 
-import { getSheet, getCsvHandle, Setting, settings, pwa, getNewIssueUrl } from './state.js';
-import { defineEl, bindOverlayKeys, getFocusableElements, copyToClipboard } from './utils.js';
+import { dom, getSheet, getCsvHandle, Setting, settings, pwa, getNewIssueUrl, env } from './state.js';
+import { defineEl, bindOverlayKeys, getFocusableElements, copyToClipboard, formatThousands, getTodayIsoDate, clamp } from './utils.js';
+import { QUOTED_EMPTY_CELL, displayCellValue, isUrl } from '../core/Dataframe.js';
 import { Glyph } from './Glyph.js';
 import { BoolInput, ListInput, NumInput, TagInput } from './Control.js';
 import { Notification } from './Notification.js';
@@ -26,6 +28,7 @@ export class DialogManager {
 
   static open(element, { closeButton = true, autoFocus = true } = {}) {
     this.close();
+    dom.cellDialog?.close();
     document.activeElement?.blur();
     getSheet().finder.close();
 
@@ -49,9 +52,11 @@ export class DialogManager {
   }
 
   static close() {
+    const wasOpen = this.isBusy;
     this.container.lastFocused = null;
     this.container.innerHTML = '';
     this.container.className = '';
+    if (wasOpen) getSheet()?._syncDormantEditor?.();
   }
 
   static get isBusy() { return this.container.children.length > 0; }
@@ -364,3 +369,365 @@ export class AboutDialog extends HTMLElement {
 }
 
 defineEl('ui-about', AboutDialog);
+
+// --- Cell Viewer & Editor Dialog (<ui-cell-dialog>) ---
+
+const LOCK_LABELS = {
+  'view-only': 'View-only',
+  loading: 'Loading...',
+  'read-only': 'Read-only',
+  filter: 'Filtered (locked)',
+};
+
+export class CellDialog extends HTMLElement {
+  constructor() {
+    super();
+    this._initialized = false;
+    this._savedValue = '';
+  }
+
+  get isOpen() { return this.classList.contains('open'); }
+
+  connectedCallback() {
+    if (this._initialized) return;
+    this._initialized = true;
+
+    this.setAttribute('role', 'dialog');
+    this.setAttribute('aria-modal', 'true');
+    this.setAttribute('aria-label', 'Cell viewer and editor');
+
+    this.innerHTML = `
+      <div class="cell-dialog-backdrop"></div>
+      <div class="cell-dialog-modal floating-panel">
+        <div class="cell-dialog-header">
+          <div class="cell-dialog-meta">
+            <span class="cell-dialog-title truncate"></span>
+            <div class="cell-dialog-badges">
+              <span class="validation-badge cell-dialog-rows-badge hidden"></span>
+              <span class="validation-badge cell-dialog-chars-badge hidden"></span>
+              <span class="validation-badge cell-dialog-lock-badge hidden"></span>
+              <a class="cell-dialog-url-link hidden" target="_blank" rel="noopener noreferrer" title="Open URL in new tab">Open link &#8599;</a>
+            </div>
+          </div>
+          <ui-glyph icon="off" variant="close" class="cell-dialog-close" title="Close (Esc)"></ui-glyph>
+        </div>
+        <div class="cell-dialog-body">
+          <textarea class="cell-dialog-textarea" spellcheck="false" aria-label="Cell value"></textarea>
+        </div>
+        <div class="cell-dialog-footer">
+          <div class="cell-dialog-actions">
+            <ui-glyph icon="copy" class="cell-dialog-copy" title="Copy to clipboard"></ui-glyph>
+            <ui-glyph icon="paste" class="cell-dialog-paste" title="Paste from clipboard"></ui-glyph>
+            <ui-glyph icon="on" variant="accept" class="cell-dialog-save" title="Apply changes (${env.isMac ? '⌘↵' : 'Ctrl+Enter'})"></ui-glyph>
+          </div>
+          <div class="cell-dialog-hints"></div>
+        </div>
+      </div>
+    `;
+    this.classList.toggle('open', false);
+
+    this.backdropEl = this.querySelector('.cell-dialog-backdrop');
+    this.titleEl = this.querySelector('.cell-dialog-title');
+    this.rowsBadgeEl = this.querySelector('.cell-dialog-rows-badge');
+    this.charsBadgeEl = this.querySelector('.cell-dialog-chars-badge');
+    this.lockBadgeEl = this.querySelector('.cell-dialog-lock-badge');
+    this.urlLinkEl = this.querySelector('.cell-dialog-url-link');
+    this.closeBtn = this.querySelector('.cell-dialog-close');
+    this.textareaEl = this.querySelector('.cell-dialog-textarea');
+    this.copyBtn = this.querySelector('.cell-dialog-copy');
+    this.pasteBtn = this.querySelector('.cell-dialog-paste');
+    this.saveBtn = this.querySelector('.cell-dialog-save');
+    this.hintsEl = this.querySelector('.cell-dialog-hints');
+
+    this.backdropEl.addEventListener('click', () => this.close());
+    this.closeBtn.addEventListener('click', () => this.close());
+    this.textareaEl.addEventListener('input', () => this._onTextInput());
+    this.copyBtn.addEventListener('click', () => this.handleCopy());
+    this.pasteBtn.addEventListener('click', () => this.handlePasteButton());
+    this.saveBtn.addEventListener('click', () => this.applyEdit());
+
+    this.handleOverlayKey = bindOverlayKeys(this, {
+      onEscape: () => this.close(),
+      getFocusables: () => this.getFocusableElements(),
+      resumeFocus: false,
+    });
+
+    this.addEventListener('keydown', (event) => this._handleKeyDown(event));
+  }
+
+  getFocusableElements() {
+    const list = [
+      this.textareaEl,
+      this.urlLinkEl,
+      this.copyBtn,
+      this.pasteBtn,
+      this.saveBtn,
+      this.closeBtn,
+    ];
+    return list.filter(el => el && !el.disabled && !el.hidden && !el.classList.contains('hidden'));
+  }
+
+  _getRawCellValue(sheet = getSheet()) {
+    if (!sheet) return '';
+    const actualY = sheet.getRowIndex(sheet.y);
+    return (actualY >= 0 && actualY < sheet.df.height) ? sheet.df.get(sheet.x, actualY) : '';
+  }
+
+  _updateStats(text, isQuotedEmpty = false) {
+    const str = String(text ?? '');
+    if (str.includes('\n')) {
+      const rowCount = str.split('\n').length;
+      this.rowsBadgeEl.textContent = `${formatThousands(rowCount)} rows`;
+      this.rowsBadgeEl.classList.remove('hidden');
+    } else {
+      this.rowsBadgeEl.classList.add('hidden');
+    }
+
+    if (str.length > 0) {
+      this.charsBadgeEl.textContent = `${formatThousands(str.length)} chars`;
+      this.charsBadgeEl.classList.remove('hidden');
+    } else if (isQuotedEmpty && settings.preserveQuotedEmpty) {
+      this.charsBadgeEl.textContent = '""';
+      this.charsBadgeEl.classList.remove('hidden');
+    } else {
+      this.charsBadgeEl.classList.add('hidden');
+    }
+
+    const trimmed = str.trim();
+    if (isUrl(trimmed)) {
+      this.urlLinkEl.href = trimmed;
+      this.urlLinkEl.classList.remove('hidden');
+    } else {
+      this.urlLinkEl.removeAttribute('href');
+      this.urlLinkEl.classList.add('hidden');
+    }
+  }
+
+  _updateDirtyState(sheet = getSheet()) {
+    const lockReason = sheet?.lockReason ?? null;
+    const locked = lockReason !== null;
+    const isDirty = !locked && this.textareaEl.value !== this._savedValue;
+    this.saveBtn.disabled = locked || !isDirty;
+    this.saveBtn.label = locked
+      ? `Apply disabled (${LOCK_LABELS[lockReason] || 'locked'})`
+      : (isDirty ? `Apply changes (${env.isMac ? '⌘↵' : 'Ctrl+Enter'})` : 'No unsaved changes');
+  }
+
+  _onTextInput() {
+    const raw = this._getRawCellValue();
+    this._updateStats(this.textareaEl.value, raw === QUOTED_EMPTY_CELL && this.textareaEl.value === '');
+    this._updateDirtyState();
+  }
+
+  _updateFooterHints(locked) {
+    const mod = env.isMac ? '⌘' : 'Ctrl+';
+    const alt = env.isMac ? '⌥' : 'Alt+';
+    if (locked) {
+      this.hintsEl.innerHTML = `
+        <span><kbd>${alt}&larr;&uarr;&darr;&rarr;</kbd> Step Cell</span>
+        <span><kbd>Esc</kbd> Close</span>
+      `;
+    } else {
+      this.hintsEl.innerHTML = `
+        <span><kbd>${mod}&crarr;</kbd> Save &amp; Close</span>
+        <span><kbd>${alt}&larr;&uarr;&darr;&rarr;</kbd> Save &amp; Step</span>
+        <span><kbd>Esc</kbd> Close</span>
+      `;
+    }
+  }
+
+  syncFromSheet({ draftValue } = {}) {
+    const sheet = getSheet();
+    if (!sheet) return;
+
+    const actualY = sheet.getRowIndex(sheet.y);
+    const colNum = sheet.x + 1;
+    const rowNum = actualY >= 0 ? actualY + 1 : sheet.y + 1;
+    const headerVal = (sheet.hasHeader && sheet.df.height > 0)
+      ? displayCellValue(sheet.df.get(sheet.x, 0)).trim()
+      : '';
+    const coordStr = `${colNum}:${rowNum}`;
+    const fullTitle = headerVal ? `${coordStr} · ${headerVal}` : `Cell ${coordStr}`;
+    this.titleEl.textContent = fullTitle;
+    this.titleEl.title = fullTitle;
+
+    const lockReason = sheet.lockReason;
+    const locked = lockReason !== null;
+    if (locked) {
+      this.lockBadgeEl.textContent = LOCK_LABELS[lockReason] || 'Locked';
+      this.lockBadgeEl.classList.remove('hidden');
+    } else {
+      this.lockBadgeEl.classList.add('hidden');
+    }
+
+    this.pasteBtn.disabled = locked;
+    this.pasteBtn.label = locked ? `Paste disabled (${LOCK_LABELS[lockReason] || 'locked'})` : 'Paste from clipboard';
+
+    const raw = this._getRawCellValue(sheet);
+    const isQuotedEmpty = raw === QUOTED_EMPTY_CELL;
+    const displayVal = displayCellValue(raw);
+    this._savedValue = displayVal;
+
+    this.textareaEl.readOnly = locked;
+    this.textareaEl.value = draftValue !== undefined ? String(draftValue) : displayVal;
+    this.textareaEl.placeholder = (isQuotedEmpty && settings.preserveQuotedEmpty)
+      ? 'Empty string ("")'
+      : 'Empty cell';
+
+    this._updateStats(this.textareaEl.value, isQuotedEmpty && this.textareaEl.value === '');
+    this._updateDirtyState(sheet);
+    this._updateFooterHints(locked);
+  }
+
+  applyEdit(closeAfter = false) {
+    const sheet = getSheet();
+    if (!sheet || sheet.warnIfLocked('Edit Cell')) return;
+    const nextValue = this.textareaEl.value;
+    if (nextValue !== this._savedValue) {
+      sheet.editSelection(nextValue);
+      sheet.refresh();
+      this._savedValue = nextValue;
+    }
+    if (closeAfter) {
+      this.close();
+      return;
+    }
+    this._updateDirtyState(sheet);
+    Notification.quick('Cell saved');
+    if (!env.isMobile || document.activeElement === this.saveBtn) {
+      this.textareaEl.focus();
+    }
+  }
+
+  async handleCopy() {
+    const ok = await copyToClipboard(this.textareaEl.value);
+    if (ok) {
+      this.copyBtn.flash('on', 1200);
+      Notification.quick('Copied to clipboard');
+    } else {
+      Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
+    }
+  }
+
+  async handlePasteButton() {
+    const sheet = getSheet();
+    if (!sheet || sheet.warnIfLocked('Paste')) return;
+
+    try {
+      const clip = globalThis.navigator?.clipboard;
+      if (typeof clip?.readText !== 'function') throw new Error('Clipboard read unavailable');
+      const text = await clip.readText();
+      const start = this.textareaEl.selectionStart ?? this.textareaEl.value.length;
+      const end = this.textareaEl.selectionEnd ?? start;
+      this.textareaEl.setRangeText(text, start, end, 'end');
+      this._onTextInput();
+      this.textareaEl.focus();
+      this.pasteBtn.flash('on', 1200);
+    } catch {
+      this.textareaEl.focus();
+      Notification.info(`Use ${env.isMac ? '⌘V' : 'Ctrl+V'} to paste from clipboard.`, 'Clipboard');
+    }
+  }
+
+  _stepCell(key) {
+    const sheet = getSheet();
+    if (!sheet) return;
+    const maxX = Math.max(0, sheet.df.width - 1);
+    const maxY = Math.max(0, sheet.rowCount - 1);
+    let nx = sheet.x;
+    let ny = sheet.y;
+    if (key === 'ARROWUP') ny = Math.max(0, ny - 1);
+    else if (key === 'ARROWDOWN') ny = Math.min(maxY, ny + 1);
+    else if (key === 'ARROWLEFT') nx = Math.max(0, nx - 1);
+    else if (key === 'ARROWRIGHT') nx = Math.min(maxX, nx + 1);
+
+    if (!sheet.df.lock && this.textareaEl.value !== this._savedValue) {
+      sheet.editSelection(this.textareaEl.value);
+      sheet.refresh();
+      this._savedValue = this.textareaEl.value;
+    }
+
+    if (nx !== sheet.x || ny !== sheet.y) {
+      sheet.focusCell(nx, ny);
+      this.syncFromSheet();
+      if (!env.isMobile) {
+        const end = this.textareaEl.value.length;
+        this.textareaEl.focus();
+        this.textareaEl.setSelectionRange(end, end);
+      }
+    } else {
+      this._updateDirtyState(sheet);
+    }
+  }
+
+  _handleKeyDown(event) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    const sheet = getSheet();
+    if (!sheet) return;
+
+    const key = event.key.toUpperCase();
+    const ctrlDown = event.ctrlKey || event.metaKey;
+
+    if (event.altKey && !ctrlDown && !event.shiftKey && key.startsWith('ARROW')) {
+      event.preventDefault();
+      event.stopPropagation();
+      this._stepCell(key);
+      return;
+    }
+
+    if (key === 'ENTER' && ctrlDown && !sheet.df.lock) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.applyEdit(true);
+      return;
+    }
+
+    if (ctrlDown && event.key === ';' && !sheet.df.lock) {
+      event.preventDefault();
+      event.stopPropagation();
+      const todayStr = getTodayIsoDate();
+      const start = this.textareaEl.selectionStart ?? this.textareaEl.value.length;
+      const end = this.textareaEl.selectionEnd ?? start;
+      this.textareaEl.setRangeText(todayStr, start, end, 'end');
+      this._onTextInput();
+    }
+  }
+
+  open({ draftValue, selectionStart, selectionEnd } = {}) {
+    const sheet = getSheet();
+    if (!sheet) return;
+    if (sheet.isEditing) sheet.commitEdit();
+    dom.palette?.close();
+    dom.contextMenu?.hide();
+    if (DialogManager.isBusy) DialogManager.close();
+
+    this.classList.toggle('open', true);
+    this.syncFromSheet({ draftValue });
+
+    const shouldFocusTextarea = !env.isMobile || draftValue !== undefined;
+    if (shouldFocusTextarea) {
+      setTimeout(() => {
+        if (!this.isOpen) return;
+        this.textareaEl.focus();
+        const len = this.textareaEl.value.length;
+        const start = selectionStart !== undefined ? clamp(selectionStart, 0, len) : len;
+        const end = selectionEnd !== undefined ? clamp(selectionEnd, start, len) : start;
+        this.textareaEl.setSelectionRange(start, end);
+      }, 10);
+    }
+  }
+
+  close() {
+    if (!this.isOpen) return;
+    this._savedValue = '';
+    this.textareaEl.value = '';
+    this.classList.toggle('open', false);
+    getSheet()?._syncDormantEditor?.();
+  }
+
+  toggle() {
+    this.isOpen ? this.close() : this.open();
+  }
+}
+
+defineEl('ui-cell-dialog', CellDialog);

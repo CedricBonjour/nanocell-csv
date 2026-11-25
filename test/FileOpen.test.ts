@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { loadCsv, loadCsvViewOnly } from '../app/js/csvWorker.js';
+import { loadCsv, loadCsvViewOnly, abortCsvRead } from '../app/js/csvWorker.js';
 import { getSheet, setSheet } from '../app/js/state.js';
 import { Dataframe, QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
 
@@ -137,6 +137,8 @@ function createWorkerAdapter() {
         } else {
           loadCsv(data, postToClient);
         }
+      } else if (cmd === 'abort') {
+        abortCsvRead();
       }
     }
   };
@@ -227,7 +229,12 @@ function createMockTestHarness(options: {
   const createMockSheet = (df: Dataframe) => {
     const sheet: any = {
       df,
-      fixTop: false,
+      get hasHeader() {
+        return Boolean(this.df?.hasHeader);
+      },
+      setHasHeader(val: boolean) {
+        if (this.df) this.df.hasHeader = Boolean(val);
+      },
       refreshCount: 0,
       refreshScrollbarsCount: 0,
       reloadCount: 0,
@@ -269,7 +276,7 @@ function createMockTestHarness(options: {
 /**
  * Waits until `csvHandle.isReadComplete` becomes true (or times out).
  */
-async function waitForReadComplete(csvHandle: CsvHandle, timeoutMs = 2000): Promise<void> {
+async function waitForReadComplete(csvHandle: InstanceType<typeof CsvHandle>, timeoutMs = 2000): Promise<void> {
   const start = Date.now();
   while (!csvHandle.isReadComplete) {
     if (Date.now() - start > timeoutMs) {
@@ -893,21 +900,21 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
   });
 
   // =========================================================================
-  // WAY 9: Read Settings (trim, trimUnquoted, freezeHeaderOnOpen) & Zero-Row Files
+  // WAY 9: Read Settings (trim, trimUnquoted), Header Auto-Detection & Zero-Row Files
   // =========================================================================
-  await test('Read Settings & Edge Cases: Respects trim, trimUnquoted, freezeHeaderOnOpen, jagged row squaring, and BOM-only files', async () => {
+  await test('Read Settings & Edge Cases: Respects trim, trimUnquoted, hasHeader auto-detection, jagged row squaring, and BOM-only files', async () => {
     const { csvHandle } = createMockTestHarness();
 
-    // 1. trimUnquoted = false vs true, trim = true (strips trailing empty rows & cols), freezeHeaderOnOpen = false
+    // 1. trimUnquoted = false vs true, trim = true (strips trailing empty rows & cols), auto-detects header
     settings.trimUnquoted = false;
     settings.trim = true;
-    settings.freezeHeaderOnOpen = false;
 
     const untrimmedCsv = '  A  ,  B  ,   \n  1  ,  2  ,   \n   ,   ,   \n';
     csvHandle.loadFile(createTestFile(untrimmedCsv, 'trim_test.csv'), null);
     await waitForReadComplete(csvHandle);
 
-    assert.strictEqual(getSheet().fixTop, false);
+    assert.strictEqual(getSheet().hasHeader, true);
+    assert.strictEqual(csvHandle.dialect.hasHeader, true);
     assert.deepStrictEqual(getSheet().df.data, [
       ['  A  ', '  B  '],
       ['  1  ', '  2  ']
@@ -916,12 +923,11 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     // 2. Jagged rows across chunks are squared to the widest row
     settings.trim = false;
     settings.trimUnquoted = true;
-    settings.freezeHeaderOnOpen = true;
     const jaggedCsv = 'h1,h2\n1,2,3,4\nx\n';
     csvHandle.loadFile(createTestFile(jaggedCsv, 'jagged.csv'), null);
     await waitForReadComplete(csvHandle);
 
-    assert.strictEqual(getSheet().fixTop, true);
+    assert.strictEqual(getSheet().hasHeader, true);
     assert.strictEqual(getSheet().df.width, 4);
     assert.deepStrictEqual(getSheet().df.data, [
       ['h1', 'h2', '', ''],
@@ -929,11 +935,19 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
       ['x', '', '', '']
     ]);
 
-    // 3. Non-empty file containing ONLY a 3-byte UTF-8 BOM (0 parsed rows) initializes 1x1 [['']] Dataframe
+    // 3. Headerless numeric file auto-detects hasHeader = false
+    const headerlessCsv = '10,20\n30,40\n';
+    csvHandle.loadFile(createTestFile(headerlessCsv, 'numbers.csv'), null);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(getSheet().hasHeader, false);
+    assert.strictEqual(csvHandle.dialect.hasHeader, false);
+
+    // 4. Non-empty file containing ONLY a 3-byte UTF-8 BOM (0 parsed rows) initializes 1x1 [['']] Dataframe
     const bomOnlyFile = createBinaryMockFile(new Uint8Array([0xef, 0xbb, 0xbf]), 'bom_only.csv');
     csvHandle.loadFile(bomOnlyFile, null);
     await waitForReadComplete(csvHandle);
     assert.strictEqual(csvHandle.isReadComplete, true);
+    assert.strictEqual(getSheet().hasHeader, false);
     assert.deepStrictEqual(getSheet().df.data, [['']]);
   });
 
@@ -1025,6 +1039,290 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     await csvHandle.save();
     assert.strictEqual(handle.getWrittenContent(), 'id,nullable_col,empty_str_col\r\n1,,\r\n2,,');
     assert.strictEqual(handle.getWrittenContent().includes('\0'), false);
+  });
+
+  await test('Web Share Target & Native OS Share: consumeSharedFile loads cached shared CSV and shareFile invokes navigator.share', async () => {
+    const { csvHandle, mockWindow, mockDocument } = createMockTestHarness();
+
+    let cacheDeleted = false;
+    mockWindow.caches = {
+      async open(name: string) {
+        assert.strictEqual(name, 'nanocell-share-target');
+        return {
+          async match(key: string) {
+            if (key !== '/__shared_csv__') return null;
+            return new Response('item,qty\nApple,12\n', {
+              headers: {
+                'Content-Type': 'text/csv',
+                'X-Nanocell-Filename': encodeURIComponent('shared_groceries.csv'),
+                'X-Nanocell-Last-Modified': '1700000000000',
+              },
+            });
+          },
+          async delete(key: string) {
+            if (key === '/__shared_csv__') cacheDeleted = true;
+            return true;
+          },
+        };
+      },
+    };
+
+    const consumed = await csvHandle.consumeSharedFile(mockWindow);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(consumed, true);
+    assert.strictEqual(cacheDeleted, true);
+    assert.strictEqual(mockDocument.title, 'shared_groceries.csv');
+    assert.deepStrictEqual(getSheet().df.data, [
+      ['item', 'qty'],
+      ['Apple', '12'],
+    ]);
+
+    let sharedPayload: any = null;
+    mockWindow.navigator = {
+      canShare: () => true,
+      async share(data: any) {
+        sharedPayload = data;
+      },
+    };
+
+    const sharedOk = await csvHandle.shareFile('csv');
+    assert.strictEqual(sharedOk, true);
+    assert.ok(sharedPayload, 'navigator.share should be called');
+    assert.strictEqual(sharedPayload.title, 'shared_groceries.csv');
+    assert.strictEqual(Array.isArray(sharedPayload.files), true);
+    assert.strictEqual(sharedPayload.files[0].name, 'shared_groceries.csv');
+  });
+
+  await test('Open-time trim leaves clean undoStack, non-CSV exports preserve isSaved=false, and csvWorker abort+read race stops stale read #1', async () => {
+    const { csvHandle } = createMockTestHarness();
+    settings.trim = true;
+    csvHandle.loadFile(createTestFile('a,b,\n1,2,\n,,\n', 'trimmed.csv'), null);
+    await waitForReadComplete(csvHandle);
+
+    assert.strictEqual(getSheet().df.undoStack.length, 0, 'Open-time trimAll must not leave an undo entry');
+    assert.strictEqual(getSheet().df.isSaved, true);
+
+    // Edit and export JSON/TSV/Markdown -> isSaved must stay false
+    getSheet().df.editRange({ xmin: 0, xmax: 0, ymin: 1, ymax: 1 }, '99');
+    assert.strictEqual(getSheet().df.isSaved, false);
+    csvHandle.exportJson();
+    assert.strictEqual(getSheet().df.isSaved, false, 'exportJson must not clear unsaved state');
+    csvHandle.exportTsv();
+    assert.strictEqual(getSheet().df.isSaved, false, 'exportTsv must not clear unsaved state');
+    csvHandle.exportMarkdown();
+    assert.strictEqual(getSheet().df.isSaved, false, 'exportMarkdown must not clear unsaved state');
+
+    // Direct CSV exportDownload fallback (no blob) DOES mark saved
+    csvHandle.exportDownload(undefined, 'trimmed.csv');
+    assert.strictEqual(getSheet().df.isSaved, true, 'CSV download fallback should mark saved');
+
+    // csvWorker abort + immediate read #2 race: slow read #1 must exit upon resume without emitting chunks
+    let resolveSlowSlice!: (buf: ArrayBuffer) => void;
+    const slowFile: any = {
+      name: 'slow.csv',
+      size: 16,
+      slice() {
+        return {
+          arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => { resolveSlowSlice = resolve; })
+        };
+      }
+    };
+    const fastFile = createTestFile('x,y\n3,4\n', 'fast.csv');
+    const emitted: any[] = [];
+
+    const read1Promise = loadCsv({ file: slowFile, readId: 101 }, (msg: any) => emitted.push(msg));
+    abortCsvRead();
+    const read2Promise = loadCsv({ file: fastFile, readId: 102 }, (msg: any) => emitted.push(msg));
+    await read2Promise;
+    resolveSlowSlice(new TextEncoder().encode('old,data\n1,2\n').buffer);
+    await read1Promise;
+
+    assert.strictEqual(emitted.some(m => m.readId === 101), false, 'Superseded read #1 must emit zero chunks after abort+read #2');
+    assert.strictEqual(emitted.some(m => m.readId === 102 && m.isComplete), true, 'Read #2 must complete normally');
+  });
+
+  await test('save(), saveAs(), and exportJson() commit active inline sheet.isEditing edits before serializing', async () => {
+    const { csvHandle, mockWindow } = createMockTestHarness();
+    const origHandle = createMockFileHandle('a,b\n1,2', 'inline.csv');
+    await csvHandle.launchFile(origHandle);
+    await waitForReadComplete(csvHandle);
+
+    const sheet = getSheet();
+    let pendingVal = 'committed_save';
+    sheet.isEditing = true;
+    sheet.commitEdit = () => {
+      sheet.df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, pendingVal);
+      sheet.isEditing = false;
+    };
+
+    // 1. Ctrl+S (save) commits active inline edit before writing
+    await csvHandle.save();
+    assert.strictEqual(sheet.isEditing, false);
+    assert.strictEqual(origHandle.getWrittenContent(), 'a,b\n1,committed_save');
+    assert.strictEqual(sheet.df.isSaved, true);
+
+    // 2. Ctrl+Shift+S (saveAs) commits active inline edit before writing to picked handle
+    const saveAsHandle = createMockFileHandle('', 'inline_copy.csv');
+    mockWindow.showSaveFilePicker = async () => saveAsHandle;
+    pendingVal = 'committed_saveas';
+    sheet.isEditing = true;
+    await csvHandle.saveAs();
+    assert.strictEqual(sheet.isEditing, false);
+    assert.strictEqual(saveAsHandle.getWrittenContent(), 'a,b\n1,committed_saveas');
+
+    // 3. Export commits active inline edit before serializing
+    pendingVal = 'committed_json';
+    sheet.isEditing = true;
+    csvHandle.exportJson();
+    assert.strictEqual(sheet.isEditing, false);
+    assert.strictEqual(sheet.df.get(1, 1), 'committed_json');
+  });
+
+  await test('Failed saveAs() preserves previous handle, file, and title across strictSave, createWritable, and write failures', async () => {
+    const { csvHandle, mockWindow, mockDocument } = createMockTestHarness();
+    const origHandle = createMockFileHandle('a,b\n1,2', 'orig.csv');
+    await csvHandle.launchFile(origHandle);
+    await waitForReadComplete(csvHandle);
+
+    // 1. strictSave failure during saveAs()
+    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, 'has,comma');
+    csvHandle.updateDialect({ isStrict: true });
+    const strictTarget = createMockFileHandle('', 'strict_fail.csv');
+    mockWindow.showSaveFilePicker = async () => strictTarget;
+    await csvHandle.saveAs();
+    assert.strictEqual(csvHandle.handle, origHandle, 'strictSave failure must keep original handle');
+    assert.strictEqual(mockDocument.title, 'orig.csv');
+    assert.strictEqual(strictTarget.getWrittenContent(), null);
+
+    // Restore valid cell & non-strict dialect
+    csvHandle.updateDialect({ isStrict: false });
+    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, '2');
+
+    // 2. createWritable() rejection during saveAs()
+    const deniedHandle: any = {
+      kind: 'file',
+      name: 'denied.csv',
+      async createWritable() { throw new Error('Permission denied'); },
+      async getFile() { return createTestFile('', 'denied.csv'); },
+    };
+    mockWindow.showSaveFilePicker = async () => deniedHandle;
+    await csvHandle.saveAs();
+    assert.strictEqual(csvHandle.handle, origHandle, 'createWritable failure must keep original handle');
+    assert.strictEqual(mockDocument.title, 'orig.csv');
+
+    // 3. writableStream.write() error aborts stream and preserves original handle
+    let streamAborted = false;
+    const writeFailHandle: any = {
+      kind: 'file',
+      name: 'diskfull.csv',
+      async createWritable() {
+        return {
+          async write() { throw new Error('Disk full'); },
+          async close() {},
+          async abort() { streamAborted = true; },
+        };
+      },
+      async getFile() { return createTestFile('', 'diskfull.csv'); },
+    };
+    mockWindow.showSaveFilePicker = async () => writeFailHandle;
+    await csvHandle.saveAs();
+    assert.strictEqual(streamAborted, true, 'Failed write must abort writable stream');
+    assert.strictEqual(csvHandle.handle, origHandle, 'Write failure must keep original handle');
+    assert.strictEqual(mockDocument.title, 'orig.csv');
+
+    // Subsequent save() still writes to the original file handle
+    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, '99');
+    await csvHandle.save();
+    assert.strictEqual(origHandle.getWrittenContent(), 'a,b\n1,99');
+  });
+
+  await test('Multi-chunk streaming locks sheet mid-stream, blocks save/export, and unlocks cleanly on onReadComplete', async () => {
+    const { mockWindow, mockDocument } = createMockTestHarness();
+    const listeners = new Set<Function>();
+    const manualWorker = {
+      addEventListener(type: string, fn: Function) { if (type === 'message') listeners.add(fn); },
+      postMessage() {},
+      emit(msg: any) { for (const fn of listeners) fn({ data: msg }); }
+    };
+    const createMockSheet = (df: Dataframe) => {
+      const sheet: any = {
+        df,
+        isLoading: false,
+        readOnly: false,
+        get hasHeader() { return Boolean(this.df?.hasHeader); },
+        setHasHeader(val: boolean) { if (this.df) this.df.hasHeader = Boolean(val); },
+        refresh() {},
+        refreshScrollbars() {},
+      };
+      setSheet(sheet);
+      return sheet;
+    };
+    const handle = createMockFileHandle('a,b,\n1,2,\n3,4,\n', 'streamed.csv');
+    const csvHandle = new CsvHandle({
+      window: mockWindow,
+      document: mockDocument,
+      worker: manualWorker,
+      createSheet: createMockSheet,
+    });
+
+    const prevTrim = settings.trim;
+    settings.trim = true;
+    try {
+      await csvHandle.launchFile(handle, true);
+      const readId = csvHandle.readId;
+
+      // Chunk 1 arrives (50% loaded, not yet complete)
+      manualWorker.emit({
+        cmd: 'chunk_loaded',
+        readId,
+        status: 0.5,
+        chunk: [['a', 'b', ''], ['1', '2', '']],
+        chunkId: 1,
+        isFirstChunk: true,
+        isComplete: false,
+        sep: ',',
+        encoding: 'utf-8',
+        hasBom: false,
+        eol: '\n',
+      });
+
+      const sheet = getSheet();
+      assert.strictEqual(sheet.isLoading, true, 'Sheet must be marked isLoading during partial stream');
+      assert.strictEqual(sheet.df.lock, true, 'Dataframe must be locked while chunks 2..N are streaming');
+      assert.strictEqual(csvHandle.isReadComplete, false);
+
+      // Edits and save must be blocked mid-stream
+      sheet.df.editRange({ xmin: 0, xmax: 0, ymin: 1, ymax: 1 }, 'MUTATED');
+      assert.strictEqual(sheet.df.get(0, 1), '1', 'Mid-stream edit must be ignored while locked');
+      await csvHandle.save();
+      assert.strictEqual(handle.getWrittenContent(), null, 'Mid-stream save must be blocked');
+
+      // Chunk 2 arrives (100% complete)
+      manualWorker.emit({
+        cmd: 'chunk_loaded',
+        readId,
+        status: 1.0,
+        chunk: [['3', '4', ''], ['', '', '']],
+        chunkId: 2,
+        isFirstChunk: false,
+        isComplete: true,
+        sep: ',',
+        encoding: 'utf-8',
+        hasBom: false,
+        eol: '\n',
+      });
+
+      assert.strictEqual(csvHandle.isReadComplete, true);
+      assert.strictEqual(sheet.isLoading, false, 'isLoading cleared upon completion');
+      assert.strictEqual(sheet.df.lock, false, 'Dataframe unlocked upon completion');
+      assert.strictEqual(sheet.df.isSaved, true);
+      // Open-time trimAll ran cleanly after unlocking
+      assert.strictEqual(sheet.df.width, 2, 'Empty trailing column trimmed on read complete');
+      assert.strictEqual(sheet.df.height, 3, 'Empty trailing row trimmed on read complete');
+      assert.strictEqual(sheet.df.undoStack.length, 0, 'Open-time trim leaves clean undoStack');
+    } finally {
+      settings.trim = prevTrim;
+    }
   });
 
   return { passed, failed };

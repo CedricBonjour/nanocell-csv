@@ -5,14 +5,14 @@
  * ZERO browser/DOM imports.
  */
 
-import { CellValue, normalizeCellValue, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.js';
+import { CellValue, normalizeCellValue, displayCellValue, detectHasHeader, QUOTED_EMPTY_CELL } from './Dataframe.js';
 
 export interface CsvDialect {
   readonly delimiter: string;
   readonly quoteChar: string;
   readonly escapeChar: string;
   readonly lineTerminator: '\r\n' | '\n' | '\r';
-  readonly hasHeaders: boolean;
+  readonly hasHeader: boolean;
   readonly isStrict: boolean;
   readonly fixedWidth?: number;
   readonly trimUnquotedWhitespace?: boolean;
@@ -28,7 +28,7 @@ export const DEFAULT_CSV_DIALECT: CsvDialect = {
   quoteChar: '"',
   escapeChar: '"',
   lineTerminator: '\r\n',
-  hasHeaders: false,
+  hasHeader: false,
   isStrict: false,
   fixedWidth: 0,
   trimUnquotedWhitespace: false,
@@ -160,13 +160,15 @@ export class EncodingDetector {
     return null;
   }
 
-  static detect(input: Uint8Array | ArrayBuffer | ArrayBufferView | null | undefined): string {
+  static detect(input: Uint8Array | ArrayBufferLike | ArrayBufferView | null | undefined): string {
     if (!input) return 'utf-8';
     const bytes = input instanceof Uint8Array
       ? input
       : (ArrayBuffer.isView(input)
         ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-        : (input instanceof ArrayBuffer ? new Uint8Array(input) : null));
+        : (input instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && input instanceof SharedArrayBuffer)
+          ? new Uint8Array(input)
+          : null));
     if (!bytes || bytes.length === 0) return 'utf-8';
 
     const bom = EncodingDetector.detectBOM(bytes);
@@ -482,6 +484,12 @@ export class LineTerminatorDetector {
   }
 }
 
+export class HeaderDetector {
+  static detect(rows: readonly (readonly CellValue[])[]): boolean {
+    return detectHasHeader(rows);
+  }
+}
+
 export interface EncodeResult {
   readonly bytes: Uint8Array;
   readonly textPayload: string | null;
@@ -489,6 +497,25 @@ export interface EncodeResult {
   readonly hasBom: boolean;
   readonly fallbackUsed: boolean;
   readonly unrepresentableSample?: string;
+}
+
+function makeUtf8EncodeResult(
+  fullText: string,
+  hasBom: boolean,
+  fallbackUsed: boolean,
+  unrepresentableSample?: string
+): EncodeResult {
+  let cachedBytes: Uint8Array | null = null;
+  return {
+    get bytes(): Uint8Array {
+      return (cachedBytes ??= new TextEncoder().encode(fullText));
+    },
+    textPayload: fullText,
+    encoding: 'utf-8',
+    hasBom,
+    fallbackUsed,
+    ...(unrepresentableSample !== undefined ? { unrepresentableSample } : {}),
+  };
 }
 
 export class TextCodec {
@@ -567,13 +594,7 @@ export class TextCodec {
 
     if (encoding === 'utf-8') {
       const fullText = hasBom ? `\uFEFF${text}` : text;
-      return {
-        bytes: new TextEncoder().encode(fullText),
-        textPayload: fullText,
-        encoding: 'utf-8',
-        hasBom,
-        fallbackUsed: false,
-      };
+      return makeUtf8EncodeResult(fullText, hasBom, false);
     }
 
     if (encoding === 'utf-16le' || encoding === 'utf-16be') {
@@ -607,13 +628,7 @@ export class TextCodec {
     try {
       map = TextCodec.getLegacyMap(encoding);
     } catch {
-      return {
-        bytes: new TextEncoder().encode(text),
-        textPayload: text,
-        encoding: 'utf-8',
-        hasBom: false,
-        fallbackUsed: true,
-      };
+      return makeUtf8EncodeResult(text, false, true);
     }
 
     const isMultiByte = encoding === 'shift_jis' || encoding === 'gb18030';
@@ -630,14 +645,7 @@ export class TextCodec {
       if (cp > 0xFFFF) i++;
       const encoded = map.get(cp);
       if (encoded === undefined) {
-        return {
-          bytes: new TextEncoder().encode(text),
-          textPayload: text,
-          encoding: 'utf-8',
-          hasBom: false,
-          fallbackUsed: true,
-          unrepresentableSample: String.fromCodePoint(cp),
-        };
+        return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
       }
       if (encoded > 0xFF) {
         out[pos++] = (encoded >> 8) & 0xFF;
@@ -1019,6 +1027,8 @@ export class CsvSerializer {
   serialize(matrix: readonly (readonly CellValue[])[], dialect?: Partial<CsvDialect>): string {
     const opts = resolveDialect(this.dialect, dialect);
     const sep = opts.delimiter;
+    const quote = opts.quoteChar || '"';
+    const emptyQuoted = `${quote}${quote}`;
     const fw = opts.fixedWidth ?? 0;
     const spaces = fw > 0 ? ' '.repeat(fw) : '';
     const isStrict = opts.isStrict;
@@ -1029,15 +1039,15 @@ export class CsvSerializer {
       if (val === QUOTED_EMPTY_CELL) {
         if (!opts.preserveQuotedEmpty && !opts.quoteAlways) return fw > 0 ? spaces : '';
         if (isStrict) throw new Error('Strict csv format not respected: save aborted');
-        return fw > 2 ? (spaces + '""').slice(-fw) : '""';
+        return fw > emptyQuoted.length ? (spaces + emptyQuoted).slice(-fw) : emptyQuoted;
       }
       let cellStr = normalizeCellValue(val);
       let requiresQuote = opts.quoteAlways ?? false;
 
       if (isBackslash && cellStr.includes('\\')) cellStr = cellStr.replaceAll('\\', '\\\\');
-      if (cellStr.includes('"')) {
+      if (cellStr.includes(quote)) {
         requiresQuote = true;
-        cellStr = cellStr.replaceAll('"', isBackslash ? '\\"' : '""');
+        cellStr = cellStr.replaceAll(quote, isBackslash ? `\\${quote}` : emptyQuoted);
       }
       if (!requiresQuote && (cellStr.includes(sep) || cellStr.includes('\n') || cellStr.includes('\r'))) {
         requiresQuote = true;
@@ -1045,7 +1055,7 @@ export class CsvSerializer {
       if (requiresQuote && isStrict) {
         throw new Error('Strict csv format not respected: save aborted');
       }
-      if (requiresQuote) cellStr = `"${cellStr}"`;
+      if (requiresQuote) cellStr = `${quote}${cellStr}${quote}`;
       if (fw > cellStr.length) cellStr = (spaces + cellStr).slice(-fw);
       return cellStr;
     }).join(sep)).join(lineTerm);
@@ -1056,7 +1066,7 @@ export class CsvSerializer {
     const hasHeader = options?.hasHeader ?? (matrix.length > 1);
     const indent = options?.pretty !== false ? 2 : undefined;
 
-    if (!hasHeader || matrix.length <= 1) {
+    if (!hasHeader) {
       return JSON.stringify(matrix.map(row => row.map(displayCellValue)), null, indent);
     }
 

@@ -36,7 +36,7 @@ When a spreadsheet hardcodes a single regional delimiter based on your OS settin
 
 1. **Automatic Encoding Detection:** NanoCell automatically detects `UTF-8` (with or without BOM), `UTF-16LE`, `UTF-16BE`, `Shift-JIS`, `GB18030`, `Windows-1251`, and `Windows-1252` on file open—so international names, currencies, and scripts render cleanly without manual import wizards.
 2. **Automatic Delimiter Detection:** NanoCell analyzes header and row structure to automatically detect comma (`,`), semicolon (`;`), `TAB`, and pipe (`|`) separators the moment the file loads.
-3. **One-Click Conversion to Standard UTF-8 & Comma Delimiters:** Need to convert a legacy `Windows-1252` semicolon CSV into a clean `UTF-8` comma-delimited CSV for a database import? Just open the file in [NanoCell CSV](https://nanocell-csv.com/app/home.html), verify or switch the target **Delimiter** and **Encoding** in Settings (`Ctrl+,`), and press `Ctrl+S` to save!
+3. **One-Click Conversion to Standard UTF-8 & Comma Delimiters:** Need to convert a legacy `Windows-1252` semicolon CSV into a clean `UTF-8` comma-delimited CSV for a database import? Just open the file in [NanoCell CSV](https://nanocell-csv.com/app/), verify or switch the target **Delimiter** and **Encoding** in Settings (`Ctrl+,`), and press `Ctrl+S` to save!
 
 > Auto-detects `UTF-8`, `UTF-16LE/BE`, `Shift-JIS`, `GB18030`, and `Windows-1251/1252`
 > Auto-detects `,`, `;`, `TAB`, and `|` delimiters

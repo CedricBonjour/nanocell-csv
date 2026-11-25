@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { CsvSerializer } from '../app/core/Csv.js';
+import { CsvSerializer, TextCodec } from '../app/core/Csv.js';
 import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
 
 export function runCsvSerializerTests(): { passed: number; failed: number } {
@@ -385,6 +385,26 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     const html = serializer.serializeHtml(data, { hasHeader: true });
     assert.strictEqual(html.includes('\0'), false);
     assert.ok(html.includes('<td data-empty-str="1"'));
+  });
+
+  test('Dialect Setting: custom quoteChar is respected for quoting, escaping, and QUOTED_EMPTY_CELL', () => {
+    const serializer = new CsvSerializer({ quoteChar: "'", preserveQuotedEmpty: true });
+    const csv = serializer.serialize([
+      ["it's,fine", QUOTED_EMPTY_CELL, 'plain']
+    ]);
+    assert.strictEqual(csv, "'it''s,fine','',plain");
+  });
+
+  test('TextCodec.encode UTF-8: lazily allocates .bytes only when accessed while returning textPayload immediately', () => {
+    const desc = Object.getOwnPropertyDescriptor(TextCodec.encode('a,b\r\n1,2', 'utf-8', true), 'bytes');
+    assert.strictEqual(typeof desc?.get, 'function', 'UTF-8 EncodeResult.bytes should be a lazy getter');
+
+    const res = TextCodec.encode('café,1', 'utf-8', true);
+    assert.strictEqual(res.textPayload, '\uFEFFcafé,1');
+    const b1 = res.bytes;
+    const b2 = res.bytes;
+    assert.strictEqual(b1, b2, 'Lazy .bytes getter should cache Uint8Array instance');
+    assert.deepStrictEqual(Array.from(b1.slice(0, 3)), [0xef, 0xbb, 0xbf]);
   });
 
   return { passed, failed };

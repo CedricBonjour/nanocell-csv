@@ -10,7 +10,10 @@ import './SheetOverlays.js';
 import './ValidationPane.js';
 import { registerSW } from 'virtual:pwa-register';
 
-const hasUnsavedChanges = () => !getSheet().df.isSaved;
+const hasUnsavedChanges = () => {
+  const sheet = getSheet();
+  return Boolean(sheet && (sheet.isEditing || !sheet.df.isSaved));
+};
 
 window.addEventListener('beforeunload', (event) => {
   if (hasUnsavedChanges()) event.preventDefault();

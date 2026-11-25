@@ -159,16 +159,18 @@ defineEl('ui-msg', Notification);
 
 export async function triggerAppInstall() {
   const state = pwa.getState();
+  const appLabel = env.isMobile ? 'App' : 'Desktop App';
+  const article = env.isMobile ? 'an' : 'a';
   if (state.isStandalone || state.isInstalled) {
-    return Notification.info('NanoCell is already installed as a desktop app.', 'App Installed', 3500);
+    return Notification.info(`NanoCell is already installed as ${article} ${appLabel.toLowerCase()}.`, 'App Installed', 3500);
   }
   if (!state.canInstall) {
-    return Notification.warning('Desktop app installation requires Chrome, Edge, Brave, Firefox 143+ (Windows), or Safari 17+ (macOS).', 'Not Supported on This Browser', 5000);
+    return Notification.warning('App installation requires Chrome, Edge, Brave, Firefox 143+ (Windows), or Safari 17+ (macOS / iOS).', 'Not Supported on This Browser', 5000);
   }
   const outcome = await pwa.promptInstall();
-  if (outcome === 'accepted') return Notification.success('NanoCell Desktop App installed!', 'App Installed', 3500);
+  if (outcome === 'accepted') return Notification.success(`NanoCell ${appLabel} installed!`, 'App Installed', 3500);
   if (outcome === 'manual') {
-    return Notification.info(getManualInstallHint(env), 'Install Desktop App', 6000);
+    return Notification.info(getManualInstallHint(env), `Install ${appLabel}`, 6000);
   }
   return null;
 }
@@ -176,13 +178,11 @@ export async function triggerAppInstall() {
 let compatibilityNoticeShown = false;
 
 export function showBrowserCompatibilityNotice() {
-  if (compatibilityNoticeShown || env.supportsFileSystemAccess || settings.hideCompatNotice) return;
+  if (compatibilityNoticeShown || env.isMobile || env.supportsFileSystemAccess || settings.hideCompatNotice) return;
   compatibilityNoticeShown = true;
-  const text = env.isMobile
-    ? `Direct file saving and desktop app installation are not available on ${env.osLabel || 'mobile devices'}. You can still open, edit, and download CSV files normally.`
-    : (pwa.getState().isStandalone || env.supportsPwaInstall)
-      ? `Your browser (${env.browserName}) does not support direct in-place file saving or OS file associations. Saves will download a copy, or use Chrome, Edge, or Brave for full file-system integration.`
-      : `Your browser (${env.browserName}) does not support direct in-place file saving or desktop PWA installation. You can still open and download CSV files, or use Chrome, Edge, or Brave for full desktop integration.`;
+  const text = (pwa.getState().isStandalone || env.supportsPwaInstall)
+    ? `Your browser (${env.browserName}) does not support direct in-place file saving or OS file associations. Saves will download a copy, or use Chrome, Edge, or Brave for full file-system integration.`
+    : `Your browser (${env.browserName}) does not support direct in-place file saving or desktop PWA installation. You can still open and download CSV files, or use Chrome, Edge, or Brave for full desktop integration.`;
   return new Notification(text, {
     mode: 'toast',
     duration: 0,

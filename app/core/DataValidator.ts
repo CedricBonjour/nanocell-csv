@@ -4,7 +4,7 @@
  * ZERO browser/DOM imports.
  */
 
-import { Dataframe, isNumeric, isIsoDate, isUrl, roundNumericString, QUOTED_EMPTY_CELL } from './Dataframe.js';
+import { Dataframe, isNumeric, isIsoDate, isUrl, roundNumericString, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.js';
 
 export interface ValidationProposal {
   x: number;
@@ -13,6 +13,7 @@ export interface ValidationProposal {
   readonly newValue: string;
   readonly iso3?: string;
   readonly isRowDeletion?: boolean;
+  readonly isColDeletion?: boolean;
   dupOfY?: number;
   status?: 'pending' | 'accepted' | 'rejected';
 }
@@ -29,6 +30,11 @@ export interface CurrencyValidationResult {
   readonly insertedCol: boolean;
 }
 
+export interface ValidationOptions {
+  readonly commaReplacement?: string;
+  readonly preserveQuotedEmpty?: boolean;
+}
+
 export interface ValidationRule {
   readonly id: string;
   readonly cmdId: string;
@@ -39,6 +45,7 @@ export interface ValidationRule {
   readonly key?: string;
   readonly ctrl?: boolean;
   readonly shift?: boolean;
+  readonly alt?: boolean;
   readonly transform?: (val: string) => string;
 }
 
@@ -87,6 +94,7 @@ export const VALIDATION_RULES: readonly ValidationRule[] = [
   { id: 'booleans', cmdId: 'validateBooleans', label: 'Format Booleans', description: 'Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off) to true/false', icon: 'true' },
   { id: 'null_literals', cmdId: 'validateNulls', label: 'Standardize Null Values', description: 'Clear placeholder tokens (NULL, N/A, #N/A, NaN, None, undefined) to empty cells', icon: 'remove', transform: val => normalizeNullLiteral(val) },
   { id: 'clean_empty', cmdId: 'validateCleanEmpty', label: 'Clean Empty Cells', description: 'Clear cells containing only non-visual characters (spaces, line returns, tabs, zero-width spaces) to empty', icon: 'remove', transform: val => cleanEmptyCell(val) },
+  { id: 'empty_rows_cols', cmdId: 'validateEmptyRowsCols', label: 'Trim Empty Rows & Columns', description: 'Detect and remove completely empty rows and columns across the sheet', icon: 'trim', skipColumns: true, key: 'T', ctrl: true, alt: true },
   { id: 'duplicate_rows', cmdId: 'validateDuplicates', label: 'Remove Duplicate Rows', description: 'Detect and remove exact duplicate rows across the sheet', icon: 'dup_rows', skipColumns: true },
   { id: 'trim_whitespace', cmdId: 'validateWhitespace', label: 'Trim Whitespace', description: 'Remove edge whitespace, non-breaking spaces, and multiple internal spaces', icon: 'trim', transform: val => cleanWhitespace(val) },
   { id: 'strip_accents', cmdId: 'validateAccents', label: 'Strip Accents / Diacritics', description: 'Replace accented and diacritic characters with ASCII equivalents', icon: 'replace', transform: val => stripAccents(val) },
@@ -126,26 +134,14 @@ export const DEFAULT_MACROS: readonly MacroDefinition[] = [
   {
     id: 'clean_import',
     title: 'Clean Imported CSV',
-    description: 'Clean invisible empty cells, trim whitespace, standardize null tokens, and remove duplicate rows',
-    steps: ['clean_empty', 'trim_whitespace', 'null_literals', 'duplicate_rows'],
-  },
-  {
-    id: 'sql_ready',
-    title: 'SQL & Database Ready',
-    description: 'Sanitize SQL headers, standardize nulls, format dates, numbers, and booleans',
-    steps: ['headers', 'clean_empty', 'null_literals', 'dates', 'comma_decimals', 'booleans'],
+    description: 'Clean invisible empty cells, trim whitespace, standardize null tokens, remove duplicate rows, and trim empty rows and columns',
+    steps: ['clean_empty', 'trim_whitespace', 'null_literals', 'duplicate_rows', 'empty_rows_cols'],
   },
   {
     id: 'strict_csv',
     title: 'Strict RFC-4180 Safe Text',
     description: 'Trim whitespace and replace embedded line returns, double quotes, and text commas',
     steps: ['trim_whitespace', 'line_returns', 'double_quotes', 'text_commas'],
-  },
-  {
-    id: 'financial_clean',
-    title: 'Normalize Financial Table',
-    description: 'Clean empty cells, trim whitespace, standardize nulls, extract currencies, and format numbers',
-    steps: ['clean_empty', 'trim_whitespace', 'null_literals', 'currency', 'comma_decimals'],
   },
 ];
 
@@ -190,13 +186,33 @@ const ALPHA_ALT = ALPHA_ENTRIES.map(([k]) => escapeRe(k)).join('|');
 const PREFIX_RE = new RegExp(`^([+-]?\\s*)(?:(${SYMBOL_ALT})|(${ALPHA_ALT})(?![a-zA-Z]))\\s*`, 'i');
 const SUFFIX_RE = new RegExp(`(?:\\s*(${SYMBOL_ALT})|(^|[^a-zA-Z])(${ALPHA_ALT}))(\\s*[+-]?)$`, 'i');
 const HAS_DIGIT_RE = /\d/;
-const STRIP_CHARS_RE = /[\s'`\u2019\u2018]+/g;
-const SWISS_DASH_RE = /[.,][-–—]+$/;
-const US_THOUSANDS_DEC_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})\.\d+$/;
-const EU_THOUSANDS_DEC_RE = /^[+-]?\d{1,3}(?:\.\d{3})+,\d+$/;
-const US_THOUSANDS_INT_RE = /^[+-]?\d{1,3}(?:,\d{3})+$/;
-const US_THOUSANDS_COMMA_DEC_RE = /^[+-]?\d{1,3}(?:,\d{3})+,\d{1,2}$/;
-const EU_THOUSANDS_INT_RE = /^[+-]?\d{1,3}(?:\.\d{3})+$/;
+const UNICODE_MINUS_RE = /\u2212/g;
+const CANONICAL_NUM_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const ALL_ZEROS_NUM_RE = /^0(?:\.0+)?$/;
+const ALLOWED_BODY_RE = /^[0-9., \u00A0\u202F\u2009'`\u2019\u2018]+$/;
+const SPACE_GROUP_SEP_RE = /[ \u00A0\u202F\u2009]/;
+const SPACE_GROUP_SEP_GLOBAL_RE = /[ \u00A0\u202F\u2009]/g;
+const APOS_GROUP_SEP_RE = /['`\u2019\u2018]/;
+const APOS_GROUP_SEP_GLOBAL_RE = /['`\u2019\u2018]/g;
+const SPACE_THOUSANDS_INT_RE = /^[1-9]\d{0,2}(?:[ \u00A0\u202F\u2009]\d{3})+$/;
+const APOS_THOUSANDS_INT_RE = /^[1-9]\d{0,2}(?:['`\u2019\u2018]\d{3})+$/;
+const SWISS_DASH_SUFFIX_RE = /^(.+?)([.,])[-–—]$/;
+const US_THOUSANDS_DEC_RE = /^(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})*,\d{3})\.\d+$/;
+const EU_THOUSANDS_DEC_RE = /^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/;
+const US_THOUSANDS_INT_RE = /^[1-9]\d{0,2}(?:,\d{3})+$/;
+const INDIAN_THOUSANDS_INT_RE = /^[1-9]\d?(?:,\d{2})+,\d{3}$/;
+const US_THOUSANDS_COMMA_DEC_RE = /^[1-9]\d{0,2}(?:,\d{3})+,\d{1,2}$/;
+const EU_THOUSANDS_INT_RE = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
+const DIGITS_ONLY_RE = /^\d+$/;
+const PLAIN_DEC_DOT_RE = /^\d*\.\d+$/;
+const PLAIN_DEC_COMMA_RE = /^\d*,\d+$/;
+
+function stripLeadingZeros(digits: string): string {
+  let i = 0;
+  const last = digits.length - 1;
+  while (i < last && digits.charCodeAt(i) === 48) i++;
+  return i === 0 ? digits : digits.slice(i);
+}
 
 export interface CurrencyExtractResult {
   readonly iso3: string | null;
@@ -221,14 +237,16 @@ export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
     return { iso3: null, remaining: trimmed };
   }
 
-  let s = trimmed;
+  let s = trimmed.includes('\u2212') ? trimmed.replace(UNICODE_MINUS_RE, '-') : trimmed;
+  const s0 = s.charCodeAt(0);
+  const sLast = s.charCodeAt(s.length - 1);
 
   // Unwrap accounting negative parentheses e.g. "($1,234.56)" or "(100 CHF)"
-  if (c0 === 40 && cLast === 41) {
+  if (s0 === 40 && sLast === 41) {
     s = '-' + s.slice(1, -1).trim();
-  } else if ((c0 === 45 || c0 === 43) && s.slice(1).trimStart().startsWith('(') && cLast === 41) {
+  } else if ((s0 === 45 || s0 === 43) && s.slice(1).trimStart().startsWith('(') && sLast === 41) {
     const inner = s.slice(1).trimStart().slice(1, -1).trim();
-    s = (c0 === 45 ? '-' : '+') + inner;
+    s = (s0 === 45 ? '-' : '+') + inner;
   }
 
   let iso3: string | null = null;
@@ -246,7 +264,7 @@ export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
   };
 
   // 1. Prefix extraction (up to 2 passes to handle combined "CAD $50" or "USD $100")
-  if (!(c0 >= 48 && c0 <= 57)) {
+  if (!(s0 >= 48 && s0 <= 57)) {
     for (let pass = 0; pass < 2 && s.length > 0; pass++) {
       const m = s.match(PREFIX_RE);
       if (!m) break;
@@ -280,94 +298,164 @@ export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
 }
 
 export function normalizeNumberString(rawText: string): string | null {
-  if (!rawText) return null;
-  let s = rawText.replace(STRIP_CHARS_RE, '');
-  const len = s.length;
-  if (len === 0) return null;
+  if (typeof rawText !== 'string' || !rawText) return null;
+  let s = rawText.trim();
+  if (!s) return null;
+  if (s.includes('\u2212')) s = s.replace(UNICODE_MINUS_RE, '-');
 
-  // Handle accounting parentheses if currency was outside e.g. "(45,00) €" -> "(45,00)"
+  // Fast path for already-canonical decimal numbers (e.g. "42", "-123.45", "0.5")
+  if (CANONICAL_NUM_RE.test(s)) {
+    if (s.charCodeAt(0) === 45 && ALL_ZEROS_NUM_RE.test(s.slice(1))) {
+      return s.slice(1);
+    }
+    return s;
+  }
+
+  // 1. Parse sign and accounting parentheses strictly (reject double/conflicting signs)
+  let isNegative = false;
+  let hasLeadingSign = false;
   const c0 = s.charCodeAt(0);
-  const cLast = s.charCodeAt(len - 1);
-  if (c0 === 40 && cLast === 41 && len > 2) {
-    s = '-' + s.slice(1, -1);
-  } else if ((c0 === 45 || c0 === 43) && s.charCodeAt(1) === 40 && cLast === 41 && len > 3) {
-    s = s[0] + s.slice(2, -1);
-  }
+  const cLast = s.charCodeAt(s.length - 1);
 
-  // Check for Swiss dash cents (.- / ,- / .– / .—) vs trailing minus sign (123.45-)
-  const endCode = s.charCodeAt(s.length - 1);
-  if (endCode === 45 || endCode === 43 || endCode === 8211 || endCode === 8212) {
-    const prevCode = s.length > 1 ? s.charCodeAt(s.length - 2) : 0;
-    if (prevCode === 46 || prevCode === 44 || endCode === 8211 || endCode === 8212) {
-      s = s.replace(SWISS_DASH_RE, '.00');
-    } else if ((endCode === 45 || endCode === 43) && s.length > 1) {
-      const firstCode = s.charCodeAt(0);
-      if (firstCode !== 45 && firstCode !== 43) {
-        s = (endCode === 45 ? '-' : '+') + s.slice(0, -1);
-      }
+  if (c0 === 40 && cLast === 41) {
+    s = s.slice(1, -1).trim();
+    if (!s) return null;
+    const i0 = s.charCodeAt(0);
+    if (i0 === 43 || i0 === 45 || i0 === 40) return null;
+    isNegative = true;
+    hasLeadingSign = true;
+  } else if (c0 === 45 || c0 === 43) {
+    isNegative = c0 === 45;
+    hasLeadingSign = true;
+    s = s.slice(1).trimStart();
+    if (!s) return null;
+    if (s.charCodeAt(0) === 40 && s.charCodeAt(s.length - 1) === 41) {
+      s = s.slice(1, -1).trim();
+      if (!s) return null;
+      const i0 = s.charCodeAt(0);
+      if (i0 === 43 || i0 === 45 || i0 === 40) return null;
     }
   }
 
-  // Disambiguate comma and dot separators
-  const firstComma = s.indexOf(',');
-  const firstDot = s.indexOf('.');
+  // 2. Parse optional single-dash Swiss cents suffix (.- / ,- / .– / .—) or trailing sign (1,234.56-)
+  let swissSep: '.' | ',' | null = null;
+  const swissMatch = s.match(SWISS_DASH_SUFFIX_RE);
+  if (swissMatch) {
+    s = swissMatch[1];
+    swissSep = swissMatch[2] as '.' | ',';
+  } else if (!hasLeadingSign) {
+    const tail = s.charCodeAt(s.length - 1);
+    if (tail === 45 || tail === 43) {
+      isNegative = tail === 45;
+      s = s.slice(0, -1);
+      if (!s) return null;
+    }
+  }
 
-  if (firstComma !== -1 && firstDot !== -1) {
-    const lastComma = s.lastIndexOf(',');
-    const lastDot = s.lastIndexOf('.');
-    if (lastDot > lastComma) {
-      if (firstDot === lastDot && US_THOUSANDS_DEC_RE.test(s)) {
-        s = s.replaceAll(',', '');
-      } else {
-        return null;
-      }
+  // Strictly reject any remaining character outside decimal digits and supported separators
+  if (!ALLOWED_BODY_RE.test(s)) return null;
+
+  // 3. Validate grouping separators & disambiguate decimal marker
+  const hasSpace = SPACE_GROUP_SEP_RE.test(s);
+  const hasApos = APOS_GROUP_SEP_RE.test(s);
+  let magnitude: string | null = null;
+
+  if (hasSpace || hasApos) {
+    if (hasSpace && hasApos) return null;
+    const intRe = hasSpace ? SPACE_THOUSANDS_INT_RE : APOS_THOUSANDS_INT_RE;
+    const stripSepRe = hasSpace ? SPACE_GROUP_SEP_GLOBAL_RE : APOS_GROUP_SEP_GLOBAL_RE;
+
+    if (swissSep !== null) {
+      if (!intRe.test(s)) return null;
+      magnitude = s.replace(stripSepRe, '') + '.00';
     } else {
-      if (firstComma === lastComma && EU_THOUSANDS_DEC_RE.test(s)) {
-        s = s.replaceAll('.', '').replace(',', '.');
+      const firstComma = s.indexOf(',');
+      const firstDot = s.indexOf('.');
+      if (firstComma !== -1 && firstDot !== -1) return null;
+      const decIdx = firstComma !== -1 ? firstComma : firstDot;
+      if (decIdx !== -1) {
+        if (s.lastIndexOf(s[decIdx]) !== decIdx) return null;
+        const intPart = s.slice(0, decIdx);
+        const fracPart = s.slice(decIdx + 1);
+        if (!intRe.test(intPart) || !DIGITS_ONLY_RE.test(fracPart)) return null;
+        magnitude = intPart.replace(stripSepRe, '') + '.' + fracPart;
       } else {
-        return null;
+        if (!intRe.test(s)) return null;
+        magnitude = s.replace(stripSepRe, '');
       }
     }
-  } else if (firstComma !== -1) {
-    const lastComma = s.lastIndexOf(',');
-    if (firstComma === lastComma) {
-      const afterLen = s.length - lastComma - 1;
-      if (afterLen === 1 || afterLen === 2) {
-        s = s.replace(',', '.');
-      } else if (afterLen === 3 && US_THOUSANDS_INT_RE.test(s)) {
-        s = s.replace(',', '');
-      } else {
-        return null;
-      }
-    } else if (US_THOUSANDS_INT_RE.test(s)) {
-      s = s.replaceAll(',', '');
-    } else if (US_THOUSANDS_COMMA_DEC_RE.test(s)) {
-      s = s.slice(0, lastComma).replaceAll(',', '') + '.' + s.slice(lastComma + 1);
+  } else if (swissSep !== null) {
+    if (DIGITS_ONLY_RE.test(s)) {
+      magnitude = stripLeadingZeros(s) + '.00';
+    } else if (swissSep === '.' && (US_THOUSANDS_INT_RE.test(s) || INDIAN_THOUSANDS_INT_RE.test(s))) {
+      magnitude = s.replaceAll(',', '') + '.00';
+    } else if (swissSep === ',' && EU_THOUSANDS_INT_RE.test(s)) {
+      magnitude = s.replaceAll('.', '') + '.00';
     } else {
       return null;
     }
-  } else if (firstDot !== -1) {
-    if (firstDot !== s.lastIndexOf('.')) {
-      if (EU_THOUSANDS_INT_RE.test(s)) {
-        s = s.replaceAll('.', '');
+  } else {
+    const firstComma = s.indexOf(',');
+    const firstDot = s.indexOf('.');
+
+    if (firstComma !== -1 && firstDot !== -1) {
+      const lastComma = s.lastIndexOf(',');
+      const lastDot = s.lastIndexOf('.');
+      if (lastDot > lastComma) {
+        if (firstDot === lastDot && US_THOUSANDS_DEC_RE.test(s)) {
+          magnitude = s.replaceAll(',', '');
+        } else {
+          return null;
+        }
+      } else {
+        if (firstComma === lastComma && EU_THOUSANDS_DEC_RE.test(s)) {
+          magnitude = s.replaceAll('.', '').replace(',', '.');
+        } else {
+          return null;
+        }
+      }
+    } else if (firstComma !== -1) {
+      const lastComma = s.lastIndexOf(',');
+      if (firstComma === lastComma) {
+        const afterLen = s.length - lastComma - 1;
+        if (afterLen === 3 && US_THOUSANDS_INT_RE.test(s)) {
+          magnitude = s.replace(',', '');
+        } else if (PLAIN_DEC_COMMA_RE.test(s)) {
+          const before = s.slice(0, lastComma);
+          const after = s.slice(lastComma + 1);
+          magnitude = (before ? stripLeadingZeros(before) : '0') + '.' + after;
+        } else {
+          return null;
+        }
+      } else if (US_THOUSANDS_INT_RE.test(s) || INDIAN_THOUSANDS_INT_RE.test(s)) {
+        magnitude = s.replaceAll(',', '');
+      } else if (US_THOUSANDS_COMMA_DEC_RE.test(s)) {
+        magnitude = s.slice(0, lastComma).replaceAll(',', '') + '.' + s.slice(lastComma + 1);
       } else {
         return null;
       }
+    } else if (firstDot !== -1) {
+      if (firstDot === s.lastIndexOf('.')) {
+        if (!PLAIN_DEC_DOT_RE.test(s)) return null;
+        const before = s.slice(0, firstDot);
+        const after = s.slice(firstDot + 1);
+        magnitude = (before ? stripLeadingZeros(before) : '0') + '.' + after;
+      } else if (EU_THOUSANDS_INT_RE.test(s)) {
+        magnitude = s.replaceAll('.', '');
+      } else {
+        return null;
+      }
+    } else {
+      if (!DIGITS_ONLY_RE.test(s)) return null;
+      magnitude = stripLeadingZeros(s);
     }
   }
 
-  if (s.length === 0) return null;
-
-  // Guard against hex/binary/octal literals (0x, 0b, 0o)
-  if (s.length > 2) {
-    const leadZero = s.charCodeAt(0) === 48 ? 1 : ((s.charCodeAt(0) === 45 || s.charCodeAt(0) === 43) && s.charCodeAt(1) === 48 ? 2 : 0);
-    if (leadZero > 0) {
-      const p = s.charCodeAt(leadZero) | 32;
-      if (p === 120 || p === 98 || p === 111) return null; // 'x', 'b', 'o'
-    }
+  if (magnitude === null) return null;
+  if (isNegative && !ALL_ZEROS_NUM_RE.test(magnitude)) {
+    return '-' + magnitude;
   }
-
-  return isNumeric(s) ? s : null;
+  return magnitude;
 }
 
 export function parseCurrencyNumber(rawText: string): string | null {
@@ -377,10 +465,10 @@ export function parseCurrencyNumber(rawText: string): string | null {
 
 function formatNumberCell(val: string): string {
   const trimmed = val.trim();
-  if (!trimmed || (isNumeric(trimmed) && !/[\s',`+()\u2019\u2018-]$/.test(trimmed) && !/[\s',`\u2019\u2018]/.test(trimmed))) {
-    return val;
-  }
-  return normalizeNumberString(trimmed) ?? val;
+  if (!trimmed) return val;
+  const normalized = normalizeNumberString(trimmed);
+  if (normalized === null || normalized === trimmed) return val;
+  return normalized;
 }
 
 const NON_ASCII_RE = /[^\u0000-\u007f]/;
@@ -426,8 +514,8 @@ function normalizeNullLiteral(val: string): string {
 
 export const NON_VISUAL_ONLY_RE = /^[\s\u0000-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+$/;
 
-function cleanEmptyCell(val: string): string {
-  if (preserveQuotedEmpty && val === QUOTED_EMPTY_CELL) return val;
+function cleanEmptyCell(val: string, preserveEmpty: boolean = preserveQuotedEmpty): string {
+  if (preserveEmpty && val === QUOTED_EMPTY_CELL) return val;
   return val && NON_VISUAL_ONLY_RE.test(val) ? '' : val;
 }
 
@@ -480,29 +568,43 @@ const fmtIsoDate = (y: number, m: number, d: number) =>
   `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
 export class DataValidator {
-  private static forEachCell(dataframe: Dataframe, fn: (val: string, x: number, y: number) => void): void {
+  private static forEachCell(
+    dataframe: Dataframe,
+    fn: (val: string, x: number, y: number) => void,
+    preserveEmpty: boolean = preserveQuotedEmpty
+  ): void {
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
-    for (let y = 0; y < height; y++) {
+    const startY = dataframe.hasHeader ? 1 : 0;
+    for (let y = startY; y < height; y++) {
       const row = rows[y];
       if (!row) continue;
       const rowLen = Math.min(width, row.length);
       for (let x = 0; x < rowLen; x++) {
         const raw = row[x];
-        if (raw && (!preserveQuotedEmpty || raw !== QUOTED_EMPTY_CELL)) fn(String(raw), x, y);
+        if (raw && (!preserveEmpty || raw !== QUOTED_EMPTY_CELL)) fn(String(raw), x, y);
       }
     }
   }
 
-  static runRule(dataframe: Dataframe, ruleId: string): ValidationRunResult {
+  static runRule(dataframe: Dataframe, ruleId: string, options?: ValidationOptions): ValidationRunResult {
     if (ruleId === 'headers') return { proposals: this.validateHeaders(dataframe) };
-    if (ruleId === 'dates') return this.validateDates(dataframe);
-    if (ruleId === 'currency') return { proposals: this.validateCurrency(dataframe) };
-    if (ruleId === 'booleans') return { proposals: this.validateBooleans(dataframe) };
-    if (ruleId === 'duplicate_rows') return { proposals: this.validateDuplicateRows(dataframe) };
+    if (ruleId === 'dates') return this.validateDates(dataframe, options);
+    if (ruleId === 'currency') return { proposals: this.validateCurrency(dataframe, options) };
+    if (ruleId === 'booleans') return { proposals: this.validateBooleans(dataframe, options) };
+    if (ruleId === 'duplicate_rows') return { proposals: this.validateDuplicateRows(dataframe, options) };
+    if (ruleId === 'empty_rows_cols') return { proposals: this.validateEmptyRowsCols(dataframe, options) };
+    if (ruleId === 'text_commas') {
+      const rep = options?.commaReplacement ?? commaReplacement;
+      return { proposals: this.scanCells(dataframe, val => replaceTextCommas(val, rep), options) };
+    }
+    if (ruleId === 'clean_empty') {
+      const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+      return { proposals: this.scanCells(dataframe, val => cleanEmptyCell(val, preserveEmpty), options) };
+    }
     const rule = VALIDATION_RULE_MAP.get(ruleId);
-    return { proposals: rule?.transform ? this.scanCells(dataframe, rule.transform) : [] };
+    return { proposals: rule?.transform ? this.scanCells(dataframe, rule.transform, options) : [] };
   }
 
   static applyProposals(
@@ -517,19 +619,25 @@ export class DataValidator {
       this.applyCurrencyProposals(dataframe, itemsList, allItems, currencyColMap);
     } else if (ruleId === 'duplicate_rows') {
       this.applyDuplicateRowProposals(dataframe, itemsList, allItems);
+    } else if (ruleId === 'empty_rows_cols') {
+      this.applyEmptyRowColProposals(dataframe, itemsList, allItems);
     } else {
       dataframe.applyChanges(itemsList.map(({ x, y, oldValue, newValue }) => ({ x, y, oldValue, newValue })));
     }
   }
 
-  static executeMacro(dataframe: Dataframe, stepIds: readonly string[]): { totalChanges: number; stepsApplied: number } {
+  static executeMacro(
+    dataframe: Dataframe,
+    stepIds: readonly string[],
+    options?: ValidationOptions
+  ): { totalChanges: number; stepsApplied: number } {
     if (dataframe.lock || !stepIds?.length) return { totalChanges: 0, stepsApplied: 0 };
     let totalChanges = 0;
     let stepsApplied = 0;
 
     dataframe.runTransaction('Macro', () => {
       for (const ruleId of stepIds) {
-        const { proposals } = this.runRule(dataframe, ruleId);
+        const { proposals } = this.runRule(dataframe, ruleId, options);
         if (proposals && proposals.length > 0) {
           this.applyProposals(dataframe, ruleId, proposals, proposals, new Map());
           totalChanges += proposals.length;
@@ -541,12 +649,13 @@ export class DataValidator {
     return { totalChanges, stepsApplied };
   }
 
-  static validateBooleans(dataframe: Dataframe): ValidationProposal[] {
+  static validateBooleans(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
     const proposals: ValidationProposal[] = [];
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
-    const startY = height > 1 ? 1 : 0;
+    const startY = dataframe.hasHeader ? 1 : 0;
 
     for (let x = 0; x < width; x++) {
       let nonEmpty = 0;
@@ -555,7 +664,7 @@ export class DataValidator {
 
       for (let y = startY; y < height; y++) {
         const raw = rows[y]?.[x];
-        if (!raw || (preserveQuotedEmpty && raw === QUOTED_EMPTY_CELL)) continue;
+        if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
         const lower = String(raw).trim().toLowerCase();
         if (!lower) continue;
         nonEmpty++;
@@ -567,9 +676,9 @@ export class DataValidator {
 
       const isBoolCol = nonEmpty > 0 && boolCount === nonEmpty && (alphaBoolCount > 0 || nonEmpty >= 2);
 
-      for (let y = 0; y < height; y++) {
+      for (let y = startY; y < height; y++) {
         const raw = rows[y]?.[x];
-        if (!raw || (preserveQuotedEmpty && raw === QUOTED_EMPTY_CELL)) continue;
+        if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
         const str = String(raw);
         const lower = str.trim().toLowerCase();
         if (!lower) continue;
@@ -577,7 +686,7 @@ export class DataValidator {
         const mapped = BOOL_MAP.get(lower);
         if (!mapped || mapped === str) continue;
 
-        if ((y === 0 && height > 1 ? WORD_BOOL_TOKENS.has(lower) : isBoolCol) || WORD_BOOL_TOKENS.has(lower)) {
+        if (isBoolCol || WORD_BOOL_TOKENS.has(lower)) {
           proposals.push({ x, y, oldValue: str, newValue: mapped, status: 'pending' });
         }
       }
@@ -586,21 +695,23 @@ export class DataValidator {
     return proposals;
   }
 
-  static validateDuplicateRows(dataframe: Dataframe): ValidationProposal[] {
+  static validateDuplicateRows(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
     const proposals: ValidationProposal[] = [];
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
     const seen = new Map<string, number>();
+    const startY = dataframe.hasHeader ? 1 : 0;
 
-    for (let y = 0; y < height; y++) {
+    for (let y = startY; y < height; y++) {
       const row = rows[y];
       if (!row) continue;
       let hasContent = false;
       let key = '';
       for (let x = 0; x < width; x++) {
         const v = String(row[x] ?? '');
-        if (!hasContent && ((preserveQuotedEmpty && v === QUOTED_EMPTY_CELL) || v.trim() !== '')) hasContent = true;
+        if (!hasContent && ((preserveEmpty && v === QUOTED_EMPTY_CELL) || v.trim() !== '')) hasContent = true;
         key = x === 0 ? v : `${key}\x1f${v}`;
       }
       if (!hasContent) continue;
@@ -630,7 +741,7 @@ export class DataValidator {
     allItems: ValidationProposal[] = []
   ): void {
     if (dataframe.lock || !items?.length) return;
-    const rows = dataframe.data;
+    const initialRows = dataframe.data;
     let uniqueYs = Array.from(new Set(items.map(it => it.y)))
       .filter(y => y >= 0 && y < dataframe.height)
       .sort((a, b) => a - b);
@@ -641,12 +752,16 @@ export class DataValidator {
     if (uniqueYs.length === 0) return;
 
     const countLessThan = (target: number): number => {
-      let i = 0;
-      while (i < uniqueYs.length && uniqueYs[i] < target) i++;
-      return i;
+      let lo = 0, hi = uniqueYs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (uniqueYs[mid] < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
     };
 
-    const snapshots = uniqueYs.map(y => ({ y, row: [...(rows[y] || [])] }));
+    const snapshots = uniqueYs.map(y => ({ y, row: [...(initialRows[y] || [])] }));
     const savedCoords = allItems.map(it => ({
       item: it,
       oldY: it.y,
@@ -658,11 +773,12 @@ export class DataValidator {
     const deletedSet = new Set(uniqueYs);
 
     const doFn = () => {
+      const liveRows = dataframe.data;
       let writeIdx = 0;
-      for (let readIdx = 0; readIdx < rows.length; readIdx++) {
-        if (!deletedSet.has(readIdx)) rows[writeIdx++] = rows[readIdx];
+      for (let readIdx = 0; readIdx < liveRows.length; readIdx++) {
+        if (!deletedSet.has(readIdx)) liveRows[writeIdx++] = liveRows[readIdx];
       }
-      rows.length = writeIdx;
+      liveRows.length = writeIdx;
       for (const c of savedCoords) {
         c.item.y = c.newY;
         if (c.newDupOfY !== undefined) c.item.dupOfY = c.newDupOfY;
@@ -670,16 +786,17 @@ export class DataValidator {
     };
 
     const undoFn = () => {
-      const oldLen = rows.length;
+      const liveRows = dataframe.data;
+      const oldLen = liveRows.length;
       const newLen = oldLen + snapshots.length;
       let readIdx = oldLen - 1;
       let snapIdx = snapshots.length - 1;
-      rows.length = newLen;
+      liveRows.length = newLen;
       for (let writeIdx = newLen - 1; writeIdx >= 0; writeIdx--) {
         if (snapIdx >= 0 && snapshots[snapIdx].y === writeIdx) {
-          rows[writeIdx] = [...snapshots[snapIdx--].row];
+          liveRows[writeIdx] = [...snapshots[snapIdx--].row];
         } else {
-          rows[writeIdx] = rows[readIdx--];
+          liveRows[writeIdx] = liveRows[readIdx--];
         }
       }
       for (const c of savedCoords) {
@@ -691,7 +808,193 @@ export class DataValidator {
     dataframe.record(doFn, undoFn);
   }
 
-  static validateCurrency(dataframe: Dataframe): ValidationProposal[] {
+  static validateEmptyRowsCols(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const rows = dataframe.data;
+    const height = Math.min(dataframe.height, rows.length);
+    const width = dataframe.width;
+    const hasContent = (raw: unknown): boolean => {
+      if (raw == null || raw === '') return false;
+      const v = String(raw);
+      return v === QUOTED_EMPTY_CELL ? preserveEmpty : v.trim() !== '';
+    };
+
+    const emptyCols: number[] = [];
+    for (let x = 0; x < width; x++) {
+      let colHasContent = false;
+      for (let y = 0; y < height; y++) {
+        if (hasContent(rows[y]?.[x])) {
+          colHasContent = true;
+          break;
+        }
+      }
+      if (!colHasContent) emptyCols.push(x);
+    }
+
+    const emptyRows: number[] = [];
+    for (let y = 0; y < height; y++) {
+      const row = rows[y];
+      let rowHasContent = false;
+      if (row) {
+        for (let x = 0; x < width; x++) {
+          if (hasContent(row[x])) {
+            rowHasContent = true;
+            break;
+          }
+        }
+      }
+      if (!rowHasContent) emptyRows.push(y);
+    }
+
+    const removableCols = emptyCols.length >= width ? emptyCols.slice(1) : emptyCols;
+    const removableRows = emptyRows.length >= height ? emptyRows.slice(1) : emptyRows;
+    const proposals: ValidationProposal[] = [];
+
+    for (const x of removableCols) {
+      proposals.push({
+        x,
+        y: 0,
+        oldValue: `Col ${x + 1}`,
+        newValue: 'empty column',
+        isColDeletion: true,
+        status: 'pending',
+      });
+    }
+    for (const y of removableRows) {
+      proposals.push({
+        x: 0,
+        y,
+        oldValue: `Row ${y + 1}`,
+        newValue: 'empty row',
+        isRowDeletion: true,
+        status: 'pending',
+      });
+    }
+
+    return proposals;
+  }
+
+  static applyEmptyRowColProposals(
+    dataframe: Dataframe,
+    items: ValidationProposal[],
+    allItems: ValidationProposal[] = []
+  ): void {
+    if (dataframe.lock || !items?.length) return;
+    const initialRows = dataframe.data;
+    const initialHeight = dataframe.height;
+    const initialWidth = dataframe.width;
+
+    let uniqueXs = Array.from(new Set(items.filter(it => it.isColDeletion).map(it => it.x)))
+      .filter(x => x >= 0 && x < initialWidth)
+      .sort((a, b) => a - b);
+    if (uniqueXs.length >= initialWidth) uniqueXs = uniqueXs.slice(1);
+
+    let uniqueYs = Array.from(new Set(items.filter(it => it.isRowDeletion).map(it => it.y)))
+      .filter(y => y >= 0 && y < initialHeight)
+      .sort((a, b) => a - b);
+    if (uniqueYs.length >= initialHeight) uniqueYs = uniqueYs.slice(1);
+
+    if (uniqueXs.length === 0 && uniqueYs.length === 0) return;
+
+    const countLessThan = (sorted: number[], target: number): number => {
+      let lo = 0, hi = sorted.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (sorted[mid] < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+
+    const deletedRowSet = new Set(uniqueYs);
+    const deletedColSet = new Set(uniqueXs);
+    const rowSnapshots = uniqueYs.map(y => ({ y, row: [...(initialRows[y] || [])] }));
+    const survivingRowYs: number[] = [];
+    for (let y = 0; y < initialHeight; y++) {
+      if (!deletedRowSet.has(y)) survivingRowYs.push(y);
+    }
+    const colSnapshots = uniqueXs.map(x => ({
+      x,
+      values: survivingRowYs.map(y => initialRows[y]?.[x] ?? ''),
+    }));
+
+    const savedCoords = allItems.map(it => ({
+      item: it,
+      oldX: it.x,
+      oldY: it.y,
+      newX: it.isColDeletion ? it.x - countLessThan(uniqueXs, it.x) : it.x,
+      newY: it.isRowDeletion ? it.y - countLessThan(uniqueYs, it.y) : it.y,
+    }));
+
+    const doFn = () => {
+      const liveRows = dataframe.data;
+      if (deletedRowSet.size > 0) {
+        let writeY = 0;
+        for (let readY = 0; readY < liveRows.length; readY++) {
+          if (!deletedRowSet.has(readY)) liveRows[writeY++] = liveRows[readY];
+        }
+        liveRows.length = writeY;
+      }
+      if (deletedColSet.size > 0) {
+        for (let r = 0; r < liveRows.length; r++) {
+          const row = liveRows[r];
+          let writeX = 0;
+          for (let readX = 0; readX < row.length; readX++) {
+            if (!deletedColSet.has(readX)) row[writeX++] = row[readX];
+          }
+          row.length = writeX;
+        }
+      }
+      for (const c of savedCoords) {
+        c.item.x = c.newX;
+        c.item.y = c.newY;
+      }
+    };
+
+    const undoFn = () => {
+      const liveRows = dataframe.data;
+      if (colSnapshots.length > 0) {
+        for (let r = 0; r < liveRows.length; r++) {
+          const row = liveRows[r];
+          const oldLen = row.length;
+          const newLen = oldLen + colSnapshots.length;
+          let readX = oldLen - 1;
+          let snapIdx = colSnapshots.length - 1;
+          row.length = newLen;
+          for (let writeX = newLen - 1; writeX >= 0; writeX--) {
+            if (snapIdx >= 0 && colSnapshots[snapIdx].x === writeX) {
+              row[writeX] = colSnapshots[snapIdx--].values[r] ?? '';
+            } else {
+              row[writeX] = row[readX--];
+            }
+          }
+        }
+      }
+      if (rowSnapshots.length > 0) {
+        const oldLen = liveRows.length;
+        const newLen = oldLen + rowSnapshots.length;
+        let readY = oldLen - 1;
+        let snapIdx = rowSnapshots.length - 1;
+        liveRows.length = newLen;
+        for (let writeY = newLen - 1; writeY >= 0; writeY--) {
+          if (snapIdx >= 0 && rowSnapshots[snapIdx].y === writeY) {
+            liveRows[writeY] = [...rowSnapshots[snapIdx--].row];
+          } else {
+            liveRows[writeY] = liveRows[readY--];
+          }
+        }
+      }
+      for (const c of savedCoords) {
+        c.item.x = c.oldX;
+        c.item.y = c.oldY;
+      }
+    };
+
+    dataframe.record(doFn, undoFn);
+  }
+
+  static validateCurrency(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (raw, x, y) => {
       const { iso3, remaining } = extractCurrency(raw);
@@ -699,7 +1002,7 @@ export class DataValidator {
       if (formattedNum !== null && (formattedNum !== raw || iso3)) {
         proposals.push({ x, y, oldValue: raw, newValue: formattedNum, iso3: iso3 || undefined, status: 'pending' });
       }
-    });
+    }, preserveEmpty);
     return proposals;
   }
 
@@ -723,7 +1026,7 @@ export class DataValidator {
 
     const sortedCols = Array.from(byCol.keys()).sort((a, b) => b - a);
     const height = dataframe.height;
-    const rows = dataframe.data;
+    const initialRows = dataframe.data;
 
     interface ColOp {
       x: number;
@@ -742,32 +1045,27 @@ export class DataValidator {
       const insertCol = hasCurrency && existingIsoCol === undefined;
       const isoColIdx = existingIsoCol ?? (x + 1);
       const isoCol = insertCol ? new Array<string>(height).fill('') : [];
-      let row0IsDataCurrency = false;
-      let row0NewVal: string | undefined;
 
       const cellEdits: ColOp['cellEdits'] = [];
       for (const item of colItems) {
         const y = item.y;
-        const oldVal = rows[y]?.[x] ?? item.oldValue;
+        const oldVal = initialRows[y]?.[x] ?? item.oldValue;
         const newVal = item.newValue;
-        if (y === 0) row0NewVal = newVal;
-
         const newIso = item.iso3;
-        if (newIso && y === 0) row0IsDataCurrency = true;
 
         if (insertCol && newIso) {
           isoCol[y] = newIso;
         }
 
         const oldIso = !insertCol && existingIsoCol !== undefined && newIso !== undefined
-          ? (rows[y]?.[existingIsoCol] ?? '')
+          ? (initialRows[y]?.[existingIsoCol] ?? '')
           : undefined;
 
         cellEdits.push({ y, oldVal, newVal, oldIso, newIso: !insertCol ? newIso : undefined });
       }
 
-      if (insertCol && !row0IsDataCurrency && !isoCol[0]) {
-        const headerBase = (row0NewVal ?? rows[0]?.[x] ?? '').trim();
+      if (insertCol && dataframe.hasHeader) {
+        const headerBase = displayCellValue(initialRows[0]?.[x]).trim();
         isoCol[0] = headerBase ? `${headerBase}_currency` : 'currency';
       }
 
@@ -789,16 +1087,18 @@ export class DataValidator {
     };
 
     const doFn = () => {
+      const liveRows = dataframe.data;
+      const rowCount = Math.min(height, liveRows.length);
       for (const op of ops) {
         for (const edit of op.cellEdits) {
-          if (rows[edit.y]) rows[edit.y][op.x] = edit.newVal;
-          if (!op.insertCol && edit.newIso !== undefined && rows[edit.y]) {
-            rows[edit.y][op.isoColIdx] = edit.newIso;
+          if (liveRows[edit.y]) liveRows[edit.y][op.x] = edit.newVal;
+          if (!op.insertCol && edit.newIso !== undefined && liveRows[edit.y]) {
+            liveRows[edit.y][op.isoColIdx] = edit.newIso;
           }
         }
         if (op.insertCol) {
-          for (let y = 0; y < height; y++) {
-            rows[y]?.splice(op.x + 1, 0, op.isoCol[y]);
+          for (let y = 0; y < rowCount; y++) {
+            liveRows[y]?.splice(op.x + 1, 0, op.isoCol[y]);
           }
           shiftRefs(op.x, 1);
         }
@@ -806,18 +1106,20 @@ export class DataValidator {
     };
 
     const undoFn = () => {
+      const liveRows = dataframe.data;
+      const rowCount = Math.min(height, liveRows.length);
       for (let i = ops.length - 1; i >= 0; i--) {
         const op = ops[i];
         if (op.insertCol) {
-          for (let y = 0; y < height; y++) {
-            rows[y]?.splice(op.x + 1, 1);
+          for (let y = 0; y < rowCount; y++) {
+            liveRows[y]?.splice(op.x + 1, 1);
           }
           shiftRefs(op.x, -1);
         }
         for (const edit of op.cellEdits) {
-          if (rows[edit.y]) rows[edit.y][op.x] = edit.oldVal;
-          if (!op.insertCol && edit.oldIso !== undefined && rows[edit.y]) {
-            rows[edit.y][op.isoColIdx] = edit.oldIso;
+          if (liveRows[edit.y]) liveRows[edit.y][op.x] = edit.oldVal;
+          if (!op.insertCol && edit.oldIso !== undefined && liveRows[edit.y]) {
+            liveRows[edit.y][op.isoColIdx] = edit.oldIso;
           }
         }
       }
@@ -826,24 +1128,35 @@ export class DataValidator {
     dataframe.record(doFn, undoFn);
   }
 
-  static validateCurrencyColumn(dataframe: Dataframe, colIndex: number): CurrencyValidationResult {
+  static validateCurrencyColumn(
+    dataframe: Dataframe,
+    colIndex: number,
+    options?: ValidationOptions
+  ): CurrencyValidationResult {
     if (dataframe.lock || colIndex < 0 || colIndex >= dataframe.width || dataframe.height === 0) {
       return { changedCount: 0, formattedCount: 0, currencyCount: 0, insertedCol: false };
     }
 
-    const rows = dataframe.data;
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const initialRows = dataframe.data;
     const height = dataframe.height;
+    const hasHeader = dataframe.hasHeader;
+    const startY = hasHeader ? 1 : 0;
     const swapCol = new Array<string>(height);
     const isoCol = new Array<string>(height);
 
     let changedCount = 0;
     let formattedCount = 0;
     let currencyCount = 0;
-    let row0IsDataCurrency = false;
 
-    for (let y = 0; y < height; y++) {
-      const raw = rows[y]?.[colIndex] ?? '';
-      if (!raw || (preserveQuotedEmpty && raw === QUOTED_EMPTY_CELL)) {
+    if (hasHeader) {
+      swapCol[0] = initialRows[0]?.[colIndex] ?? '';
+      isoCol[0] = '';
+    }
+
+    for (let y = startY; y < height; y++) {
+      const raw = initialRows[y]?.[colIndex] ?? '';
+      if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) {
         swapCol[y] = raw;
         isoCol[y] = '';
         continue;
@@ -858,7 +1171,6 @@ export class DataValidator {
         if (iso3) {
           isoCol[y] = iso3;
           currencyCount++;
-          if (y === 0) row0IsDataCurrency = true;
         } else {
           isoCol[y] = '';
         }
@@ -875,17 +1187,19 @@ export class DataValidator {
       return { changedCount: 0, formattedCount: 0, currencyCount: 0, insertedCol: false };
     }
 
-    if (insertedCol && !row0IsDataCurrency && !isoCol[0]) {
-      const headerBase = swapCol[0].trim();
+    if (insertedCol && hasHeader) {
+      const headerBase = displayCellValue(swapCol[0]).trim();
       isoCol[0] = headerBase ? `${headerBase}_currency` : 'currency';
     }
 
     let applied = false;
     const toggle = () => {
+      const liveRows = dataframe.data;
+      const rowCount = Math.min(height, liveRows.length);
       const insertNow = !applied;
       applied = insertNow;
-      for (let y = 0; y < height; y++) {
-        const row = rows[y];
+      for (let y = 0; y < rowCount; y++) {
+        const row = liveRows[y];
         const tmp = row[colIndex];
         row[colIndex] = swapCol[y];
         swapCol[y] = tmp;
@@ -900,16 +1214,22 @@ export class DataValidator {
     return { changedCount, formattedCount, currencyCount, insertedCol };
   }
 
-  static scanCells(dataframe: Dataframe, transform: (val: string) => string): ValidationProposal[] {
+  static scanCells(
+    dataframe: Dataframe,
+    transform: (val: string) => string,
+    options?: ValidationOptions
+  ): ValidationProposal[] {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (oldValue, x, y) => {
       const newValue = transform(oldValue);
       if (newValue !== oldValue) proposals.push({ x, y, oldValue, newValue, status: 'pending' });
-    });
+    }, preserveEmpty);
     return proposals;
   }
 
   static validateHeaders(dataframe: Dataframe): ValidationProposal[] {
+    if (!dataframe.hasHeader) return [];
     const proposals: ValidationProposal[] = [];
     const seen = new Set<string>();
 
@@ -933,7 +1253,8 @@ export class DataValidator {
     return proposals;
   }
 
-  static validateDates(dataframe: Dataframe): ValidationRunResult {
+  static validateDates(dataframe: Dataframe, options?: ValidationOptions): ValidationRunResult {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
     const yfList: { x: number; y: number; year: number; month: number; day: number; raw: string }[] = [];
     const ylList: { x: number; y: number; p1: number; p2: number; year: number; raw: string }[] = [];
     let dayFirst = 0, monthFirst = 0;
@@ -950,7 +1271,7 @@ export class DataValidator {
         else if (yl.p2 > 12) monthFirst++;
         ylList.push({ x, y, ...yl });
       }
-    });
+    }, preserveEmpty);
 
     if (yfList.length === 0 && ylList.length === 0) return { proposals: [], reason: 'no_dates' };
 

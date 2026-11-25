@@ -76,7 +76,7 @@ export function runDataframeTests(): TestResult {
     const df = new Dataframe([['A', 'B'], ['1', '2']]);
     df.lock = true;
 
-    df.editRange(0, 0, 1, 1, 'MODIFIED');
+    df.editRange({ xmin: 0, xmax: 1, ymin: 0, ymax: 1 }, 'MODIFIED');
     assertEqual(df.get(0, 1), '1', 'Edit must be rejected');
 
     df.deleteRows(1, 1);
@@ -101,7 +101,7 @@ export function runDataframeTests(): TestResult {
     return Array.from({ length: totalLen }, (_, i) => df.get(0, i));
   }
 
-  function assertSeries(actual: string[], expected: string[], msg: string) {
+  function assertSeries<T>(actual: readonly T[], expected: readonly T[], msg: string) {
     assertEqual(JSON.stringify(actual), JSON.stringify(expected), msg);
   }
 
@@ -423,6 +423,138 @@ export function runDataframeTests(): TestResult {
 
     df.redo();
     assertEqual(df.get(0, 0), 'edited', 'Redo reapplies "edited"');
+  });
+
+  test('Undo/Redo respects lock, tracks isSaved across undo/redo/branching, and enforces maxUndoStack cap', () => {
+    const df = new Dataframe([['a', 'b'], ['1', '2']]);
+    assertEqual(df.isSaved, true, 'Fresh dataframe starts saved');
+
+    df.editRange({ xmin: 0, xmax: 0, ymin: 1, ymax: 1 }, '10');
+    assertEqual(df.isSaved, false, 'Edit marks dirty');
+
+    // Locked dataframe must block undo and redo
+    df.lock = true;
+    df.undo();
+    assertEqual(df.get(0, 1), '10', 'Undo must be blocked while locked');
+    df.lock = false;
+
+    // Undoing back to initial state restores isSaved = true
+    df.undo();
+    assertEqual(df.get(0, 1), '1', 'Undo restores initial value');
+    assertEqual(df.isSaved, true, 'Undoing back to initial state restores isSaved');
+
+    // Locked redo must be blocked
+    df.lock = true;
+    assertEqual(df.redo(), false, 'Redo must return false while locked');
+    assertEqual(df.get(0, 1), '1', 'Redo blocked while locked');
+    df.lock = false;
+
+    // Save at edit #1, make edit #2, undo back to save -> isSaved=true, undo past save -> isSaved=false
+    df.redo();
+    assertEqual(df.isSaved, false, 'Redo to unsaved edit marks dirty');
+    df.isSaved = true;
+    df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, '20');
+    assertEqual(df.isSaved, false, 'Second edit marks dirty');
+    df.undo();
+    assertEqual(df.isSaved, true, 'Undoing back to saved point restores isSaved');
+    df.undo();
+    assertEqual(df.isSaved, false, 'Undoing past saved point marks dirty');
+    df.redo();
+    assertEqual(df.isSaved, true, 'Redoing back to saved point restores isSaved');
+
+    // Branching after undoing past save makes old saved state unreachable
+    df.undo();
+    df.editRange({ xmin: 0, xmax: 0, ymin: 1, ymax: 1 }, '99');
+    df.undo();
+    assertEqual(df.isSaved, false, 'Old saved state is unreachable after branching');
+
+    // maxUndoStack cap & historyVersion repeat tracking
+    const capped = new Dataframe([['0']]);
+    capped.maxUndoStack = 3;
+    for (let i = 1; i <= 5; i++) {
+      const prevVer = capped.historyVersion;
+      capped.editRange({ xmin: 0, xmax: 0, ymin: 0, ymax: 0 }, String(i));
+      let repeated = false;
+      capped.setLastRepeat(() => { repeated = true; }, prevVer);
+      assertEqual(capped.undoStack.length <= 3, true, 'undoStack respects maxUndoStack cap');
+      if (i === 5) {
+        capped.redo();
+        assertEqual(repeated, true, 'setLastRepeat still attaches at maxUndoStack capacity');
+      }
+    }
+    // Evicting saved initial state means undoing remaining entries never falsely marks isSaved=true
+    while (capped.undoStack.length > 0) capped.undo();
+    assertEqual(capped.isSaved, false, 'Evicted initial state must not restore isSaved');
+  });
+
+  test('Filter-aware find({ rowIndices }) and goToMatching(..., rowIndices) map accurately to filtered rows', () => {
+    const df = new Dataframe([
+      ['city', 'country'],
+      ['Zurich', 'CH'],
+      ['Paris', 'FR'],
+      ['Geneva', 'CH'],
+      ['Zurich', 'CH'],
+      ['Lyon', 'FR']
+    ]);
+    const chRows = df.filterColumn(1, 'CH', false, true);
+    assertSeries(chRows, [1, 3, 4], 'Filtered CH rows');
+
+    // Search scoped to filtered rows finds only rows 1 and 4 (not hidden FR rows)
+    const matches = df.find({ term: 'Zurich', rowIndices: chRows });
+    assertSeries(matches.map(m => m.y), [1, 4], 'find with rowIndices returns data rows inside filter');
+    assertSeries(df.find({ term: 'Paris', rowIndices: chRows }), [], 'Hidden rows excluded from filtered find');
+
+    // goToMatching with rowIndices operates in view-row coordinates (0 -> 2 -> 0)
+    const next1 = df.goToMatching({ x: 0, y: 0 }, 1, chRows);
+    assertEqual(JSON.stringify(next1), JSON.stringify({ x: 0, y: 2 }), 'Forward occurrence jumps from view row 0 to view row 2');
+    const prev1 = df.goToMatching({ x: 0, y: 2 }, -1, chRows);
+    assertEqual(JSON.stringify(prev1), JSON.stringify({ x: 0, y: 0 }), 'Backward occurrence jumps from view row 2 to view row 0');
+  });
+
+  test('Out-of-bounds editRange/pasteMatrix undo restores original dimensions and undo() returns boolean', () => {
+    const df = new Dataframe([
+      ['a', 'b'],
+      ['1', '2'],
+    ]);
+    assertEqual(df.width, 2, 'Initial width');
+    assertEqual(df.height, 2, 'Initial height');
+    assertEqual(df.isSaved, true, 'Initial isSaved');
+    assertEqual(df.undo(), false, 'Empty undo returns false');
+
+    // Out-of-bounds single cell edit expands grid
+    df.editRange({ xmin: 5, xmax: 5, ymin: 4, ymax: 4 }, 'far');
+    assertEqual(df.width, 6, 'Expanded width after OOB edit');
+    assertEqual(df.height, 5, 'Expanded height after OOB edit');
+    assertEqual(df.get(5, 4), 'far', 'OOB cell value written');
+    assertEqual(df.isSaved, false, 'Dirty after OOB edit');
+
+    // Locked undo returns false without mutating
+    df.lock = true;
+    assertEqual(df.undo(), false, 'Locked undo returns false');
+    df.lock = false;
+
+    // Undo shrinks dimensions back with no ghost rows/columns
+    assertEqual(df.undo(), true, 'Undo returns true when reverting');
+    assertEqual(df.width, 2, 'Width restored after OOB undo');
+    assertEqual(df.height, 2, 'Height restored after OOB undo');
+    assertEqual(df.isSaved, true, 'isSaved restored after OOB undo');
+    assertEqual(JSON.stringify(df.data), JSON.stringify([['a', 'b'], ['1', '2']]), 'No ghost rows/cols left behind');
+
+    // Redo cleanly re-expands
+    assertEqual(df.redo(), true, 'Redo returns true');
+    assertEqual(df.width, 6, 'Redo restores expanded width');
+    assertEqual(df.height, 5, 'Redo restores expanded height');
+    assertEqual(df.get(5, 4), 'far', 'Redo restores OOB cell value');
+
+    // Out-of-bounds pasteMatrix also restores exact dimensions on undo
+    assertEqual(df.undo(), true, 'Undo back to 2x2 before paste');
+    df.pasteMatrix(3, 3, [['p', 'q'], ['r', 's']]);
+    assertEqual(df.width, 5, 'Expanded width after OOB paste');
+    assertEqual(df.height, 5, 'Expanded height after OOB paste');
+    assertEqual(df.undo(), true, 'Undo OOB paste returns true');
+    assertEqual(df.width, 2, 'Width restored after OOB paste undo');
+    assertEqual(df.height, 2, 'Height restored after OOB paste undo');
+    assertEqual(df.isSaved, true, 'isSaved restored after OOB paste undo');
   });
 
   return { passed, failed };

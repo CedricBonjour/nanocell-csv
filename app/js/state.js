@@ -23,6 +23,41 @@ export const dom = {};
 
 // --- Persistent Settings Store ---
 
+/**
+ * @typedef {Object} AppSettings
+ * @property {string} theme
+ * @property {number} font
+ * @property {string} gridMode
+ * @property {number} rows
+ * @property {number} cols
+ * @property {string} colSizing
+ * @property {boolean} actionBar
+ * @property {boolean} shortcutHints
+ * @property {boolean} highlightNonCompliant
+ * @property {string} encoding
+ * @property {string} delimiter
+ * @property {string} lineTerminator
+ * @property {boolean} hasBom
+ * @property {number} fixedWidthSize
+ * @property {boolean} strictSave
+ * @property {boolean} forceDefaultSave
+ * @property {boolean} readOnlyOnOpen
+ * @property {boolean} trim
+ * @property {boolean} trimUnquoted
+ * @property {boolean} preserveQuotedEmpty
+ * @property {number} editMaxFileSize
+ * @property {number} previewChunks
+ * @property {number} previewRows
+ * @property {boolean} sortNumbersFirst
+ * @property {boolean} copyPasteHtml
+ * @property {boolean} copyIncludeHeaders
+ * @property {string} commaReplacement
+ * @property {string[]} pinnedValidations
+ * @property {Array<{ id: string, title: string, description: string, steps: string[] }>} macros
+ * @property {boolean} hideCompatNotice
+ */
+
+/** @type {AppSettings} */
 const settings = {};
 globalThis.settings = settings;
 
@@ -120,28 +155,31 @@ Setting.list = [
   { key: 'theme', defaultValue: 'nord', name: 'Theme', list: ['nord', 'light', 'slate', 'dark', 'solarized', 'night', 'dracula'], onChange: Setting.setTheme },
   { key: 'font', defaultValue: 13, name: 'Font Size', min: 7, max: 24, onChange: (fontSize) => {
     globalThis.document?.body?.style?.setProperty('--app-font-size', `${fontSize}px`);
-    getSheet()?.updateViewportLayout(true);
+    getSheet()?.updateViewportLayout?.(true);
   } },
   { key: 'gridMode', defaultValue: 'auto', name: 'Grid Sizing', list: ['auto', 'manual'], onChange: () => {
-    getSheet()?.updateViewportLayout(true);
+    getSheet()?.updateViewportLayout?.(true);
   } },
   { key: 'rows', defaultValue: 25, name: 'Rows', min: 6, max: 80, visibleWhen: () => settings.gridMode === 'manual', onChange: () => {
-    getSheet()?.updateViewportLayout(true);
+    getSheet()?.updateViewportLayout?.(true);
   } },
   { key: 'cols', defaultValue: 7, name: 'Cols', min: 3, max: 30, visibleWhen: () => settings.gridMode === 'manual', onChange: () => {
-    getSheet()?.updateViewportLayout(true);
+    getSheet()?.updateViewportLayout?.(true);
   } },
   { key: 'colSizing', defaultValue: 'equal', name: 'Column Widths', list: ['equal', 'smart'], onChange: () => {
     const s = getSheet();
     if (s) {
       s.expandedCol = null;
-      s.updateViewportLayout(true);
+      s.updateViewportLayout?.(true);
     }
   } },
   { key: 'actionBar', defaultValue: true, name: 'Action Bar', onChange: (isVisible) => {
     dom.header?.classList.toggle('hidden', !isVisible);
   } },
-  { key: 'highlightNonCompliant', defaultValue: true, name: 'Warning color on line return, delimiter and double quote values', onChange: () => getSheet()?.reload() },
+  { key: 'shortcutHints', defaultValue: true, name: 'Keyboard Shortcut Hints', onChange: (isVisible) => {
+    globalThis.document?.body?.classList?.toggle('hide-shortcut-hints', !isVisible);
+  } },
+  { key: 'highlightNonCompliant', defaultValue: true, name: 'Warning color on line return, delimiter and double quote values', onChange: () => getSheet()?.reload?.() },
 
   { title: 'Save (defaults)' },
   { key: 'encoding', defaultValue: 'utf-8', name: 'Encoding', list: [...ENCODING_OPTIONS], onChange: () => dom.fileInfoPane?.refresh?.() },
@@ -154,7 +192,6 @@ Setting.list = [
 
   { title: 'Csv Open' },
   { key: 'readOnlyOnOpen', defaultValue: false, name: 'Open in read-only mode' },
-  { key: 'freezeHeaderOnOpen', defaultValue: false, name: 'Set headers' },
   { key: 'trim', defaultValue: false, name: 'Remove empty rows and columns' },
   { key: 'trimUnquoted', defaultValue: true, name: 'Trim unquoted whitespace' },
   { key: 'preserveQuotedEmpty', defaultValue: false, name: 'Preserve quoted empty strings ("")', onChange: (val) => {
@@ -169,7 +206,6 @@ Setting.list = [
   { key: 'previewRows', defaultValue: 8, name: 'Number of rows per chunk loaded', min: 8, stepMode: 'pow2' },
 
   { title: 'Sort' },
-  { key: 'sortIgnoreHeader', defaultValue: true, name: 'Ignore 1st row (header row)' },
   { key: 'sortNumbersFirst', defaultValue: false, name: 'Numbers are sorted before text' },
 
   { title: 'Copy / Paste' },
@@ -286,21 +322,38 @@ export function detectEnvironment(overrides = {}) {
   const supportsWebInstall = overrides.navigator !== undefined
     ? Boolean(nav && typeof nav.install === 'function')
     : (typeof navigator !== 'undefined' && typeof navigator.install === 'function');
+  const supportsWebShare = Boolean(nav && typeof nav.share === 'function');
   const browserMajor = parseInt(browserVersion, 10) || 0;
   const isFirefoxWindowsPwa = Boolean(isDesktop && os === 'windows' && browser === 'firefox' && browserMajor >= 143);
   const isSafariMacPwa = Boolean(isDesktop && os === 'macos' && browser === 'safari' && hasSafariVersion && browserMajor >= 17);
-  const supportsPwaInstall = Boolean(isDesktop && (isChromium || isFirefoxWindowsPwa || isSafariMacPwa || supportsWebInstall));
+  const isMobilePwa = Boolean(
+    isMobile && (
+      (os === 'android' && (isChromium || browser === 'firefox')) ||
+      (os === 'ios' && (browser === 'safari' || browser === 'chrome' || browser === 'edge' || browser === 'firefox'))
+    )
+  );
+  const supportsPwaInstall = Boolean(
+    (isDesktop && (isChromium || isFirefoxWindowsPwa || isSafariMacPwa)) ||
+    isMobilePwa ||
+    supportsWebInstall
+  );
 
   return {
     os, osLabel, browser, browserName, browserVersion, browserInfo,
     userAgent: ua, isMobile, isDesktop, isMac, isChromium,
-    supportsFileSystemAccess, supportsWebInstall, supportsPwaInstall
+    supportsFileSystemAccess, supportsWebInstall, supportsPwaInstall, supportsWebShare
   };
 }
 
 export const env = detectEnvironment();
 
 export function getManualInstallHint(customEnv = env) {
+  if (customEnv?.isMobile) {
+    if (customEnv?.os === 'ios') {
+      return 'To install NanoCell on iOS, tap the Share button in your browser and choose "Add to Home Screen".';
+    }
+    return 'To install NanoCell on Android, tap the browser menu (⋮) and choose "Add to Home screen" or "Install app".';
+  }
   if (customEnv?.browser === 'firefox') {
     return 'To install NanoCell in Firefox, click the "Add tab to taskbar" icon in the address bar.';
   }
@@ -310,10 +363,33 @@ export function getManualInstallHint(customEnv = env) {
   return 'To install NanoCell, click the Install icon in your browser address bar (or Browser Menu -> Save and share -> Install page as app).';
 }
 
-export function formatShortcut(command) {
+const SHORTCUT_KEY_LABELS = {
+  mac: {
+    BACKSPACE: '⌫',
+    DELETE: '⌦',
+    ENTER: '↵',
+    ARROWUP: '↑',
+    ARROWDOWN: '↓',
+    ARROWLEFT: '←',
+    ARROWRIGHT: '→',
+  },
+  other: {
+    BACKSPACE: 'Backspace',
+    DELETE: 'Delete',
+    ENTER: 'Enter',
+    ARROWUP: 'Up',
+    ARROWDOWN: 'Down',
+    ARROWLEFT: 'Left',
+    ARROWRIGHT: 'Right',
+  },
+};
+
+export function formatShortcut(command, isMac = env.isMac) {
   if (!command?.key) return '';
-  const [mod, shift, alt] = env.isMac ? ['⌘', '⇧', '⌥'] : ['Ctrl+', 'Shift+', 'Alt+'];
-  return `${command.ctrl ? mod : ''}${command.alt ? alt : ''}${command.shift ? shift : ''}${command.key}`;
+  const rawKey = String(command.key).toUpperCase();
+  const keyLabel = (isMac ? SHORTCUT_KEY_LABELS.mac : SHORTCUT_KEY_LABELS.other)[rawKey] ?? command.key;
+  const [mod, shift, alt] = isMac ? ['⌘', '⇧', '⌥'] : ['Ctrl+', 'Shift+', 'Alt+'];
+  return `${command.ctrl ? mod : ''}${command.alt ? alt : ''}${command.shift ? shift : ''}${keyLabel}`;
 }
 
 export function getNewIssueUrl(appVersion, customEnv = env) {
@@ -359,11 +435,11 @@ export function createPwaManager(options = {}) {
 
   function getState() {
     const isInstalled = isStandalone || authoritativeState === 'installed' || (authoritativeState === 'unknown' && storageInstalled);
+    const hasPromptOrWebInstall = deferredPrompt !== null || webInstallAvailable;
     const status = isStandalone ? 'standalone'
       : isInstalled ? 'installed'
-      : currentEnv.isMobile ? 'unsupported-mobile'
-      : !currentEnv.supportsPwaInstall ? 'unsupported-browser'
-      : (deferredPrompt !== null || webInstallAvailable) ? 'installable-prompt' : 'installable-manual';
+      : (!currentEnv.supportsPwaInstall && !hasPromptOrWebInstall) ? (currentEnv.isMobile ? 'unsupported-mobile' : 'unsupported-browser')
+      : hasPromptOrWebInstall ? 'installable-prompt' : 'installable-manual';
     const canInstall = status === 'installable-prompt' || status === 'installable-manual';
     return { status, isStandalone, isInstalled, canInstall, hasPrompt: status === 'installable-prompt', env: currentEnv };
   }

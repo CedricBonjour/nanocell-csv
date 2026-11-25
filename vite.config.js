@@ -40,6 +40,11 @@ const devServerRoutingPlugin = () => ({
         next();
         return;
       }
+      if (url === '/app' || url === '/app/home.html') {
+        res.writeHead(302, { Location: '/app/' + query });
+        res.end();
+        return;
+      }
       if (serveWebpageDev(url, res, pageDefaults)) return;
       next();
     });
@@ -80,8 +85,8 @@ export default defineConfig(({ command }) => ({
       input: {
         // Points to the landing page inside web folder
         web: p('web/index.html'),
-        // Points to the home.html inside the app folder
-        app: p('app/home.html')
+        // Points to index.html inside the app folder (/app/)
+        app: p('app/index.html')
       }
     }
   },
@@ -97,8 +102,10 @@ export default defineConfig(({ command }) => ({
         cacheId: appVersion,
         cleanupOutdatedCaches: true,
         navigateFallback: null,
+        ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^sample$/, /^shared$/, /^link$/],
+        importScripts: ['/sw-share-target.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,ttf,csv}'],
-        globIgnores: ['**/registerSW.js', '**/dev-dist/**', '**/article/**', '**/article-assets/**', '**/sw_pwa_admin.js']
+        globIgnores: ['**/registerSW.js', '**/dev-dist/**', '**/article/**', '**/article-assets/**', '**/sw_pwa_admin.js', '**/sw-share-target.js']
       },
 
       // ENABLE PWA IN DEV MODE

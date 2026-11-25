@@ -66,6 +66,7 @@ export function bindOverlayKeys(el, { onEscape, getFocusables = null, resumeFocu
     });
   }
   const handle = (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -98,7 +99,7 @@ export function formatCellHtml(value, showSpaceDots = false) {
   const html = String(value ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
-    .replaceAll('\n', '<br>');
+    .replaceAll('\n', '<span class="footer-newline-mark">&crarr;</span>');
   return showSpaceDots ? html.replaceAll(' ', '<span class="cell-space-dot">&bull;</span>') : html;
 }
 

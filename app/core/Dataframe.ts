@@ -25,6 +25,26 @@ export interface SortOptions {
   numbersFirst?: boolean;
 }
 
+export const MAX_DISTINCT_CELLS = 500_000;
+export const MAX_DISTINCT_VALUES = 100_000;
+export const MAX_UNDO_STACK = 200;
+
+export interface DistinctValuesOptions {
+  numbersFirst?: boolean;
+  rowIndices?: readonly number[] | null;
+  maxCells?: number;
+  maxDistinct?: number;
+}
+
+export interface DistinctValuesResult {
+  values: string[];
+  scannedCells: number;
+  exceeded?: 'cells' | 'distinct';
+  limit?: number;
+}
+
+const LOCALE_COLLATOR = new Intl.Collator();
+
 export interface UndoEntry {
   apply(): void;
   revert(): void;
@@ -44,6 +64,7 @@ export interface SearchQuery {
   readonly useRegex?: boolean;
   readonly matchWholeCell?: boolean;
   readonly scopeRange?: CellRange;
+  readonly rowIndices?: readonly number[] | null;
 }
 
 export interface SearchMatch {
@@ -79,6 +100,111 @@ export function displayCellValue(val: unknown): string {
   return val === null || val === undefined || val === QUOTED_EMPTY_CELL ? '' : String(val);
 }
 
+type DetectedCellKind = 'empty' | 'date' | 'special' | 'number' | 'bool' | 'text';
+
+const HEADER_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}.*)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/;
+const HEADER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
+const HEADER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEADER_BOOL_SET = new Set(['true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non']);
+const HEADER_ISO_CCY = '(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|CNY|RMB|HKD|SGD|NZD|INR|KRW|BRL|MXN|RUB|TRY|ZAR|SEK|NOK|DKK|PLN|THB|ILS|AED|SAR|TWD|MYR|IDR|PHP|VND|UAH|CZK|HUF|CLP|COP|ARS)';
+const HEADER_CCY_SYM = '(?:[A-Z]{1,3}\\$|[$€£¥￥₹₩₽₺₪฿₱₫₴元])';
+const HEADER_LOCALE_NUM_RE = new RegExp(
+  `^(?:[+-]?\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:${HEADER_CCY_SYM}|%|${HEADER_ISO_CCY})|\\(\\s*${HEADER_CCY_SYM}?\\s*[\\d.,'\\s]+\\s*${HEADER_CCY_SYM}?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
+  'i'
+);
+
+function classifyHeaderSampleCell(raw: unknown): DetectedCellKind {
+  const s = displayCellValue(raw).trim();
+  if (!s) return 'empty';
+  if (isIsoDate(s) || HEADER_DATE_RE.test(s)) return 'date';
+  if (isUrl(s) || HEADER_EMAIL_RE.test(s) || HEADER_UUID_RE.test(s)) return 'special';
+  if (isNumeric(s) || (/\d/.test(s) && HEADER_LOCALE_NUM_RE.test(s))) return 'number';
+  if (HEADER_BOOL_SET.has(s.toLowerCase())) return 'bool';
+  return 'text';
+}
+
+export function detectHasHeader(rows: readonly (readonly CellValue[])[]): boolean {
+  if (!rows || rows.length < 2) return false;
+  const row0 = rows[0];
+  if (!row0 || row0.length === 0) return false;
+
+  const isBanner = (r: readonly CellValue[]) =>
+    r.length > 0 && r.every(c => displayCellValue(c).trim() === '! [...] !');
+  if (isBanner(row0)) return false;
+
+  let nonEmpty0 = 0;
+  let num0 = 0;
+  const kinds0: DetectedCellKind[] = new Array(row0.length);
+
+  for (let c = 0; c < row0.length; c++) {
+    const s = displayCellValue(row0[c]).trim();
+    const k = classifyHeaderSampleCell(row0[c]);
+    kinds0[c] = k;
+    if (k === 'empty') continue;
+    nonEmpty0++;
+    if (k === 'date' || k === 'special') return false;
+    if (k === 'number') {
+      if (!/^\d+$/.test(s)) return false;
+      num0++;
+    }
+    if (s.length > 128) return false;
+  }
+
+  if (nonEmpty0 === 0 || num0 === nonEmpty0) return false;
+
+  const sampleRows: (readonly CellValue[])[] = [];
+  for (let r = 1; r < rows.length && sampleRows.length < 25; r++) {
+    const row = rows[r];
+    if (!row || isBanner(row)) continue;
+    if (row.some(c => displayCellValue(c).trim() !== '')) {
+      sampleRows.push(row);
+    }
+  }
+
+  if (sampleRows.length === 0) return num0 === 0;
+
+  const colCount = Math.max(row0.length, ...sampleRows.map(r => r.length));
+  let typeContrastCols = 0;
+
+  for (let c = 0; c < colCount; c++) {
+    const k0 = c < kinds0.length ? kinds0[c] : 'empty';
+    let dataNonEmpty = 0;
+    let dataTyped = 0;
+    let dataNum = 0;
+    let dataBool = 0;
+
+    for (let r = 0; r < sampleRows.length; r++) {
+      const kd = classifyHeaderSampleCell(sampleRows[r][c]);
+      if (kd === 'empty') continue;
+      dataNonEmpty++;
+      if (kd !== 'text') dataTyped++;
+      if (kd === 'number') dataNum++;
+      if (kd === 'bool') dataBool++;
+    }
+
+    if (k0 === 'number' && dataNum > 0) return false;
+    if (k0 === 'bool' && dataNonEmpty > 0 && dataBool === dataNonEmpty) return false;
+    if (k0 === 'text' && dataNonEmpty > 0 && dataTyped * 2 >= dataNonEmpty) {
+      typeContrastCols++;
+    }
+  }
+
+  if (typeContrastCols > 0) return true;
+  if (num0 > 0) return false;
+
+  if (nonEmpty0 > 1) {
+    const vals0 = row0.map(c => displayCellValue(c).trim()).filter(Boolean);
+    if (vals0.length > 1 && new Set(vals0).size === 1) {
+      const onlyVal = vals0[0];
+      if (sampleRows.some(r => r.some(c => displayCellValue(c).trim() === onlyVal))) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 export function roundNumericString(str: string, decimals = 2): string {
   if (typeof str !== 'string') return String(str ?? '');
   const trimmed = str.trim();
@@ -88,6 +214,7 @@ export function roundNumericString(str: string, decimals = 2): string {
   const factor = 10 ** decimals;
   const sign = num < 0 ? -1 : 1;
   const scaled = Math.abs(num) * factor;
+  if (!Number.isFinite(scaled)) return str;
   const rounded = (sign * Math.round(scaled + Number.EPSILON * scaled)) / factor;
   return (rounded || 0).toFixed(decimals);
 }
@@ -208,12 +335,16 @@ export class Dataframe {
   protected _data: string[][];
   protected _isSaved = true;
   protected _isLocked = false;
+  public hasHeader = false;
 
   public undoStack: UndoEntry[] = [];
   public redoStack: UndoEntry[] = [];
+  public maxUndoStack = MAX_UNDO_STACK;
   private _tx: UndoEntry[] | null = null;
+  private _savedEntry: UndoEntry | null | undefined = null;
+  private _historyVersion = 0;
 
-  constructor(initialData?: CellValue[][]) {
+  constructor(initialData?: CellValue[][], options?: { hasHeader?: boolean }) {
     if (initialData && initialData.length > 0) {
       this._data = initialData.map(row => row.map(normalizeCellValue));
       this.square();
@@ -222,12 +353,21 @@ export class Dataframe {
     } else {
       this._data = [['']];
     }
+    this.hasHeader = options?.hasHeader ?? (initialData && initialData.length > 1 ? detectHasHeader(this._data) : false);
   }
 
   get width(): number { return this._data.length > 0 ? this._data[0].length : 0; }
   get height(): number { return this._data.length; }
+  get historyVersion(): number { return this._historyVersion; }
   get isSaved(): boolean { return this._isSaved; }
-  set isSaved(val: boolean) { this._isSaved = val; }
+  set isSaved(val: boolean) {
+    this._isSaved = Boolean(val);
+    if (this._isSaved) {
+      this._savedEntry = this.undoStack.length > 0 ? this.undoStack[this.undoStack.length - 1] : null;
+    } else {
+      this._savedEntry = undefined;
+    }
+  }
   get lock(): boolean { return this._isLocked; }
   set lock(val: boolean) { this._isLocked = val; }
   get data(): string[][] { return this._data; }
@@ -237,25 +377,44 @@ export class Dataframe {
     return normalizeCellValue(this._data[y]?.[x]);
   }
 
+  private _syncSavedState(): void {
+    const top = this.undoStack.length > 0 ? this.undoStack[this.undoStack.length - 1] : null;
+    this._isSaved = this._savedEntry !== undefined && top === this._savedEntry;
+  }
+
+  private _pushUndo(entry: UndoEntry): void {
+    this.undoStack.push(entry);
+    this._historyVersion++;
+    this.redoStack = [];
+    while (this.maxUndoStack > 0 && this.undoStack.length > this.maxUndoStack) {
+      const evicted = this.undoStack.shift();
+      if (this._savedEntry === null || this._savedEntry === evicted) {
+        this._savedEntry = undefined;
+      }
+    }
+    this._syncSavedState();
+  }
+
+  clearHistory(): void {
+    this.undoStack = [];
+    this.redoStack = [];
+    this._savedEntry = this._isSaved ? null : undefined;
+  }
+
   record(apply: () => void, revert: () => void, repeat?: () => void): void {
     if (this.lock) return;
     apply();
-    this.markDirty();
-    const entry: UndoEntry = {
-      apply: () => { apply(); this.markDirty(); },
-      revert: () => { revert(); this.markDirty(); },
-      repeat
-    };
+    const entry: UndoEntry = { apply, revert, repeat };
     if (this._tx) {
+      this._isSaved = false;
       this._tx.push(entry);
     } else {
-      this.undoStack.push(entry);
-      this.redoStack = [];
+      this._pushUndo(entry);
     }
   }
 
-  setLastRepeat(repeat: () => void, prevUndoLen?: number): void {
-    if (this.undoStack.length > 0 && (prevUndoLen === undefined || this.undoStack.length > prevUndoLen)) {
+  setLastRepeat(repeat: () => void, prevVersion?: number): void {
+    if (this.undoStack.length > 0 && (prevVersion === undefined || this._historyVersion > prevVersion)) {
       this.undoStack[this.undoStack.length - 1].repeat = repeat;
     }
   }
@@ -270,34 +429,38 @@ export class Dataframe {
       if (cmds.length > 0) {
         if (prev) prev.push(...cmds);
         else {
-          this.undoStack.push({
+          this._pushUndo({
             apply: () => { for (let i = 0; i < cmds.length; i++) cmds[i].apply(); },
             revert: () => { for (let i = cmds.length - 1; i >= 0; i--) cmds[i].revert(); }
           });
-          this.redoStack = [];
-          this.markDirty();
         }
       }
       return res;
     } catch (err) {
       this._tx = prev;
       for (let i = cmds.length - 1; i >= 0; i--) cmds[i].revert();
+      if (!prev) this._syncSavedState();
       throw err;
     }
   }
 
-  undo(): void {
+  undo(): boolean {
+    if (this.lock) return false;
     const entry = this.undoStack.pop();
-    if (!entry) return;
+    if (!entry) return false;
     entry.revert();
     this.redoStack.push(entry);
+    this._syncSavedState();
+    return true;
   }
 
   redo(): boolean {
+    if (this.lock) return false;
     const entry = this.redoStack.pop();
     if (entry) {
       entry.apply();
       this.undoStack.push(entry);
+      this._syncSavedState();
       return true;
     }
     const last = this.undoStack[this.undoStack.length - 1];
@@ -310,6 +473,8 @@ export class Dataframe {
 
   applyChanges(changes: CellChange[]): void {
     if (this.lock || changes.length === 0) return;
+    const prevWidth = this.width;
+    const prevHeight = this.height;
     this.record(
       () => {
         for (let i = 0; i < changes.length; i++) {
@@ -321,8 +486,17 @@ export class Dataframe {
       () => {
         for (let i = changes.length - 1; i >= 0; i--) {
           const c = changes[i];
-          this.ensureCapacity(c.x, c.y);
-          this._data[c.y][c.x] = normalizeCellValue(c.oldValue);
+          if (c.y < prevHeight && c.x < prevWidth && this._data[c.y]) {
+            this._data[c.y][c.x] = normalizeCellValue(c.oldValue);
+          }
+        }
+        if (this._data.length > prevHeight) {
+          this._data.length = prevHeight;
+        }
+        for (let r = 0; r < this._data.length; r++) {
+          if (this._data[r].length > prevWidth) {
+            this._data[r].length = prevWidth;
+          }
         }
       }
     );
@@ -513,7 +687,7 @@ export class Dataframe {
 
   sort(n: number, options?: SortOptions): number[] {
     if (this.lock || n < 0 || n >= this.width) return [];
-    const hasHeader = options?.hasHeader ?? false;
+    const hasHeader = options?.hasHeader ?? this.hasHeader;
     const dir = (options?.ascending ?? true) ? 1 : -1;
     const numbersFirst = options?.numbersFirst ?? false;
 
@@ -534,7 +708,7 @@ export class Dataframe {
     }
 
     numbers.sort((a, b) => (a.val - b.val) * dir);
-    strings.sort((a, b) => a.val.localeCompare(b.val) * dir);
+    strings.sort((a, b) => LOCALE_COLLATOR.compare(a.val, b.val) * dir);
 
     const first = numbersFirst ? numbers : strings;
     const second = numbersFirst ? strings : numbers;
@@ -547,10 +721,89 @@ export class Dataframe {
     for (let i = 0; i < newOrder.length; i++) oldOrder[newOrder[i]] = i;
 
     const reorder = (order: number[]) => {
-      if (order.length === this.height) this._data = order.map(idx => this._data[idx]);
+      if (order.length !== this.height) return;
+      const next = order.map(idx => this._data[idx]);
+      for (let i = 0; i < next.length; i++) this._data[i] = next[i];
     };
     this.record(() => reorder(newOrder), () => reorder(oldOrder));
     return newOrder;
+  }
+
+  getDistinctValues(range: CellRange, options: DistinctValuesOptions = {}): DistinctValuesResult {
+    const r = orderRange(range);
+    const maxCells = options.maxCells ?? MAX_DISTINCT_CELLS;
+    const maxDistinct = options.maxDistinct ?? MAX_DISTINCT_VALUES;
+    const rowIndices = options.rowIndices ?? null;
+    const viewRowCount = rowIndices ? rowIndices.length : this.height;
+
+    const xMin = Math.max(0, r.xmin);
+    const yMin = Math.max(0, r.ymin);
+    const xLimit = Math.min(r.xmax, this.width - 1);
+    const yLimit = Math.min(r.ymax, viewRowCount - 1);
+    const hasOutOfBounds = r.xmax >= this.width || r.ymax >= viewRowCount;
+
+    const scannedCells = (xLimit >= xMin && yLimit >= yMin)
+      ? (xLimit - xMin + 1) * (yLimit - yMin + 1)
+      : 0;
+
+    if (scannedCells > maxCells) {
+      return { values: [], scannedCells, exceeded: 'cells', limit: maxCells };
+    }
+
+    const seen = new Set<string>();
+    if (hasOutOfBounds) {
+      if (maxDistinct < 1) return { values: [], scannedCells, exceeded: 'distinct', limit: maxDistinct };
+      seen.add('');
+    }
+
+    for (let vy = yMin; vy <= yLimit; vy++) {
+      const actualY = rowIndices ? rowIndices[vy] : vy;
+      if (actualY < 0 || actualY >= this.height) {
+        if (!seen.has('')) {
+          if (seen.size >= maxDistinct) {
+            return { values: [], scannedCells, exceeded: 'distinct', limit: maxDistinct };
+          }
+          seen.add('');
+        }
+        continue;
+      }
+      const row = this._data[actualY];
+      for (let x = xMin; x <= xLimit; x++) {
+        const val = displayCellValue(row?.[x]);
+        if (!seen.has(val)) {
+          if (seen.size >= maxDistinct) {
+            return { values: [], scannedCells, exceeded: 'distinct', limit: maxDistinct };
+          }
+          seen.add(val);
+        }
+      }
+    }
+
+    const numbers: { num: number; raw: string }[] = [];
+    const strings: string[] = [];
+    let hasEmpty = false;
+
+    for (const val of seen) {
+      if (val === '') {
+        hasEmpty = true;
+      } else {
+        const trimmed = val.trim();
+        const num = Number(trimmed);
+        if (trimmed !== '' && !Number.isNaN(num)) numbers.push({ num, raw: val });
+        else strings.push(val);
+      }
+    }
+
+    numbers.sort((a, b) => (a.num - b.num) || LOCALE_COLLATOR.compare(a.raw, b.raw));
+    strings.sort(LOCALE_COLLATOR.compare);
+
+    const numValues = numbers.map(item => item.raw);
+    const values = options.numbersFirst
+      ? [...numValues, ...strings]
+      : [...strings, ...numValues];
+    if (hasEmpty) values.push('');
+
+    return { values, scannedCells };
   }
 
   static transpose2D<U>(grid: U[][]): U[][] {
@@ -649,7 +902,7 @@ export class Dataframe {
     }
   }
 
-  filterColumn(colIndex: number, query: string, caseSensitive = false, skipHeader = false): number[] {
+  filterColumn(colIndex: number, query: string, caseSensitive = false, skipHeader = this.hasHeader): number[] {
     if (colIndex < 0 || colIndex >= this.width) return [];
     const totalRows = this.height;
     const startRow = skipHeader ? 1 : 0;
@@ -675,10 +928,28 @@ export class Dataframe {
     if (!regex || this.height === 0 || this.width === 0) return;
 
     const r = query.scopeRange ? orderRange(query.scopeRange) : null;
-    const yStart = r ? Math.max(0, r.ymin) : 0;
-    const yEnd = r ? Math.min(this.height - 1, r.ymax) : this.height - 1;
     const xStart = r ? Math.max(0, r.xmin) : 0;
     const xEnd = r ? Math.min(this.width - 1, r.xmax) : this.width - 1;
+    if (xStart > xEnd) return;
+
+    const rowIndices = query.rowIndices;
+    if (rowIndices) {
+      for (let i = 0; i < rowIndices.length; i++) {
+        const y = rowIndices[i];
+        if (y < 0 || y >= this.height) continue;
+        if (r && (y < r.ymin || y > r.ymax)) continue;
+        const row = this._data[y];
+        for (let x = xStart; x <= xEnd; x++) {
+          const value = displayCellValue(row?.[x]);
+          regex.lastIndex = 0;
+          onCell(x, y, value, regex);
+        }
+      }
+      return;
+    }
+
+    const yStart = r ? Math.max(0, r.ymin) : 0;
+    const yEnd = r ? Math.min(this.height - 1, r.ymax) : this.height - 1;
 
     for (let y = yStart; y <= yEnd; y++) {
       const row = this._data[y];
@@ -698,17 +969,34 @@ export class Dataframe {
     return matches;
   }
 
-  goToMatching(currentCoord: CellCoordinate, step: 1 | -1 = 1): CellCoordinate | null {
-    const targetVal = this.get(currentCoord.x, currentCoord.y);
-    const width = this.width, height = this.height, total = width * height;
-    if (total <= 1) return null;
+  goToMatching(
+    currentCoord: CellCoordinate,
+    step: 1 | -1 = 1,
+    rowIndices?: readonly number[] | null
+  ): CellCoordinate | null {
+    const width = this.width;
+    const viewHeight = rowIndices ? rowIndices.length : this.height;
+    const total = width * viewHeight;
+    if (
+      total <= 1 ||
+      currentCoord.x < 0 ||
+      currentCoord.x >= width ||
+      currentCoord.y < 0 ||
+      currentCoord.y >= viewHeight
+    ) {
+      return null;
+    }
+
+    const actualCurrentY = rowIndices ? rowIndices[currentCoord.y] : currentCoord.y;
+    const targetVal = this.get(currentCoord.x, actualCurrentY);
 
     let idx = currentCoord.y * width + currentCoord.x;
     for (let i = 1; i < total; i++) {
       idx = (idx + step + total) % total;
       const x = idx % width;
-      const y = (idx - x) / width;
-      if ((this._data[y]?.[x] ?? '') === targetVal) return { x, y };
+      const vy = (idx - x) / width;
+      const actualY = rowIndices ? rowIndices[vy] : vy;
+      if ((this._data[actualY]?.[x] ?? '') === targetVal) return { x, y: vy };
     }
     return null;
   }
@@ -729,5 +1017,6 @@ export class Dataframe {
 
   markDirty(): void {
     this._isSaved = false;
+    this._savedEntry = undefined;
   }
 }

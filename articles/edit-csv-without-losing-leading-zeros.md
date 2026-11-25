@@ -33,7 +33,7 @@ While that prevents corruption during a single session, **it does not store any 
 
 [NanoCell CSV](https://nanocell-csv.com/) was built from the ground up around one rule: **every cell in a CSV file is verbatim text**.
 
-1. **Zero Automatic Type Casting:** When you open a `.csv` or `.tsv` file in [NanoCell CSV](https://nanocell-csv.com/app/home.html), `"02138"` stays `02138`, `"+41 79 123 45 67"` stays `+41 79 123 45 67`, `"84E02"` stays `84E02`, and 64-bit IDs retain every single digit.
+1. **Zero Automatic Type Casting:** When you open a `.csv` or `.tsv` file in [NanoCell CSV](https://nanocell-csv.com/app/), `"02138"` stays `02138`, `"+41 79 123 45 67"` stays `+41 79 123 45 67`, `"84E02"` stays `84E02`, and 64-bit IDs retain every single digit.
 2. **Non-Destructive Visual Highlighting:** NanoCell color-codes numbers, ISO dates (`YYYY-MM-DD`), clickable URLs (`Ctrl`+Click), and RFC 4180 quote/comma warnings visually so you can spot patterns at a glance—without ever altering the underlying text string.
 3. **Explicit, Opt-In Formatting Only When You Want It:** If you *do* want to standardize dates to `YYYY-MM-DD` or normalize locale numbers, you trigger it explicitly in the **Validation Pane** (`Ctrl+Shift+P`) with full cell-by-cell preview and single-step undo (`Ctrl+Z`).
 
@@ -43,7 +43,7 @@ While that prevents corruption during a single session, **it does not store any 
 
 ## How to Open and Edit Your CSV Safely in 10 Seconds
 
-1. **In Your Browser:** Open [NanoCell CSV Editor](https://nanocell-csv.com/app/home.html) and drag-and-drop your `.csv` or `.tsv` file—100% locally in your browser with zero server uploads.
+1. **In Your Browser:** Open [NanoCell CSV Editor](https://nanocell-csv.com/app/) and drag-and-drop your `.csv` or `.tsv` file—100% locally in your browser with zero server uploads.
 2. **As Your Default Desktop CSV App:** Click **Install** on [nanocell-csv.com](https://nanocell-csv.com/) to install the offline Desktop PWA (no admin rights required) and set NanoCell CSV as your OS default handler for `.csv` files so double-clicking a CSV never opens Excel by mistake again.
 
 Need to clean up messy headers or locale numbers before importing your CSV into PostgreSQL, MySQL, or BigQuery? Read our companion guide on [how to clean and prepare CSV files for SQL database imports](/article/clean-csv-for-sql-database-import.html), or learn how to [fix garbled UTF-8 characters and semicolon delimiters](/article/fix-csv-encoding-and-delimiters.html).

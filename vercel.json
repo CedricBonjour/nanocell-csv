@@ -3,6 +3,11 @@
   "outputDirectory": "dist",
   "redirects": [
     {
+      "source": "/app/home.html",
+      "destination": "/app/",
+      "permanent": true
+    },
+    {
       "source": "/article/how-to-open-a-csv-file.html",
       "destination": "/article/open-large-csv-files.html",
       "permanent": true
@@ -19,6 +24,11 @@
     },
     {
       "source": "/open-large-csv-files-fast-with-nanocell-csv.html",
+      "destination": "/article/open-large-csv-files.html",
+      "permanent": true
+    },
+    {
+      "source": "/open-huge-csv-files-fast-with-nanocell-csv.html",
       "destination": "/article/open-large-csv-files.html",
       "permanent": true
     }

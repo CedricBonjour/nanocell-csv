@@ -4,7 +4,7 @@
  * whileEditing commands keep working while the cell editor has focus.
  */
 
-import { getSheet, getCsvHandle, Setting, dom } from './state.js';
+import { getSheet, getCsvHandle, Setting, dom, env } from './state.js';
 import { AboutDialog, SettingDialog, DialogManager } from './Dialogs.js';
 import { Notification, triggerAppInstall } from './Notification.js';
 import { startCoordEdit } from './AppLayout.js';
@@ -14,7 +14,7 @@ import { getShortcutKey, isInputElement } from './utils.js';
 
 const commands = {
   about: { label: 'About', key: 'H', ctrl: true, run: () => AboutDialog.show(), description: 'About' },
-  installApp: { label: 'Install Desktop App', run: () => triggerAppInstall(), description: 'Install NanoCell as standalone desktop app' },
+  installApp: { get label() { return env.isMobile ? 'Install App' : 'Install Desktop App'; }, run: () => triggerAppInstall(), get description() { return env.isMobile ? 'Install NanoCell as standalone mobile app' : 'Install NanoCell as standalone desktop app'; } },
   new: { label: 'New Sheet', key: 'N', ctrl: true, run: () => getCsvHandle().new(), description: 'New sheet' },
   deleteRow: { label: 'Delete Row', key: 'BACKSPACE', ctrl: true, run: () => getSheet().deleteRows(), description: 'Delete Row' },
   deleteCol: { label: 'Delete Col', key: 'BACKSPACE', ctrl: true, shift: true, run: () => getSheet().deleteCols(), description: 'Delete Col' },
@@ -25,11 +25,10 @@ const commands = {
   shortcuts: { label: 'Command Palette', key: 'P', ctrl: true, run: () => dom.palette.toggle(), description: 'Command Palette' },
   selectAll: { label: 'Select All', key: 'A', ctrl: true, run: () => getSheet().selectAll(), description: 'Select All' },
   transpose: { label: 'Transpose', key: 'T', ctrl: true, shift: true, run: () => getSheet().transposeSelection(), description: 'Transpose rows and columns (selection or whole sheet)' },
-  trim: { label: 'Trim Empty Rows/Cols', key: 'T', ctrl: true, alt: true, run: () => getSheet().trim(), description: 'Trim : remove all empty rows/cols' },
   integer: { label: 'Round to Integer', run: () => getSheet().round(true), description: 'Round selection to integer' },
   decimal: { label: 'Round to Decimal', key: '$', ctrl: true, run: () => getSheet().round(false), description: 'Round selection to decimal' },
   emptyString: { label: 'Empty String', run: () => getSheet().setEmptyString(), description: 'Set selection to empty string ("")' },
-  fixTop: { label: 'Freeze Header Row', icon: 'fix_top', key: 'B', ctrl: true, run: () => getSheet().toggleFixTop(), description: 'Freeze Header Row' },
+  fixTop: { label: 'Toggle Header Row', icon: 'fix_top', key: 'B', ctrl: true, run: () => getSheet().toggleHasHeader(), description: 'Toggle Header Row' },
   displayAllCols: { label: 'Display All Columns', icon: 'fit_width', key: 'F', ctrl: true, alt: true, run: () => getSheet().displayAllCols(), description: 'Display all table columns (toggle back to Auto on repeat)' },
   undo: { label: 'Undo', key: 'Z', ctrl: true, run: () => getSheet().undo(), description: 'Undo' },
   redo: { label: 'Redo', key: 'Z', ctrl: true, shift: true, run: () => getSheet().redo(), description: 'Redo' },
@@ -53,6 +52,7 @@ const commands = {
   nextOccurrence: { label: 'Next Occurrence', key: 'D', ctrl: true, run: () => getSheet().goToOccurrence(true), description: 'Go to next occurrence of cell value' },
   prevOccurrence: { label: 'Previous Occurrence', key: 'D', ctrl: true, shift: true, run: () => getSheet().goToOccurrence(false), description: 'Go to previous occurrence of cell value' },
   goToCoordinate: { label: 'Go to Coordinate', key: 'G', ctrl: true, run: () => startCoordEdit(), description: 'Go to coordinate' },
+  cellDialog: { label: 'Inspect / Edit Cell', icon: 'edit_square', key: 'ENTER', alt: true, run: () => dom.cellDialog?.open(), description: 'Inspect full cell value or edit multi-line cell in dialog' },
   sortAscending: { label: 'Sort Ascending', icon: 'sort', key: 'L', ctrl: true, run: (col) => { const s = getSheet(); s.sort(col ?? s.x, true); }, description: 'Sort rows based on active column (ascending order)' },
   sortDescending: { label: 'Sort Descending', icon: 'sort_reverse', key: 'L', ctrl: true, shift: true, run: (col) => { const s = getSheet(); s.sort(col ?? s.x, false); }, description: 'Sort rows based on active column (descending order)' },
   shiftUp: { label: 'Shift Row Up', key: 'ARROWUP', alt: true, run: () => getSheet().shift(0), description: 'Shift row up' },
@@ -66,11 +66,13 @@ const commands = {
   exportJson: { label: 'Export as JSON', run: () => getCsvHandle().exportJson(), description: 'Export current sheet as JSON file' },
   exportTsv: { label: 'Export as TSV', run: () => getCsvHandle().exportTsv(), description: 'Export current sheet as Tab-Separated Values (TSV) file' },
   exportMarkdown: { label: 'Export as Markdown', run: () => getCsvHandle().exportMarkdown(), description: 'Export current sheet as GitHub Flavored Markdown table' },
+  shareFile: { label: 'Share File', run: () => getCsvHandle().shareFile('csv'), description: 'Share current CSV file via native OS share sheet' },
   copyTsv: { label: 'Copy as TSV', run: () => getCsvHandle().copyTsv(), description: 'Copy active selection as TSV to clipboard' },
   copyCsv: { label: 'Copy as CSV', run: () => getCsvHandle().copyCsv(), description: 'Copy active selection as CSV to clipboard' },
   copyHtml: { label: 'Copy as HTML', run: () => getCsvHandle().copyHtml(), description: 'Copy active selection as HTML table to clipboard' },
   copyMarkdown: { label: 'Copy as Markdown', run: () => getCsvHandle().copyMarkdown(), description: 'Copy active selection as Markdown table to clipboard' },
   copyJson: { label: 'Copy as JSON', run: () => getCsvHandle().copyJson(), description: 'Copy active selection as JSON to clipboard' },
+  copyDistinct: { label: 'Copy Distinct Values', run: () => getCsvHandle().copyDistinct(), description: 'Copy distinct values from selection to clipboard (one per line)' },
 };
 
 for (const r of VALIDATION_RULES) {
@@ -79,6 +81,7 @@ for (const r of VALIDATION_RULES) {
     key: r.key,
     ctrl: r.ctrl,
     shift: r.shift,
+    alt: r.alt,
     run: () => { dom.validationPane.show(); dom.validationPane.runRule(r.id); },
     get description() { return r.description; }
   };
@@ -177,25 +180,32 @@ const PREVENT_DEFAULT_KEYS = new Set([
 ]);
 // ...except native text editing while typing in an input.
 const NATIVE_EDIT_KEYS = new Set(['C', 'V', 'X', 'A', 'Z', 'BACKSPACE']);
-const NAVIGATION_KEYS = new Set(['HOME', 'END', 'PAGEUP', 'PAGEDOWN']);
 
 function onKeyDown(event) {
+  if (event.isComposing || event.keyCode === 229) return;
   let key = event.key.toUpperCase();
   const ctrlDown = event.metaKey || event.ctrlKey;
   const { altKey: alt, shiftKey: shift } = event;
+  const isAltGraph = Boolean(event.getModifierState?.('AltGraph'));
+  if (alt && !isAltGraph && event.key.length === 1 && !/^[A-Z0-9]$/.test(key)) {
+    const codeMatch = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code || '');
+    if (codeMatch) key = codeMatch[1] || codeMatch[2];
+  }
   const sheet = getSheet();
   const activeEl = document.activeElement;
-  const inInput = isInputElement(activeEl);
-  const inCellEditor = sheet.isEditing && activeEl === sheet.inputField;
+  const isDormantSheetEditor = Boolean(sheet && !sheet.isEditing && activeEl === sheet.inputField);
+  const inInput = isInputElement(activeEl) && !isDormantSheetEditor;
+  const inCellEditor = Boolean(sheet?.isEditing && activeEl === sheet.inputField);
 
-  if (ctrlDown && PREVENT_DEFAULT_KEYS.has(key) && !(inInput && NATIVE_EDIT_KEYS.has(key))) event.preventDefault();
+  if (!isAltGraph && ctrlDown && PREVENT_DEFAULT_KEYS.has(key) && !(inInput && NATIVE_EDIT_KEYS.has(key))) event.preventDefault();
 
   // Modal overlays own the keyboard; forward Escape/Tab to them when focus drifted outside.
   if (dom.palette.isOpen) return dom.palette.handleOverlayKey(event);
-  if (ctrlDown && (key === 'P' || key === 'K') && !shift && !alt) {
+  if (!isAltGraph && ctrlDown && (key === 'P' || key === 'K') && !shift && !alt) {
     event.preventDefault();
     return commands.shortcuts.run();
   }
+  if (dom.cellDialog?.isOpen) return dom.cellDialog.handleOverlayKey(event);
   if (DialogManager.isBusy) return DialogManager.handleOverlayKey(event);
 
   // A focused popup (finder, filter, notification) handles its own keys.
@@ -219,7 +229,7 @@ function onKeyDown(event) {
   }
 
   if (inCellEditor) {
-    const command = shortcutMap.get(getShortcutKey(key, ctrlDown, shift, alt));
+    const command = isAltGraph ? null : shortcutMap.get(getShortcutKey(key, ctrlDown, shift, alt));
     if (command?.whileEditing) {
       event.preventDefault();
       command.run();
@@ -231,13 +241,11 @@ function onKeyDown(event) {
     return;
   }
 
-  sheet.isSelectingRange = shift && !alt && !event.metaKey && (key.startsWith('ARROW') || NAVIGATION_KEYS.has(key));
-
-  if ((alt && key === 'TAB') || (ctrlDown && (key === 'C' || key === 'V'))) return;
+  if (!isAltGraph && ((alt && key === 'TAB') || (ctrlDown && !shift && !alt && (key === 'C' || key === 'V' || key === 'X')))) return;
   if (key === 'TAB') event.preventDefault();
   if (event.code === 'Space') key = 'SPACE';
 
-  const command = shortcutMap.get(getShortcutKey(key, ctrlDown, shift, alt));
+  const command = isAltGraph ? null : shortcutMap.get(getShortcutKey(key, ctrlDown, shift, alt));
   if (command) {
     event.preventDefault();
     command.run();
@@ -247,14 +255,11 @@ function onKeyDown(event) {
   sheet.handleKeyDown(event, key, ctrlDown, shift, alt);
 }
 
-function onKeyUp(event) {
-  const key = event.key.toUpperCase();
-  if ((key === 'CONTROL' || key === 'SHIFT') && !event.shiftKey) getSheet().isSelectingRange = false;
-}
-
 function getClipboardSheet(event, lockTitle) {
-  if (isInputElement(document.activeElement)) return null;
   const sheet = getSheet();
+  const activeEl = document.activeElement;
+  const isDormantSheetEditor = Boolean(sheet && !sheet.isEditing && activeEl === sheet.inputField);
+  if ((isInputElement(activeEl) && !isDormantSheetEditor) || dom.cellDialog?.isOpen) return null;
   if (lockTitle && sheet.warnIfLocked(lockTitle)) {
     event.preventDefault();
     return null;
@@ -270,7 +275,6 @@ function writeClipboard(event, { text, html }) {
 
 export function buildKeys() {
   document.addEventListener('keydown', onKeyDown);
-  document.addEventListener('keyup', onKeyUp);
   document.addEventListener('copy', (event) => {
     const sheet = getClipboardSheet(event);
     if (sheet) writeClipboard(event, sheet.copySelectionData());

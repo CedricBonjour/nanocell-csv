@@ -5,8 +5,8 @@
  */
 
 import { Dataframe, orderRange, isUrl, isIsoDate, QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
-import { CsvParser, CsvSerializer, SeparatorDetector } from '../core/Csv.js';
-import { dom, getSheet, setSheet, getCsvHandle, Setting, settings } from './state.js';
+import { CsvParser, CsvSerializer, SeparatorDetector, HeaderDetector } from '../core/Csv.js';
+import { dom, getSheet, setSheet, getCsvHandle, Setting, settings, env } from './state.js';
 import { defineEl, formatCellHtml, getTodayIsoDate, clamp, isInputElement } from './utils.js';
 import { updateFooter } from './AppLayout.js';
 import { FinderDialog, FilterDialog } from './SheetOverlays.js';
@@ -40,7 +40,8 @@ class Scroller extends HTMLElement {
     if (!sheet) return;
     const bounds = (this._cachedBounds ||= this.getBounds(sheet));
     if (!bounds) return;
-    const pos = this.vertical ? event.clientY : event.clientX;
+    const pt = event.touches?.[0] || event.changedTouches?.[0] || event;
+    const pos = this.vertical ? pt.clientY : pt.clientX;
     const ratio = clamp((pos - bounds.offset) / bounds.dragSpan, 0, 1);
     if (this.vertical) {
       const maxScroll = sheet.df.lock ? sheet.maxBaseY : sheet.rowCount;
@@ -88,6 +89,7 @@ let globalMouseBound = false;
 
 const LOCK_MESSAGES = {
   'view-only': 'File is in View-Only mode. Edits are disabled.',
+  loading: 'File is still loading. Edits are disabled until loading finishes.',
   'read-only': 'File is in Read-Only mode. Click the lock icon to unlock.',
   filter: 'File is locked while a filter is active.',
 };
@@ -154,9 +156,11 @@ function startOutOfBoundsScroll() {
 function bindGlobalMouse() {
   if (globalMouseBound) return;
   globalMouseBound = true;
+  const isPrimaryMouseMod = (event) => (env.isMac ? event.metaKey : event.ctrlKey);
 
   document.addEventListener('contextmenu', (event) => {
-    if (!event.ctrlKey && !isInputElement(event.target)) {
+    const bypassCustomMenu = env.isMac ? event.metaKey : event.ctrlKey;
+    if (!bypassCustomMenu && !isInputElement(event.target)) {
       event.preventDefault();
       dom.contextMenu.openAt(event);
     }
@@ -167,7 +171,7 @@ function bindGlobalMouse() {
       const sheet = getSheet();
       if (dragTarget instanceof Scroller) dragTarget.endDrag();
       else if (dragTarget && sheet) {
-        const ctrlHeld = isCtrlDrag || event.ctrlKey || event.metaKey;
+        const ctrlHeld = isCtrlDrag || isPrimaryMouseMod(event);
         if (didDrag && ctrlHeld && sheet.rangeEnd) {
           sheet.expand();
         } else if (!didDrag && ctrlHeld && mousedownCell) {
@@ -198,17 +202,26 @@ function bindGlobalMouse() {
     }
     const tag = event.target.tagName;
     const sheet = getSheet();
+    const isEditingTarget = Boolean(sheet?.isEditing && event.target === sheet.inputField);
+    if (isEditingTarget) {
+      dragTarget = null;
+      return;
+    }
     const isSheetInteraction = sheet.contains(event.target) || event.target instanceof Scroller;
     if (
-      tag !== 'INPUT' && tag !== 'BUTTON' && tag !== 'SELECT' && tag !== 'UI-GLYPH' &&
+      !isInputElement(event.target) && tag !== 'BUTTON' && tag !== 'SELECT' && tag !== 'UI-GLYPH' &&
       isSheetInteraction
     ) {
       event.preventDefault();
-      if (document.activeElement && document.activeElement !== document.body) {
+      if (
+        document.activeElement &&
+        document.activeElement !== document.body &&
+        (document.activeElement !== sheet.inputField || sheet.isEditing)
+      ) {
         document.activeElement.blur();
       }
     }
-    if (event.button !== 0) return;
+    if (event.button !== 0 || (env.isMac && event.ctrlKey)) return;
 
     if (event.target instanceof Scroller) {
       dragTarget = event.target;
@@ -217,12 +230,12 @@ function bindGlobalMouse() {
     }
 
     const cell = event.target.closest('td, th');
-    if (!cell || !sheet.contains(cell)) {
+    if (!cell || !sheet.contains(cell) || sheet._suppressNextMouseUntil > performance.now()) {
       dragTarget = null;
       return;
     }
 
-    isCtrlDrag = Boolean(event.ctrlKey || event.metaKey);
+    isCtrlDrag = Boolean(isPrimaryMouseMod(event));
     didDrag = false;
     mousedownCell = null;
     dragBaseRange = null;
@@ -254,13 +267,10 @@ function bindGlobalMouse() {
         sheet._x = existing.xmin;
         sheet._y = existing.ymin;
         sheet.rangeEnd = { x: existing.xmax, y: existing.ymax };
+        sheet.refreshSelection(false);
       } else {
-        sheet.isSelectingRange = Boolean(event.shiftKey);
-        if (!event.shiftKey) sheet.rangeEnd = undefined;
-        sheet.x = col;
-        sheet.y = row;
+        sheet.moveCursor(col, row, { extend: Boolean(event.shiftKey), scroll: false });
       }
-      sheet.refreshSelection();
       startOutOfBoundsScroll();
     }
   });
@@ -277,6 +287,35 @@ function bindGlobalMouse() {
       dragTarget.dragTo(event, getSheet());
     }
   });
+
+  document.addEventListener('touchstart', (event) => {
+    if (dom.contextMenu?.isOpen && !dom.contextMenu.contains(event.target)) {
+      dom.contextMenu.hide();
+    }
+    if (event.target instanceof Scroller) {
+      event.preventDefault();
+      const sheet = getSheet();
+      sheet?.stopInertia?.();
+      dragTarget = event.target;
+      dragTarget.startDrag(sheet);
+    }
+  }, { passive: false });
+
+  document.addEventListener('touchmove', (event) => {
+    if (dragTarget instanceof Scroller) {
+      event.preventDefault();
+      dragTarget.dragTo(event, getSheet());
+    }
+  }, { passive: false });
+
+  const endTouchScroller = () => {
+    if (dragTarget instanceof Scroller) {
+      dragTarget.endDrag();
+      dragTarget = null;
+    }
+  };
+  document.addEventListener('touchend', endTouchScroller);
+  document.addEventListener('touchcancel', endTouchScroller);
 }
 
 export class Sheet extends HTMLElement {
@@ -294,6 +333,7 @@ export class Sheet extends HTMLElement {
     // A dataframe handed over locked (large-file preview) stays read-only for the sheet's lifetime.
     this.viewOnly = df.lock;
     this.readOnly = false;
+    this.isLoading = false;
     setSheet(this);
 
     this.table = document.createElement('table');
@@ -305,24 +345,35 @@ export class Sheet extends HTMLElement {
     this.scrollerX = (Sheet._scrollerX ||= new Scroller(false));
 
     this.filterRows = null;
-    this.inputField = document.createElement('input');
+    this.inputField = document.createElement('textarea');
+    this.inputField.rows = 1;
+    this.inputField.spellcheck = false;
+    this.inputField.setAttribute('aria-label', 'Cell editor');
+    this.inputField.classList.add('cell-editor-dormant');
     this.isEditing = false;
+    this._pendingViewportUpdate = false;
     this.viewCols = settings.cols;
     this.viewRows = settings.rows;
     this.cancelEditOnBlur = false;
-    this.fixTop = false;
-    this.isSelectingRange = false;
     this.rangeEnd = undefined;
     this.expandedCol = null;
     this._syncingGridSettings = false;
     this._rowHeaderColEl = null;
     this._colEls = [];
+    this._colWidthKey = '';
     this._lastObservedSize = '';
     this._x = 0;
     this._y = 0;
     this._baseX = 0;
     this._baseY = 0;
     this._selectedCells = [];
+    this._touchState = null;
+    this._inertiaRafId = null;
+    this._suppressNextMouseUntil = 0;
+    this._wheelRemX = 0;
+    this._wheelRemY = 0;
+    this._zoomRem = 0;
+    this._wheelLastTs = 0;
 
     this.id = 'sheet';
     this.classList.add('sheet');
@@ -343,10 +394,18 @@ export class Sheet extends HTMLElement {
           const sizeChanged = sizeKey !== this._lastObservedSize;
           this._lastObservedSize = sizeKey;
           if (sizeChanged && settings.gridMode === 'auto') {
-            this.updateViewportLayout();
+            if (this.isEditing) {
+              this._pendingViewportUpdate = true;
+              this.applyColumnWidths();
+              this.refreshScrollbars();
+              this._syncEditorSize();
+            } else {
+              this.updateViewportLayout();
+            }
           } else {
             this.applyColumnWidths();
             this.refreshScrollbars();
+            if (this.isEditing) this._syncEditorSize();
           }
         });
       });
@@ -358,6 +417,20 @@ export class Sheet extends HTMLElement {
   }
 
   get rows() { return this.table.rows; }
+  get hasHeader() { return Boolean(this.df?.hasHeader); }
+  set hasHeader(val) { this.setHasHeader(val); }
+
+  setHasHeader(val, { syncHandle = true } = {}) {
+    const next = Boolean(val);
+    if (this.df) this.df.hasHeader = next;
+    if (syncHandle) getCsvHandle()?.setHasHeader?.(next, { userInitiated: true, syncSheet: false });
+    if (this.filterRows !== null && this.filter.isOpen) {
+      this.filter.applyFilter();
+    }
+    dom.validationPane?.syncWithSheet?.();
+    dom.fileInfoPane?.refresh?.();
+    this.refresh();
+  }
   get width() { return this.rows[0] ? this.rows[0].cells.length - 1 : this.viewCols; }
   get height() { return this.rows.length - 1; }
   get rowCount() { return this.filterRows ? this.filterRows.length : this.df.height; }
@@ -369,18 +442,15 @@ export class Sheet extends HTMLElement {
   get x() { return this._x; }
   set x(col) {
     if (this.isEditing) this.commitEdit();
-    if (!this.isSelectingRange) this.rangeEnd = undefined;
-    else if (!this.rangeEnd) this.rangeEnd = { x: this._x, y: this._y };
+    this.rangeEnd = undefined;
     this._x = clamp(col, 0, this.maxCol);
   }
 
   get y() { return this._y; }
   set y(row) {
     if (this.isEditing) this.commitEdit();
-    if (!this.isSelectingRange) this.rangeEnd = undefined;
-    else if (!this.rangeEnd) this.rangeEnd = { x: this._x, y: this._y };
-    const max = this.maxRow;
-    this._y = clamp(row, 0, max);
+    this.rangeEnd = undefined;
+    this._y = clamp(row, 0, this.maxRow);
   }
 
   get baseX() { return this._baseX; }
@@ -406,12 +476,12 @@ export class Sheet extends HTMLElement {
 
   sampleColChars(colIdx, includeVisible = false) {
     if (this.df.lock && colIdx >= this.df.width) return { maxChars: 0, hasContent: false };
-    const headerVal = this.fixTop ? displayCellValue(this.df.get(colIdx, 0)) : '';
+    const headerVal = this.hasHeader ? displayCellValue(this.df.get(colIdx, 0)) : '';
     let hasContent = headerVal.length > 0;
     let maxChars = maxCellLineChars(headerVal || String(colIdx + 1));
 
     const h = this.df.height;
-    const startRow = this.fixTop ? 1 : 0;
+    const startRow = this.hasHeader ? 1 : 0;
     const dataRows = h - startRow;
     if (dataRows > 0 && colIdx < this.df.width) {
       const samples = Math.min(dataRows, 64);
@@ -441,15 +511,22 @@ export class Sheet extends HTMLElement {
   applyColumnWidths() {
     const rowHeaderPx = this.getRowHeaderWidth();
     const headerRow = this.rows[0];
+    const n = this._colEls.length;
+    const isSmart = settings.colSizing === 'smart';
+    const hasSpotlight = this.expandedCol !== null;
+    const fontSize = settings.font || 13;
+    const sheetWidth = this.clientWidth || 800;
+    const spotlightKey = hasSpotlight ? `${this.expandedCol}:${this.baseY}:${this.filterRows?.length ?? -1}` : '';
+    const widthKey = `${rowHeaderPx}|${n}|${isSmart ? 1 : 0}|${spotlightKey}|${fontSize}|${sheetWidth}|${this.baseX}|${this.df.lock ? 1 : 0}|${this.df.width}|${this.df.height}|${this.df.historyVersion}:${this.df.undoStack.length}:${this.df.redoStack.length}|${this.hasHeader ? 1 : 0}`;
+    if (widthKey === this._colWidthKey) return;
+    this._colWidthKey = widthKey;
+
     const rowHeaderWidthStr = `${rowHeaderPx}px`;
     if (this._rowHeaderColEl) this._rowHeaderColEl.style.width = rowHeaderWidthStr;
     if (headerRow?.cells[0]) headerRow.cells[0].style.width = rowHeaderWidthStr;
 
-    const n = this._colEls.length;
     if (n === 0) return;
 
-    const isSmart = settings.colSizing === 'smart';
-    const hasSpotlight = this.expandedCol !== null;
     if (!isSmart && !hasSpotlight) {
       for (let i = 0; i < n; i++) {
         this._colEls[i].style.width = '';
@@ -458,10 +535,8 @@ export class Sheet extends HTMLElement {
       return;
     }
 
-    const fontSize = settings.font || 13;
     const minColPx = Math.max(44, Math.round(fontSize * 3.5));
     const maxColPx = Math.round(fontSize * 28);
-    const sheetWidth = this.clientWidth || 800;
     const availPx = Math.max(n * 40, sheetWidth - rowHeaderPx - (n + 2));
     const equalPx = availPx / n;
     const weights = new Array(n);
@@ -585,6 +660,7 @@ export class Sheet extends HTMLElement {
   }
 
   reload() {
+    this._colWidthKey = '';
     this.table.innerHTML = '';
     const colgroup = document.createElement('colgroup');
     this._rowHeaderColEl = document.createElement('col');
@@ -629,17 +705,26 @@ export class Sheet extends HTMLElement {
     this._refreshRafId = requestAnimationFrame(() => {
       this._refreshRafId = null;
       this.applyColumnWidths();
+      const activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',';
       for (let x = 0; x < this.width; x++) this.renderColHeader(x);
       for (let y = 0; y < this.height; y++) {
         const actualY = this.getRowIndex(this.baseY + y);
+        const rowEl = this.rows[y + 1];
+        rowEl?.classList.toggle('is-header-row', this.hasHeader && actualY === 0);
         this.renderRowHeader(y, actualY);
         for (let x = 0; x < this.width; x++) {
-          this.renderCell(this.rows[y + 1].cells[x + 1], this.baseX + x, actualY);
+          this.renderCell(rowEl.cells[x + 1], this.baseX + x, actualY, activeSep);
         }
       }
       const activeCell = this.getActiveCellElement();
-      if (this.isEditing && activeCell && this.inputField.parentNode !== activeCell) {
-        activeCell.appendChild(this.inputField);
+      if (this.isEditing && activeCell) {
+        if (this.inputField.parentNode !== activeCell) {
+          activeCell.classList.add('editing');
+          activeCell.appendChild(this.inputField);
+        }
+        this._syncEditorSize(activeCell);
+      } else if (!this.isEditing) {
+        this._syncDormantEditor();
       }
       this.syncToolbarColumns();
       this.refreshScrollbars();
@@ -659,7 +744,7 @@ export class Sheet extends HTMLElement {
   }
   updateFooter() { updateFooter(this); }
 
-  renderCell(cellEl, x, y) {
+  renderCell(cellEl, x, y, activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',') {
     const contentDiv = cellEl?.firstChild;
     if (!contentDiv) return;
     const value = (y >= 0 && y < this.df.height) ? this.df.get(x, y) : '';
@@ -671,10 +756,9 @@ export class Sheet extends HTMLElement {
 
     let cls = '';
     if (value[0] === '!') cls += ' error';
-    if (!isNaN(value)) cls += ' num';
+    if (value.trim() !== '' && !isNaN(value)) cls += ' num';
     if (isIsoDate(value)) cls += ' date';
     if (isUrl(value)) cls += ' url';
-    const activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',';
     if (settings.highlightNonCompliant && (value.includes(activeSep) || value.includes('"') || value.includes('\n'))) {
       cls += ' non-compliant';
     }
@@ -696,7 +780,8 @@ export class Sheet extends HTMLElement {
       cell.classList.remove('col-spotlight');
       return;
     }
-    const headerText = this.fixTop ? displayCellValue(this.df.get(colIndex, 0)) : '';
+    const showPinnedNames = this.hasHeader && (this.baseY > 0 || this.filterRows !== null);
+    const headerText = showPinnedNames ? displayCellValue(this.df.get(colIndex, 0)) : '';
     cell.textContent = headerText.length > 0 ? headerText : colIndex + 1;
     cell.classList.toggle('col-spotlight', this.expandedCol != null && colIndex === this.expandedCol);
   }
@@ -710,34 +795,114 @@ export class Sheet extends HTMLElement {
   // --- Events & Filtering ---
 
   bindEvents() {
-    this.addEventListener('wheel', (event) => this.scroll(event), { passive: false });
+    this.addEventListener('wheel', (event) => {
+      if (
+        this.isEditing &&
+        event.target === this.inputField &&
+        this.inputField.scrollHeight > this.inputField.clientHeight
+      ) {
+        event.stopPropagation();
+        return;
+      }
+      this.scroll(event);
+    }, { passive: false });
+
+    this.inputField.addEventListener('compositionstart', () => {
+      this._activateDormantEdit();
+    });
+    this.inputField.addEventListener('beforeinput', (event) => {
+      if (this.isEditing) return;
+      const type = event.inputType || '';
+      if (this.df.lock || type === 'insertLineBreak' || type === 'insertParagraph') {
+        if (event.cancelable) event.preventDefault();
+        return;
+      }
+      if (type === 'insertText' || type === 'insertCompositionText' || type === 'insertReplacementText') {
+        this._activateDormantEdit();
+      }
+    });
+    this.inputField.addEventListener('input', () => {
+      if (this.isEditing) {
+        this._syncEditorSize();
+      } else if (
+        !this.df.lock &&
+        this.inputField.value &&
+        this.inputField.value !== '\n' &&
+        this.inputField.value !== '\r\n'
+      ) {
+        this._activateDormantEdit();
+      } else {
+        this.inputField.value = '';
+      }
+    });
     this.inputField.addEventListener('focusout', () => this.commitEdit());
     this.inputField.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (!this.isEditing) return;
+
       const key = event.key.toUpperCase();
+      if (key === 'ENTER' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        const draftValue = this.inputField.value;
+        const selectionStart = this.inputField.selectionStart ?? draftValue.length;
+        const selectionEnd = this.inputField.selectionEnd ?? draftValue.length;
+        this.cancelEditOnBlur = true;
+        this.commitEdit();
+        dom.cellDialog?.open({ draftValue, selectionStart, selectionEnd });
+        return;
+      }
+      if (key === 'ENTER' && event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const start = this.inputField.selectionStart ?? this.inputField.value.length;
+        const end = this.inputField.selectionEnd ?? start;
+        this.inputField.setRangeText('\n', start, end, 'end');
+        this._syncEditorSize();
+        return;
+      }
       if (key === 'ENTER' && event.shiftKey) {
-        this.inputField.value += '\u25BE';
+        event.stopPropagation();
         return;
       }
       if ((event.ctrlKey || event.metaKey) && event.key === ';') {
         event.preventDefault();
         event.stopPropagation();
         this.insertDate();
+        this._syncEditorSize();
         return;
       }
       if (key === 'ESCAPE') {
+        event.preventDefault();
         event.stopPropagation();
         this.cancelEditOnBlur = true;
-        this.inputField.blur();
+        this.commitEdit();
+        this._syncDormantEditor();
         return;
+      }
+      if (key === 'ARROWUP' || key === 'ARROWDOWN') {
+        const val = this.inputField.value;
+        const selStart = this.inputField.selectionStart ?? 0;
+        const selEnd = this.inputField.selectionEnd ?? 0;
+        const hasModifierOrSelection =
+          event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || selStart !== selEnd;
+        const atBoundary = !hasModifierOrSelection && (
+          key === 'ARROWUP'
+            ? (selStart === 0 || val.lastIndexOf('\n', selStart - 1) === -1)
+            : val.indexOf('\n', selEnd) === -1
+        );
+        if (!atBoundary) {
+          event.stopPropagation();
+          return;
+        }
       }
       if (key === 'ENTER' || key === 'TAB' || key === 'ARROWUP' || key === 'ARROWDOWN') {
         event.stopPropagation();
         event.preventDefault();
-        this.inputField.blur();
-        if (key === 'TAB') this.x += event.shiftKey ? -1 : 1;
-        else if (key === 'ARROWUP') this.y--;
-        else this.y++;
-        this.refreshSelection();
+        this.commitEdit();
+        if (key === 'TAB') this.moveCursor(this._x + (event.shiftKey ? -1 : 1), this._y, { extend: false });
+        else if (key === 'ARROWUP') this.moveCursor(this._x, this._y - 1, { extend: false });
+        else this.moveCursor(this._x, this._y + 1, { extend: false });
         this.refresh();
       }
     });
@@ -758,7 +923,7 @@ export class Sheet extends HTMLElement {
             y: endY < dragBaseRange.ymin ? endY : Math.max(endY, dragBaseRange.ymax),
           };
         } else {
-          this.rangeEnd = { x: endX, y: endY };
+          this.rangeEnd = (endX === this._x && endY === this._y) ? undefined : { x: endX, y: endY };
         }
         this.refreshSelection(false);
       } else if (dragTarget === 'colHeader' && td.colOffset >= 0) {
@@ -787,31 +952,258 @@ export class Sheet extends HTMLElement {
         this.toggleCornerLayout();
       }
     });
+
+    this.addEventListener('touchstart', (event) => this._onTouchStart(event), { passive: true });
+    this.addEventListener('touchmove', (event) => this._onTouchMove(event), { passive: false });
+    this.addEventListener('touchend', (event) => this._onTouchEnd(event), { passive: true });
+    this.addEventListener('touchcancel', () => { this._touchState = null; }, { passive: true });
+  }
+
+  stopInertia() {
+    if (this._inertiaRafId !== null) {
+      cancelAnimationFrame(this._inertiaRafId);
+      this._inertiaRafId = null;
+    }
+  }
+
+  _getPanCellMetrics() {
+    const firstDataRow = this.rows[1];
+    const rowPx = Math.max(18, firstDataRow?.offsetHeight || Math.round((settings.font || 13) * 1.95));
+    const headerRow = this.rows[0];
+    let colPx = 110;
+    if (headerRow && headerRow.cells.length > 1) {
+      const totalW = Math.max(100, (this.clientWidth || 360) - (headerRow.cells[0]?.offsetWidth || 40));
+      colPx = Math.max(36, totalW / Math.max(1, headerRow.cells.length - 1));
+    }
+    return { colPx, rowPx };
+  }
+
+  _applyPanPixels(dxPx, dyPx, state) {
+    const { colPx, rowPx } = this._getPanCellMetrics();
+    state.remX += dxPx;
+    state.remY += dyPx;
+
+    const stepX = state.remX >= 0 ? Math.floor(state.remX / colPx) : Math.ceil(state.remX / colPx);
+    const stepY = state.remY >= 0 ? Math.floor(state.remY / rowPx) : Math.ceil(state.remY / rowPx);
+
+    let movedX = false;
+    let movedY = false;
+
+    if (stepX !== 0) {
+      state.remX -= stepX * colPx;
+      const prevX = this.baseX;
+      this.baseX = prevX + stepX;
+      movedX = this.baseX !== prevX;
+      if (!movedX) state.remX = 0;
+    }
+
+    if (stepY !== 0) {
+      state.remY -= stepY * rowPx;
+      const prevY = this.baseY;
+      this.baseY = prevY + stepY;
+      movedY = this.baseY !== prevY;
+      if (!movedY) state.remY = 0;
+    }
+
+    if (movedX || movedY) {
+      this.refreshSelection(false);
+    }
+    return { movedX, movedY, stepX, stepY };
+  }
+
+  _onTouchStart(event) {
+    const wasInertiaActive = this._inertiaRafId !== null;
+    this.stopInertia();
+    if (wasInertiaActive) {
+      this._suppressNextMouseUntil = performance.now() + 400;
+    }
+    if (event.touches.length !== 1 || isInputElement(event.target)) {
+      this._touchState = null;
+      return;
+    }
+    const t = event.touches[0];
+    this._touchState = {
+      startX: t.clientX,
+      startY: t.clientY,
+      lastX: t.clientX,
+      lastY: t.clientY,
+      lastTime: performance.now(),
+      vx: 0,
+      vy: 0,
+      remX: 0,
+      remY: 0,
+      isPanning: false,
+      wasInertiaActive,
+    };
+  }
+
+  _onTouchMove(event) {
+    const state = this._touchState;
+    if (!state || event.touches.length !== 1) return;
+    const t = event.touches[0];
+    const now = performance.now();
+    const totalDx = state.startX - t.clientX;
+    const totalDy = state.startY - t.clientY;
+
+    if (!state.isPanning) {
+      if (Math.hypot(totalDx, totalDy) < 8) return;
+      state.isPanning = true;
+      this._suppressNextMouseUntil = now + 500;
+      dragTarget = null;
+      if (scrollIntervalId !== null) {
+        clearInterval(scrollIntervalId);
+        scrollIntervalId = null;
+      }
+      state.lastX = t.clientX;
+      state.lastY = t.clientY;
+      state.lastTime = now;
+      return;
+    }
+
+    if (event.cancelable) event.preventDefault();
+    this._suppressNextMouseUntil = now + 500;
+
+    const dx = state.lastX - t.clientX;
+    const dy = state.lastY - t.clientY;
+    const dt = Math.max(1, now - state.lastTime);
+
+    const instVx = dx / dt;
+    const instVy = dy / dt;
+    state.vx = state.vx * 0.4 + instVx * 0.6;
+    state.vy = state.vy * 0.4 + instVy * 0.6;
+    state.lastX = t.clientX;
+    state.lastY = t.clientY;
+    state.lastTime = now;
+
+    this._applyPanPixels(dx, dy, state);
+  }
+
+  _onTouchEnd() {
+    const state = this._touchState;
+    this._touchState = null;
+    if (!state || !state.isPanning) return;
+
+    const age = performance.now() - state.lastTime;
+    if (age > 100) return;
+
+    const speed = Math.hypot(state.vx, state.vy);
+    if (speed >= 0.15) {
+      this._startInertiaScroll(state.vx, state.vy);
+    }
+  }
+
+  _startInertiaScroll(initialVx, initialVy) {
+    this.stopInertia();
+    const state = {
+      vx: clamp(initialVx, -4, 4),
+      vy: clamp(initialVy, -4, 4),
+      remX: 0,
+      remY: 0,
+      lastTime: performance.now(),
+    };
+
+    const step = (now) => {
+      const dt = Math.min(64, Math.max(1, now - state.lastTime));
+      state.lastTime = now;
+
+      const decay = Math.pow(0.94, dt / 16);
+      state.vx *= decay;
+      state.vy *= decay;
+
+      if (Math.abs(state.vx) < 0.02) state.vx = 0;
+      if (Math.abs(state.vy) < 0.02) state.vy = 0;
+
+      if (state.vx === 0 && state.vy === 0) {
+        this._inertiaRafId = null;
+        return;
+      }
+
+      this._applyPanPixels(state.vx * dt, state.vy * dt, state);
+
+      if ((this.baseX <= 0 && state.vx < 0) || (this.baseX >= this.maxBaseX && state.vx > 0)) {
+        state.vx = 0;
+      }
+      if ((this.baseY <= 0 && state.vy < 0) || (this.baseY >= this.maxBaseY && state.vy > 0)) {
+        state.vy = 0;
+      }
+
+      if (state.vx !== 0 || state.vy !== 0) {
+        this._inertiaRafId = requestAnimationFrame(step);
+      } else {
+        this._inertiaRafId = null;
+      }
+    };
+
+    this._inertiaRafId = requestAnimationFrame(step);
+  }
+
+  _isCellPopulated(col, viewRow) {
+    if (col < 0 || col >= this.df.width || viewRow < 0 || viewRow >= this.rowCount) return false;
+    const actualY = this.getRowIndex(viewRow);
+    if (actualY < 0 || actualY >= this.df.height) return false;
+    const val = this.df.get(col, actualY);
+    return val !== '' && val !== QUOTED_EMPTY_CELL;
+  }
+
+  findDataBoundary(startX, startY, dx, dy) {
+    const isHoriz = dx !== 0;
+    const step = isHoriz ? dx : dy;
+    const pos = isHoriz ? startX : startY;
+    const maxData = Math.max(0, (isHoriz ? this.df.width : this.rowCount) - 1);
+    const limit = step < 0 ? 0 : Math.max(pos, maxData);
+    if (pos === limit) return { x: startX, y: startY };
+
+    const populated = (p) => (isHoriz ? this._isCellPopulated(p, startY) : this._isCellPopulated(startX, p));
+    const curPop = populated(pos);
+    const nextPop = populated(pos + step);
+    let target;
+
+    if (curPop && nextPop) {
+      target = pos + step;
+      while (target !== limit && populated(target + step)) target += step;
+    } else {
+      target = step < 0 ? Math.min(pos - 1, maxData) : pos + 1;
+      while (target !== limit && !populated(target)) {
+        if (step > 0 && target > maxData) { target = limit; break; }
+        target += step;
+      }
+      if (step < 0 && target < 0) target = 0;
+    }
+    return isHoriz ? { x: target, y: startY } : { x: startX, y: target };
   }
 
   handleKeyDown(event, key, ctrlDown, shift, alt) {
-    const pageSize = this.height || settings.rows;
+    const pageRows = this.height || settings.rows;
+    const pageCols = this.width || settings.cols;
     const maxX = Math.max(0, this.df.width - 1);
     const maxY = Math.max(0, this.rowCount - 1);
+    const head = shift ? this.getSelectionHead() : { x: this._x, y: this._y };
 
     if (key === 'PAGEUP' || key === 'PAGEDOWN') {
       event.preventDefault();
-      this.y = key === 'PAGEUP' ? Math.max(0, this.y - pageSize) : Math.min(maxY, this.y + pageSize);
-      this.refreshSelection();
+      if (alt) {
+        const nextX = key === 'PAGEUP'
+          ? Math.max(0, head.x - pageCols)
+          : Math.min(Math.max(head.x, maxX), head.x + pageCols);
+        this.moveCursor(nextX, head.y, { extend: shift });
+      } else {
+        const nextY = key === 'PAGEUP'
+          ? Math.max(0, head.y - pageRows)
+          : Math.min(Math.max(head.y, maxY), head.y + pageRows);
+        this.moveCursor(head.x, nextY, { extend: shift });
+      }
       return true;
     }
     if (key === 'HOME') {
       event.preventDefault();
-      this.x = 0;
-      if (ctrlDown) this.y = 0;
-      this.refreshSelection();
+      this.moveCursor(0, ctrlDown ? 0 : head.y, { extend: shift });
       return true;
     }
-    if (key === 'END' && ctrlDown) {
+    if (key === 'END') {
       event.preventDefault();
-      this.x = maxX;
-      this.y = maxY;
-      this.refreshSelection();
+      const targetX = ctrlDown ? maxX : Math.max(head.x, maxX);
+      const targetY = ctrlDown ? maxY : head.y;
+      this.moveCursor(targetX, targetY, { extend: shift });
       return true;
     }
     if (key === 'F2' || key === 'ENTER') {
@@ -821,32 +1213,30 @@ export class Sheet extends HTMLElement {
     }
     if (key === 'TAB') {
       event.preventDefault();
-      this.isSelectingRange = false;
-      this.rangeEnd = undefined;
-      this.x += shift ? -1 : 1;
-      this.refreshSelection();
+      this.moveCursor(this._x + (shift ? -1 : 1), this._y, { extend: false });
       return true;
     }
     if (key === 'ARROWUP' || key === 'ARROWDOWN' || key === 'ARROWLEFT' || key === 'ARROWRIGHT') {
       event.preventDefault();
+      const dx = key === 'ARROWLEFT' ? -1 : (key === 'ARROWRIGHT' ? 1 : 0);
+      const dy = key === 'ARROWUP' ? -1 : (key === 'ARROWDOWN' ? 1 : 0);
       if (ctrlDown) {
-        if (key === 'ARROWUP') this.y = 0;
-        else if (key === 'ARROWDOWN') this.y = maxY;
-        else if (key === 'ARROWLEFT') this.x = 0;
-        else this.x = maxX;
+        const boundary = this.findDataBoundary(head.x, head.y, dx, dy);
+        this.moveCursor(boundary.x, boundary.y, { extend: shift });
       } else {
-        if (key === 'ARROWUP') this.y--;
-        else if (key === 'ARROWDOWN') this.y++;
-        else if (key === 'ARROWLEFT') this.x--;
-        else this.x++;
+        this.moveCursor(head.x + dx, head.y + dy, { extend: shift });
       }
-      this.refreshSelection();
       return true;
     }
-    if (event.key.length === 1 && !ctrlDown && !event.metaKey && !alt) {
+    const isAltGraph = Boolean(event.getModifierState?.('AltGraph'));
+    const isMacOptionChar = env.isMac && alt && !event.ctrlKey && !event.metaKey;
+    const isPrintableOrDead =
+      event.key === 'Dead' ||
+      event.key === 'Process' ||
+      (event.key.length === 1 && ((!ctrlDown && !alt) || isAltGraph || isMacOptionChar) && !event.metaKey);
+    if (isPrintableOrDead) {
       if (!this.df.lock) {
-        event.preventDefault();
-        this.startEdit(event.key);
+        this.startEdit('');
       }
       return true;
     }
@@ -858,10 +1248,16 @@ export class Sheet extends HTMLElement {
     return (viewY >= 0 && viewY < this.filterRows.length) ? this.filterRows[viewY] : -1;
   }
 
+  getViewRowIndex(actualY) {
+    if (!this.filterRows) return actualY;
+    return this.filterRows.indexOf(actualY);
+  }
+
   // --- Read-only state: single owner of df.lock ---
 
   get lockReason() {
     if (this.viewOnly) return 'view-only';
+    if (this.isLoading) return 'loading';
     if (this.filterRows !== null || this.filter.isOpen) return 'filter';
     if (this.readOnly) return 'read-only';
     return null;
@@ -871,6 +1267,9 @@ export class Sheet extends HTMLElement {
     const wasLocked = Boolean(this.df.lock);
     const isLocked = this.lockReason !== null;
     this.df.lock = isLocked;
+    if (isLocked && !this.isEditing && this.inputField.parentNode) {
+      this.inputField.remove();
+    }
     if (isLocked && !wasLocked) {
       this._baseX = Math.min(this._baseX, this.maxBaseX);
       this._baseY = Math.min(this._baseY, this.maxBaseY);
@@ -899,12 +1298,13 @@ export class Sheet extends HTMLElement {
 
   setFilter(colIndex, text, matchCase = false) {
     if (!text) return this.clearFilter();
-    this.filterRows = this.df.filterColumn(colIndex, text, matchCase, Boolean(this.fixTop));
+    this.filterRows = this.df.filterColumn(colIndex, text, matchCase, this.hasHeader);
     this.syncLock();
     this.baseY = 0;
     this.y = 0;
     this.refresh();
     this.refreshSelection(true);
+    if (this.finder.isOpen && this.finder.query) this.finder.find(true);
   }
 
   clearFilter() {
@@ -913,6 +1313,7 @@ export class Sheet extends HTMLElement {
       this.syncLock();
       this.refresh();
       this.refreshSelection(false);
+      if (this.finder.isOpen && this.finder.query) this.finder.find(true);
     }
   }
 
@@ -939,8 +1340,25 @@ export class Sheet extends HTMLElement {
     return rows;
   }
 
+  getSelectionHead() {
+    return this.rangeEnd ? { x: this.rangeEnd.x, y: this.rangeEnd.y } : { x: this._x, y: this._y };
+  }
+
+  moveCursor(nextX, nextY, { extend = false, scroll = true } = {}) {
+    if (this.isEditing) this.commitEdit();
+    const cx = clamp(nextX, 0, this.maxCol);
+    const cy = clamp(nextY, 0, this.maxRow);
+    if (extend) {
+      this.rangeEnd = (cx === this._x && cy === this._y) ? undefined : { x: cx, y: cy };
+    } else {
+      this._x = cx;
+      this._y = cy;
+      this.rangeEnd = undefined;
+    }
+    this.refreshSelection(scroll);
+  }
+
   selectRange(x, y, endX, endY, scrollIntoView = false) {
-    this.isSelectingRange = false;
     this.x = x;
     this.y = y;
     const clampedEndX = endX !== undefined ? clamp(endX, 0, this.maxCol) : undefined;
@@ -976,12 +1394,12 @@ export class Sheet extends HTMLElement {
     return undefined;
   }
 
-  scrollToSelection() {
-    if (this.x < this.baseX) this.baseX = this.x;
-    else if (this.x >= this.baseX + this.width) this.baseX = this.x - this.width + 1;
+  scrollToSelection(target = this.getSelectionHead()) {
+    if (target.x < this.baseX) this.baseX = target.x;
+    else if (target.x >= this.baseX + this.width) this.baseX = target.x - this.width + 1;
 
-    if (this.y < this.baseY) this.baseY = this.y;
-    else if (this.y >= this.baseY + this.height) this.baseY = this.y - this.height + 1;
+    if (target.y < this.baseY) this.baseY = target.y;
+    else if (target.y >= this.baseY + this.height) this.baseY = target.y - this.height + 1;
   }
 
   clearSelectionHighlight() {
@@ -1030,17 +1448,35 @@ export class Sheet extends HTMLElement {
         }
       }
       updateFooter(this);
+      this._syncDormantEditor();
     });
   }
 
   scroll(event) {
+    event.preventDefault();
     dom.contextMenu?.hide();
+    if (this.isEditing) this.commitEdit();
+
+    const now = performance.now();
+    const scale = event.deltaMode === 1 ? 16 : (event.deltaMode === 2 ? (this.height || settings.rows) * 16 : 1);
+    const rawDx = (event.deltaX || 0) * scale;
+    const rawDy = (event.deltaY || 0) * scale;
+
     if (event.ctrlKey) {
-      event.preventDefault();
-      if (event.deltaY === 0) return;
+      if (rawDy === 0) return;
+      if (now - this._wheelLastTs > 200 || (this._zoomRem !== 0 && Math.sign(rawDy) !== Math.sign(this._zoomRem))) {
+        this._zoomRem = 0;
+      }
+      this._wheelLastTs = now;
+      this._zoomRem += rawDy;
+      const ZOOM_THRESHOLD = 24;
+      if (Math.abs(this._zoomRem) < ZOOM_THRESHOLD) return;
+      const step = this._zoomRem > 0 ? 1 : -1;
+      this._zoomRem -= step * ZOOM_THRESHOLD;
+      if (Math.abs(rawDy) >= ZOOM_THRESHOLD) this._zoomRem = 0;
+
       const { min: minRows, max: maxRows } = Setting.getDef('rows');
       const { min: minCols, max: maxCols } = Setting.getDef('cols');
-      const step = event.deltaY > 0 ? 1 : -1;
       const nextRows = event.shiftKey
         ? clamp(this.viewRows + step, minRows, maxRows)
         : clamp(this.viewRows, minRows, maxRows);
@@ -1063,55 +1499,194 @@ export class Sheet extends HTMLElement {
       this.updateViewportLayout(true);
       return;
     }
-    const calcStep = (d) => d > 0 ? Math.floor(d / 16) : Math.ceil(d / 16);
-    if (event.altKey) {
-      this.baseX += calcStep(event.deltaY);
-    } else {
-      this.baseX += calcStep(event.deltaX);
-      this.baseY += calcStep(event.deltaY);
+
+    const WHEEL_STEP_PX = 16;
+    if (now - this._wheelLastTs > 150) {
+      this._wheelRemX = 0;
+      this._wheelRemY = 0;
     }
+    this._wheelLastTs = now;
+
+    let dx = rawDx;
+    let dy = rawDy;
+    if (event.altKey || (event.shiftKey && rawDx === 0)) {
+      dx = rawDy;
+      dy = 0;
+    }
+
+    if (dx !== 0 && this._wheelRemX !== 0 && Math.sign(dx) !== Math.sign(this._wheelRemX)) this._wheelRemX = 0;
+    if (dy !== 0 && this._wheelRemY !== 0 && Math.sign(dy) !== Math.sign(this._wheelRemY)) this._wheelRemY = 0;
+
+    this._wheelRemX += dx;
+    this._wheelRemY += dy;
+
+    const stepX = Math.trunc(this._wheelRemX / WHEEL_STEP_PX);
+    const stepY = Math.trunc(this._wheelRemY / WHEEL_STEP_PX);
+    if (stepX !== 0) this._wheelRemX -= stepX * WHEEL_STEP_PX;
+    if (stepY !== 0) this._wheelRemY -= stepY * WHEEL_STEP_PX;
+
+    if (stepX === 0 && stepY === 0) return;
+
+    const prevBaseX = this.baseX;
+    const prevBaseY = this.baseY;
+    this.baseX += stepX;
+    this.baseY += stepY;
+    if (this.baseX === prevBaseX) this._wheelRemX = 0;
+    if (this.baseY === prevBaseY) this._wheelRemY = 0;
     this.refresh();
     this.refreshSelection(false);
   }
 
   // --- Inline Cell Editing, Clipboard & Mutations ---
 
+  _canClaimDormantFocus() {
+    if (env.isMobile || this.isEditing || this.df.lock || !this.isConnected) return false;
+    if (
+      dom.palette?.isOpen ||
+      dom.cellDialog?.isOpen ||
+      dom.contextMenu?.isOpen ||
+      (dom.dialog && dom.dialog.children.length > 0)
+    ) {
+      return false;
+    }
+    const activeEl = document.activeElement;
+    if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+      const sel = globalThis.getSelection?.();
+      if (sel && sel.toString().length > 0 && sel.anchorNode && !this.contains(sel.anchorNode)) {
+        return false;
+      }
+      return true;
+    }
+    return this.contains(activeEl);
+  }
+
+  _syncDormantEditor() {
+    if (!this._canClaimDormantFocus()) return;
+    const cell = this.isCellInView(this.x, this.y)
+      ? this.rows[this.y - this.baseY + 1]?.cells[this.x - this.baseX + 1]
+      : null;
+    if (!cell) return;
+    this.inputField.classList.add('cell-editor-dormant');
+    if (this.inputField.value !== '') this.inputField.value = '';
+    if (this.inputField.parentNode !== cell) cell.appendChild(this.inputField);
+    if (document.activeElement !== this.inputField) {
+      this.inputField.focus({ preventScroll: true });
+    }
+  }
+
+  _activateDormantEdit() {
+    if (this.isEditing || this.df.lock) return false;
+    if (!this.isCellInView(this.x, this.y)) this.scrollToSelection({ x: this.x, y: this.y });
+    const cell = this.getActiveCellElement();
+    if (!cell) return false;
+    this.isEditing = true;
+    this.cancelEditOnBlur = false;
+    this.inputField.classList.remove('cell-editor-dormant');
+    if (this.inputField.parentNode !== cell) cell.appendChild(this.inputField);
+    cell.classList.add('editing');
+    this._syncEditorSize(cell);
+    return true;
+  }
+
+  _syncEditorSize(cellEl = this.inputField.parentNode) {
+    if (!this.isEditing || !cellEl || cellEl.tagName !== 'TD') return;
+    const fontSize = settings.font || 13;
+    const lineHeight = Math.round(fontSize * 1.35);
+    const cellH = cellEl.clientHeight || 24;
+    const padY = Math.max(2, Math.floor((cellH - lineHeight - 2) / 2));
+
+    this.inputField.style.lineHeight = `${lineHeight}px`;
+    this.inputField.style.padding = `${padY}px 6px`;
+    this.inputField.style.height = `${cellH}px`;
+
+    const neededH = this.inputField.scrollHeight + 2;
+    const sheetRect = this.getBoundingClientRect();
+    const cellRect = cellEl.getBoundingClientRect();
+    const availDown = Math.max(cellH, Math.floor(sheetRect.bottom - cellRect.top - 4));
+    const availUp = Math.max(cellH, Math.floor(cellRect.bottom - sheetRect.top - 26));
+    const expandUp = neededH > cellH + 2 && availDown < 72 && availUp > availDown;
+    const maxH = Math.max(cellH, Math.min(200, expandUp ? availUp : availDown));
+
+    this.inputField.classList.toggle('expand-up', expandUp);
+    if (neededH > cellH + 2) {
+      this.inputField.style.height = `${Math.min(neededH, maxH)}px`;
+      this.inputField.style.overflowY = neededH > maxH ? 'auto' : 'hidden';
+    } else {
+      this.inputField.style.height = '100%';
+      this.inputField.style.overflowY = 'hidden';
+    }
+  }
+
   startEdit(initialText) {
     if (this.df.lock) return;
+    if (!this.isCellInView(this.x, this.y)) this.scrollToSelection({ x: this.x, y: this.y });
     const cell = this.getActiveCellElement();
     if (!cell) return;
     const actualY = this.getRowIndex(this.y);
     this.isEditing = true;
-    this.inputField.value = initialText || (actualY >= 0 ? displayCellValue(this.df.get(this.x, actualY)).replaceAll('\n', '\u25BE') : '');
-    cell.appendChild(this.inputField);
-    this.inputField.focus();
+    this.cancelEditOnBlur = false;
+    this.inputField.classList.remove('cell-editor-dormant');
+    cell.classList.add('editing');
+    const currentVal = actualY >= 0 ? displayCellValue(this.df.get(this.x, actualY)) : '';
+    this.inputField.value = initialText !== undefined ? initialText : currentVal;
+    if (this.inputField.parentNode !== cell) cell.appendChild(this.inputField);
+    this._syncEditorSize(cell);
+    this.inputField.focus({ preventScroll: true });
+    const end = this.inputField.value.length;
+    this.inputField.setSelectionRange(end, end);
   }
 
   commitEdit() {
     if (!this.isEditing) return;
     this.isEditing = false;
-    const value = this.inputField.value.replaceAll('\u25BE', '\n');
-    if (!this.cancelEditOnBlur) {
-      this.editSelection(value);
-      if (!this.rangeEnd) this.renderCell(this.inputField.parentNode, this.x, this.getRowIndex(this.y));
-      else this.refresh();
-      this.syncToolbarColumns();
-    }
+    const parentCell = this.inputField.parentNode;
+    if (parentCell?.classList) parentCell.classList.remove('editing');
+    const value = this.inputField.value;
+    const cancelled = this.cancelEditOnBlur;
     this.cancelEditOnBlur = false;
-    this.inputField.remove();
+    this.inputField.classList.remove('expand-up');
+    this.inputField.style.height = '';
+    this.inputField.style.padding = '';
+    this.inputField.style.lineHeight = '';
+    this.inputField.style.overflowY = '';
+    this.inputField.value = '';
+    this.inputField.classList.add('cell-editor-dormant');
+    if (!cancelled) {
+      this.editSelection(value);
+      const activeCell = this.getActiveCellElement();
+      if (!this.rangeEnd && activeCell) {
+        this.renderCell(activeCell, this.x, this.getRowIndex(this.y));
+      } else {
+        this.refresh();
+      }
+      this.syncToolbarColumns();
+      updateFooter(this);
+    }
+    if (this._pendingViewportUpdate) {
+      this._pendingViewportUpdate = false;
+      this.updateViewportLayout();
+    }
   }
 
-  getCopyMatrix() {
+  getCopyMatrix({ forStructuredFormat = false } = {}) {
     const range = this.getOrderedRange();
     const firstActualY = this.getRowIndex(range.ymin);
     let matrix = this.getSelectedMatrix();
-    const includeHeaders = Boolean(settings.copyIncludeHeaders);
-    if (includeHeaders && firstActualY > 0 && this.df.height > 0) {
+    const wantHeader = this.hasHeader && (Boolean(settings.copyIncludeHeaders) || forStructuredFormat);
+    if (wantHeader && firstActualY > 0 && this.df.height > 0) {
       const headerRow = this.df.slice({ xmin: range.xmin, xmax: range.xmax, ymin: 0, ymax: 0 })[0];
       if (headerRow) matrix = [headerRow, ...matrix];
     }
-    const hasHeader = (includeHeaders && matrix.length > 0) || (firstActualY === 0 && Boolean(this.fixTop || settings.freezeHeaderOnOpen));
+    const hasHeader = this.hasHeader && (firstActualY === 0 || (wantHeader && matrix.length > 0));
     return { matrix, hasHeader };
+  }
+
+  getDistinctSelectionValues(options = {}) {
+    return this.df.getDistinctValues(this.getOrderedRange(), {
+      rowIndices: this.filterRows,
+      numbersFirst: Boolean(settings.sortNumbersFirst),
+      ...options,
+    });
   }
 
   copySelectionData() {
@@ -1159,6 +1734,7 @@ export class Sheet extends HTMLElement {
   }
 
   insertDate() {
+    if (this.warnIfLocked('Insert Date')) return;
     const todayStr = getTodayIsoDate();
     if (this.isEditing) {
       const start = this.inputField.selectionStart || 0;
@@ -1172,33 +1748,42 @@ export class Sheet extends HTMLElement {
   }
 
   editSelection(value) {
-    const prevLen = this.df.undoStack.length;
+    const prevVer = this.df.historyVersion;
     this.df.editRange(this.getOrderedRange(), value);
-    this.df.setLastRepeat(() => { this.editSelection(value); this.refresh(); }, prevLen);
+    this.df.setLastRepeat(() => { this.editSelection(value); this.refresh(); }, prevVer);
   }
-  deleteSelection() { this.editSelection(''); this.refresh(); }
-  setEmptyString() { this.editSelection(QUOTED_EMPTY_CELL); this.refresh(); }
+  deleteSelection() {
+    if (this.warnIfLocked('Delete')) return;
+    this.editSelection('');
+    this.refresh();
+  }
+  setEmptyString() {
+    if (this.warnIfLocked('Empty String')) return;
+    this.editSelection(QUOTED_EMPTY_CELL);
+    this.refresh();
+  }
 
   _duplicateAxis(isRow) {
+    if (this.warnIfLocked(isRow ? 'Duplicate Row' : 'Duplicate Col')) return;
     const r = this.getOrderedRange();
-    const prevLen = this.df.undoStack.length;
+    const prevVer = this.df.historyVersion;
     if (isRow) {
       const count = Math.min(r.ymax, this.df.height - 1) - r.ymin + 1;
       if (count <= 0) return;
       this.df.duplicateRows(r.ymin, count);
-      if (this.df.undoStack.length > prevLen) {
+      if (this.df.historyVersion > prevVer) {
         this._y += count;
         if (this.rangeEnd) this.rangeEnd = { x: this.rangeEnd.x, y: this.rangeEnd.y + count };
-        this.df.setLastRepeat(() => this._duplicateAxis(true), prevLen);
+        this.df.setLastRepeat(() => this._duplicateAxis(true), prevVer);
       }
     } else {
       const count = Math.min(r.xmax, this.df.width - 1) - r.xmin + 1;
       if (count <= 0) return;
       this.df.duplicateCols(r.xmin, count);
-      if (this.df.undoStack.length > prevLen) {
+      if (this.df.historyVersion > prevVer) {
         this._x += count;
         if (this.rangeEnd) this.rangeEnd = { x: this.rangeEnd.x + count, y: this.rangeEnd.y };
-        this.df.setLastRepeat(() => this._duplicateAxis(false), prevLen);
+        this.df.setLastRepeat(() => this._duplicateAxis(false), prevVer);
       }
     }
     this.refresh();
@@ -1209,18 +1794,24 @@ export class Sheet extends HTMLElement {
   duplicateCols() { this._duplicateAxis(false); }
 
   _deleteAxis(isRow) {
+    if (this.warnIfLocked(isRow ? 'Delete Row' : 'Delete Col')) return;
     const r = this.getOrderedRange();
-    const prevLen = this.df.undoStack.length;
+    const prevVer = this.df.historyVersion;
     if (isRow) {
       this.df.deleteRows(r.ymin, r.ymax - r.ymin + 1);
-      this._y = r.ymin;
-      if (this.rangeEnd) this.rangeEnd = this.rangeEnd.x === this.x ? undefined : { x: this.rangeEnd.x, y: r.ymin };
+      if (this.df.historyVersion > prevVer) {
+        this._y = Math.min(r.ymin, Math.max(0, this.df.height - 1));
+        if (this.rangeEnd) this.rangeEnd = this.rangeEnd.x === this.x ? undefined : { x: this.rangeEnd.x, y: this._y };
+        this.df.setLastRepeat(() => this._deleteAxis(true), prevVer);
+      }
     } else {
       this.df.deleteCols(r.xmin, r.xmax - r.xmin + 1);
-      this._x = r.xmin;
-      if (this.rangeEnd) this.rangeEnd = this.rangeEnd.y === this.y ? undefined : { x: r.xmin, y: this.rangeEnd.y };
+      if (this.df.historyVersion > prevVer) {
+        this._x = Math.min(r.xmin, Math.max(0, this.df.width - 1));
+        if (this.rangeEnd) this.rangeEnd = this.rangeEnd.y === this.y ? undefined : { x: this._x, y: this.rangeEnd.y };
+        this.df.setLastRepeat(() => this._deleteAxis(false), prevVer);
+      }
     }
-    this.df.setLastRepeat(() => this._deleteAxis(isRow), prevLen);
     this.refresh();
     this.refreshSelection(false);
   }
@@ -1228,9 +1819,34 @@ export class Sheet extends HTMLElement {
   deleteRows() { this._deleteAxis(true); }
   deleteCols() { this._deleteAxis(false); }
 
-  undo() { this.df.undo(); this.refresh(); dom.validationPane.syncWithSheet(); }
-  redo() { this.df.redo(); this.refresh(); dom.validationPane.syncWithSheet(); }
-  toggleFixTop() { this.fixTop = !this.fixTop; this.refresh(); }
+  _afterHistoryStep() {
+    const maxCol = Math.max(0, this.df.width - 1);
+    const maxRow = Math.max(0, this.rowCount - 1);
+    const needsClamp =
+      this._x > maxCol ||
+      this._y > maxRow ||
+      (this.rangeEnd && (this.rangeEnd.x > maxCol || this.rangeEnd.y > maxRow));
+    if (needsClamp) {
+      this.clampSelection();
+    } else {
+      this.refresh();
+    }
+    this.syncToolbarColumns();
+    dom.validationPane.syncWithSheet();
+  }
+
+  undo() {
+    if (this.warnIfLocked('Undo')) return;
+    if (!this.df.undo()) return;
+    this._afterHistoryStep();
+  }
+
+  redo() {
+    if (this.warnIfLocked('Redo')) return;
+    if (!this.df.redo()) return;
+    this._afterHistoryStep();
+  }
+  toggleHasHeader() { this.setHasHeader(!this.hasHeader); }
 
   displayAllCols() {
     const { min: minRows, max: maxRows } = Setting.getDef('rows');
@@ -1266,9 +1882,9 @@ export class Sheet extends HTMLElement {
       Notification.quick(`Showing ${maxCols} of ${rawCols} columns (max)`, 1800);
     }
   }
-  trim() { this.df.trimAll(); this.refresh(); }
 
   expand() {
+    if (this.warnIfLocked('Expand')) return;
     if (this.rangeEnd) {
       this.df.fillSeries(this.getOrderedRange());
       this.refresh();
@@ -1276,9 +1892,10 @@ export class Sheet extends HTMLElement {
   }
 
   shift(direction) {
+    if (this.warnIfLocked('Shift')) return;
     const range = this.getOrderedRange();
     const rows = range.ymax - range.ymin + 1, cols = range.xmax - range.xmin + 1;
-    const prevLen = this.df.undoStack.length;
+    const prevVer = this.df.historyVersion;
     let dx = 0, dy = 0, moved = false;
 
     if (direction === 0 && this.df.shiftRows(range.ymin, rows, 'up')) { dy = -1; moved = true; }
@@ -1291,30 +1908,45 @@ export class Sheet extends HTMLElement {
       this._x = Math.max(0, this._x + dx);
       this._y = Math.max(0, this._y + dy);
       this.rangeEnd = end;
-      this.df.setLastRepeat(() => this.shift(direction), prevLen);
+      this.df.setLastRepeat(() => this.shift(direction), prevVer);
     }
     this.refresh();
     this.refreshSelection();
   }
 
   insert(direction) {
+    if (this.warnIfLocked('Insert')) return;
     const range = this.getOrderedRange();
-    const prevLen = this.df.undoStack.length;
-    if (direction === 0) { this.df.insertRow(range.ymin); this._y++; if (this.rangeEnd) this.rangeEnd.y++; }
-    else if (direction === 1) { this.df.insertCol(range.xmax + 1); }
-    else if (direction === 2) { this.df.insertRow(range.ymax + 1); }
-    else if (direction === 3) { this.df.insertCol(range.xmin); this._x++; if (this.rangeEnd) this.rangeEnd.x++; }
-    this.df.setLastRepeat(() => this.insert(direction), prevLen);
+    const prevVer = this.df.historyVersion;
+    if (direction === 0) this.df.insertRow(range.ymin);
+    else if (direction === 1) this.df.insertCol(range.xmax + 1);
+    else if (direction === 2) this.df.insertRow(range.ymax + 1);
+    else if (direction === 3) this.df.insertCol(range.xmin);
+    if (this.df.historyVersion > prevVer) {
+      if (direction === 0) { this._y++; if (this.rangeEnd) this.rangeEnd.y++; }
+      else if (direction === 3) { this._x++; if (this.rangeEnd) this.rangeEnd.x++; }
+      this.df.setLastRepeat(() => this.insert(direction), prevVer);
+    }
     this.refresh();
     this.refreshSelection();
   }
 
   transposeSelection() {
-    if (this.df.lock) return;
+    if (this.warnIfLocked('Transpose')) return;
     const r = this.getOrderedRange();
     const isWholeSheet = !this.rangeEnd || (r.xmin === 0 && r.ymin === 0 && r.xmax >= this.df.width - 1 && r.ymax >= this.df.height - 1);
     if (isWholeSheet) {
-      this.df.transpose();
+      const prevHasHeader = this.hasHeader;
+      const nextHasHeader = HeaderDetector.detect(Dataframe.transpose2D(this.df.data));
+      this.df.runTransaction('Transpose', () => {
+        this.df.transpose();
+        if (prevHasHeader !== nextHasHeader) {
+          this.df.record(
+            () => { this.setHasHeader(nextHasHeader); },
+            () => { this.setHasHeader(prevHasHeader); }
+          );
+        }
+      });
       this.focusCell(
         Math.min(this.y, Math.max(0, this.df.width - 1)),
         Math.min(this.x, Math.max(0, this.df.height - 1))
@@ -1329,24 +1961,27 @@ export class Sheet extends HTMLElement {
   }
 
   round(integer = true) {
-    const prevLen = this.df.undoStack.length;
+    if (this.warnIfLocked('Round')) return;
+    const prevVer = this.df.historyVersion;
     this.df.roundRange(this.getOrderedRange(), integer);
-    this.df.setLastRepeat(() => this.round(integer), prevLen);
+    this.df.setLastRepeat(() => this.round(integer), prevVer);
     this.refresh();
   }
 
   paste(matrix) {
+    if (this.df.lock) return;
     const range = this.getOrderedRange();
-    const prevLen = this.df.undoStack.length;
+    const prevVer = this.df.historyVersion;
     this.df.pasteMatrix(range.xmin, range.ymin, matrix);
-    this.df.setLastRepeat(() => this.paste(matrix), prevLen);
+    this.df.setLastRepeat(() => this.paste(matrix), prevVer);
     this.refresh();
   }
 
   sort(colIndex = this.x, ascending = true) {
+    if (this.warnIfLocked('Sort')) return;
     this.df.sort(colIndex, {
       ascending,
-      hasHeader: Boolean(this.fixTop || settings.sortIgnoreHeader),
+      hasHeader: this.hasHeader,
       numbersFirst: Boolean(settings.sortNumbersFirst)
     });
     this.refresh();
@@ -1359,11 +1994,12 @@ export class Sheet extends HTMLElement {
   clampSelection() {
     const maxCol = Math.max(0, this.df.width - 1);
     const maxRow = Math.max(0, this.rowCount - 1);
-    this.x = clamp(this.x, 0, maxCol);
-    this.y = clamp(this.y, 0, maxRow);
+    this._x = clamp(this._x, 0, maxCol);
+    this._y = clamp(this._y, 0, maxRow);
     if (this.rangeEnd) {
-      this.rangeEnd.x = clamp(this.rangeEnd.x, 0, maxCol);
-      this.rangeEnd.y = clamp(this.rangeEnd.y, 0, maxRow);
+      const rx = clamp(this.rangeEnd.x, 0, maxCol);
+      const ry = clamp(this.rangeEnd.y, 0, maxRow);
+      this.rangeEnd = (rx === this._x && ry === this._y) ? undefined : { x: rx, y: ry };
     }
     this.refresh();
     this.refreshSelection(true);
@@ -1371,13 +2007,14 @@ export class Sheet extends HTMLElement {
 
   goToOccurrence(forward = true) {
     if (!this.df || this.df.width === 0 || this.df.height === 0) return;
-    const next = this.df.goToMatching({ x: this.x, y: this.y }, forward ? 1 : -1);
+    const next = this.df.goToMatching({ x: this.x, y: this.y }, forward ? 1 : -1, this.filterRows);
     if (!next) Notification.quick('No match');
     else this.focusCell(next.x, next.y);
   }
 
   disconnectedCallback() {
     this._resizeObserver?.disconnect();
+    this.stopInertia();
     cancelAnimationFrame(this._resizeRafId);
     cancelAnimationFrame(this._refreshRafId);
     cancelAnimationFrame(this._selectionRafId);

@@ -3,7 +3,11 @@ import { CsvParser, SeparatorDetector, EncodingDetector, LineTerminatorDetector,
 const CHUNK_SIZE = 500 * 1000;
 const FIRST_CHUNK_TARGET = 100;
 const STREAM_BATCH_ROWS = 2000;
-let currentAbort = false;
+let activeRunToken = 0;
+
+function abortCsvRead() {
+  activeRunToken++;
+}
 
 function postWorkerMessage(message) {
   (typeof self !== 'undefined' ? self : globalThis).postMessage?.(message);
@@ -21,6 +25,7 @@ async function readSliceBytes(slice) {
 
 async function loadCsv(data, postFn = postWorkerMessage) {
   if (data.viewOnly) return loadCsvViewOnly(data, postFn);
+  const runToken = ++activeRunToken;
   const {
     file, readId, trimUnquoted, preserveQuotedEmpty = false, commentChar = '', escapeChar = '"',
     encodingOverride = null, delimiterOverride = null
@@ -57,14 +62,14 @@ async function loadCsv(data, postFn = postWorkerMessage) {
     });
   };
 
-  while (offset < fileSize && !currentAbort) {
+  while (offset < fileSize && runToken === activeRunToken) {
     const nextSize = Math.min(CHUNK_SIZE, fileSize - offset);
     const slice = file.slice(offset, offset + nextSize);
     offset += nextSize;
     const isFileReadComplete = offset >= fileSize;
 
     const bytes = await readSliceBytes(slice);
-    if (currentAbort) return;
+    if (runToken !== activeRunToken) return;
     if (!decoder && bytes.length > 0) {
       const bomEnc = EncodingDetector.detectBOM(bytes);
       if (hasExplicitEncoding) {
@@ -155,6 +160,7 @@ async function loadCsv(data, postFn = postWorkerMessage) {
 }
 
 async function loadCsvViewOnly(data, postFn = postWorkerMessage) {
+  const runToken = ++activeRunToken;
   const {
     file, readId, previewChunks = 1, previewRows = 100, trimUnquoted, preserveQuotedEmpty = false, commentChar = '', escapeChar = '"',
     encodingOverride = null, delimiterOverride = null
@@ -177,7 +183,7 @@ async function loadCsvViewOnly(data, postFn = postWorkerMessage) {
   const totalChunks = Math.max(1, Math.floor(Number(previewChunks) || 1));
   const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
 
-  for (let iteration = 1; iteration <= totalChunks && !currentAbort; iteration++) {
+  for (let iteration = 1; iteration <= totalChunks && runToken === activeRunToken; iteration++) {
     let startOffset = iteration === 1
       ? 0
       : (iteration === totalChunks
@@ -191,7 +197,7 @@ async function loadCsvViewOnly(data, postFn = postWorkerMessage) {
     const endOffset = iteration === totalChunks ? fileSize : Math.min(fileSize, startOffset + CHUNK_SIZE);
     const slice = file.slice(startOffset, endOffset);
     const bytes = await readSliceBytes(slice);
-    if (currentAbort) return;
+    if (runToken !== activeRunToken) return;
 
     if (iteration === 1 && bytes.length > 0) {
       const bomEnc = EncodingDetector.detectBOM(bytes);
@@ -258,12 +264,11 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
   self.addEventListener('message', (event) => {
     const cmd = event.data?.cmd;
     if (cmd === 'read') {
-      currentAbort = false;
       loadCsv(event.data.data);
     } else if (cmd === 'abort') {
-      currentAbort = true;
+      abortCsvRead();
     }
   });
 }
 
-export { loadCsv, loadCsvViewOnly };
+export { loadCsv, loadCsvViewOnly, abortCsvRead };

@@ -5,9 +5,9 @@
  * AppLayout.init() fills the shared `dom` registry (state.js).
  */
 
-import { defineEl, cycleFocus, bindOverlayKeys, escapeHtml, fuzzyScore, formatCellHtml, clamp } from './utils.js';
+import { defineEl, cycleFocus, bindOverlayKeys, escapeHtml, fuzzyScore, formatThousands, clamp } from './utils.js';
 import { Glyph } from './Glyph.js';
-import { dom, getSheet, getCsvHandle, pwa, formatShortcut, settings } from './state.js';
+import { dom, getSheet, getCsvHandle, pwa, formatShortcut, settings, env } from './state.js';
 import { QUOTED_EMPTY_CELL } from '../core/Dataframe.js';
 import { DialogManager } from './Dialogs.js';
 import { triggerAppInstall } from './Notification.js';
@@ -28,6 +28,7 @@ export class AppLayout {
       fileInfoPane: byId('file-info-pane'),
       dialog: byId('dialog'),
       palette: byId('palette'),
+      cellDialog: byId('cell-dialog'),
       contextMenu: document.createElement('ui-cmenu'),
       footer: {
         left: byId('footer-left'),
@@ -47,10 +48,16 @@ export class AppLayout {
 }
 
 function initFooterEvents() {
-  const { left, lock } = dom.footer;
+  const { left, center, lock } = dom.footer;
   left.title = 'Click to jump to cell';
   left.addEventListener('click', (e) => {
     if (!e.target.closest('.coord-editor')) startCoordEdit();
+  });
+  center.title = 'Click to inspect or edit cell';
+  center.addEventListener('click', () => {
+    const csvHandle = getCsvHandle();
+    if (csvHandle && csvHandle.readId > 0 && !csvHandle.isFirstChunkLoaded && !csvHandle.isReadComplete) return;
+    dom.cellDialog?.open();
   });
   lock.addEventListener('click', () => getSheet()?.unlock());
 }
@@ -118,6 +125,22 @@ export function startCoordEdit(sheet = getSheet()) {
   inputCol.select();
 }
 
+function formatFooterPreviewHtml(value) {
+  if (!value) return '';
+  if (value === QUOTED_EMPTY_CELL) {
+    return settings.preserveQuotedEmpty ? '<span class="empty-string-badge">empty string</span>' : '';
+  }
+  const str = String(value);
+  const escaped = str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll(' ', '<span class="cell-space-dot">&bull;</span>');
+  if (!str.includes('\n')) return escaped;
+  const rowCount = str.split('\n').length;
+  const inlineLines = escaped.replaceAll('\n', '<span class="footer-newline-mark">&crarr;</span>');
+  return `<span class="footer-rows-badge">${formatThousands(rowCount)} rows</span>${inlineLines}`;
+}
+
 export function updateFooter(sheet = getSheet()) {
   const footer = dom.footer;
   if (!sheet || !footer || isEditingCoords) return;
@@ -140,9 +163,7 @@ export function updateFooter(sheet = getSheet()) {
     : `${sheet.df.width}:${sheet.df.height}`;
 
   const cellValue = (actualY >= 0 && actualY < sheet.df.height) ? sheet.df.get(sheet.x, actualY) : '';
-  footer.center.innerHTML = cellValue === QUOTED_EMPTY_CELL
-    ? (settings.preserveQuotedEmpty ? '<span class="empty-string-badge">empty string</span>' : '')
-    : formatCellHtml(cellValue, true);
+  footer.center.innerHTML = formatFooterPreviewHtml(cellValue);
 
   const lockReason = sheet.lockReason;
   const isLocked = lockReason !== null;
@@ -152,9 +173,11 @@ export function updateFooter(sheet = getSheet()) {
   let lockTitle = hasFileHandle ? 'Unsaved changes relative to disk' : 'New file edit';
   if (isLocked) {
     lockIcon = 'lock';
-    lockTitle = lockReason === 'filter'
-      ? 'Locked (filter active)'
-      : (lockReason === 'read-only' ? 'Locked (read-only mode — click to unlock)' : 'Locked (view-only mode)');
+    lockTitle = lockReason === 'loading'
+      ? 'Locked (loading file...)'
+      : (lockReason === 'filter'
+        ? 'Locked (filter active)'
+        : (lockReason === 'read-only' ? 'Locked (read-only mode — click to unlock)' : 'Locked (view-only mode)'));
   } else if (hasFileHandle && sheet.df.isSaved) {
     lockIcon = 'save_disk';
     lockTitle = 'File saved (no edits ongoing)';
@@ -169,37 +192,43 @@ export function updateFooter(sheet = getSheet()) {
 function buildMenu(commands) {
   const menuItems = [
     'new', 'open', 'save', 'reloadFile', 'fileInfo', 'undo', 'redo', '',
-    'fixTop', 'displayAllCols', ' ', 'sortAscending', 'sortDescending', ' ', 'transpose', 'trim', 'date', ' ', 'integer', 'decimal', ' ', 'validateData', 'macros', ' ',
-    'filter', 'find', '', 'about', 'settings', 'shortcuts'
+    'fixTop', 'displayAllCols', 'sortAscending', 'sortDescending', 'transpose', 'date', 'integer', 'decimal', 'validateData', 'macros', 'filter', 'find', '',
+    'about', 'settings', 'shortcuts'
   ];
+  const alwaysVisibleMid = new Set(['fixTop', 'displayAllCols', 'sortAscending', 'sortDescending', 'filter', 'find']);
+
+  const sectionEls = ['header-left', 'header-center', 'header-right'].map((cls) => {
+    const el = document.createElement('div');
+    el.className = `header-section ${cls}`;
+    dom.header.appendChild(el);
+    return el;
+  });
 
   let section = 0;
   for (const itemId of menuItems) {
-    if (!itemId || itemId === ' ') {
-      const spacer = document.createElement('div');
-      const isGrow = !itemId;
-      spacer.className = isGrow ? 'grow' : 'glyph-spacer';
-      if (section === 1) spacer.classList.add('header-mid');
-      if (isGrow) section++;
-      dom.header.appendChild(spacer);
+    if (!itemId) {
+      section = Math.min(section + 1, sectionEls.length - 1);
       continue;
     }
+    const container = sectionEls[section];
     const command = commands[itemId];
     const shortcut = formatShortcut(command);
     const label = command.label || command.description || itemId;
-    dom.header.appendChild(new Glyph(command.icon || itemId, {
-      cls: section === 1 ? 'header-mid' : '',
+    const isMidOnly = section === 1 && !alwaysVisibleMid.has(itemId);
+    container.appendChild(new Glyph(command.icon || itemId, {
+      cls: isMidOnly ? 'header-mid' : '',
       title: shortcut ? `${label} (${shortcut})` : label,
       onClick: () => command.run(),
     }));
   }
 
   const installBtn = document.createElement('button');
+  const installTitle = env.isMobile ? 'Install App' : 'Install Desktop App';
   installBtn.type = 'button';
   installBtn.id = 'menu-install-btn';
   installBtn.className = 'menu-install-btn';
-  installBtn.title = 'Install Desktop App';
-  installBtn.setAttribute('aria-label', 'Install Desktop App');
+  installBtn.title = installTitle;
+  installBtn.setAttribute('aria-label', installTitle);
   installBtn.innerHTML = `
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -210,7 +239,7 @@ function buildMenu(commands) {
   `;
   installBtn.addEventListener('click', () => triggerAppInstall());
   pwa.subscribe((state) => installBtn.classList.toggle('hidden', !state.canInstall));
-  dom.header.appendChild(installBtn);
+  sectionEls[2].appendChild(installBtn);
 }
 
 // --- Command Palette (<ui-command-palette>) ---
@@ -357,6 +386,7 @@ export class CommandPalette extends HTMLElement {
   }
 
   open() {
+    dom.cellDialog?.close();
     this.classList.toggle('open', true);
     this.inputEl.value = '';
     this.filterCommands();
@@ -365,6 +395,7 @@ export class CommandPalette extends HTMLElement {
 
   close() {
     this.classList.toggle('open', false);
+    getSheet()?._syncDormantEditor?.();
   }
 
   toggle() {
@@ -379,60 +410,54 @@ const CMENU_ROW_DEFS = [
     id: 'copy',
     label: 'Copy',
     actions: [
-      { id: 'copyTsv', icon: 'tsv_file', title: 'Copy as TSV (Ctrl+C)', commandId: 'copyTsv' },
+      { id: 'copyTsv', icon: 'tsv_file', title: 'Copy as TSV', commandId: 'copyTsv', shortcutCommand: { key: 'C', ctrl: true } },
       { id: 'copyHtml', icon: 'table', title: 'Copy as HTML', commandId: 'copyHtml' },
       { id: 'copyMd', icon: 'md_file', title: 'Copy as Markdown', commandId: 'copyMarkdown' },
       { id: 'copyCsv', icon: 'csv_file', title: 'Copy as CSV', commandId: 'copyCsv' },
-    ],
-  },
-  {
-    id: 'trim',
-    label: 'Trim',
-    actions: [
-      { id: 'trim', icon: 'trim', title: 'Trim Empty Rows/Cols (Ctrl+Alt+T)', commandId: 'trim' },
+      { id: 'copyDistinct', icon: 'distinct', title: 'Copy Distinct Values', commandId: 'copyDistinct' },
     ],
   },
   {
     id: 'toggleActionBar',
     label: 'Display action bar',
     actions: [
-      { id: 'toggleActionBar', icon: 'menu', title: 'Toggle Action Bar (Ctrl+M)', commandId: 'toggleActionBar' },
+      { id: 'toggleActionBar', icon: 'menu', title: 'Toggle Action Bar', commandId: 'toggleActionBar' },
     ],
   },
   {
     id: 'transpose',
     label: 'Transpose',
     actions: [
-      { id: 'transpose', icon: 'transpose', title: 'Transpose Sheet (Ctrl+Shift+T)', commandId: 'transpose' },
+      { id: 'transpose', icon: 'transpose', title: 'Transpose Sheet', commandId: 'transpose' },
     ],
   },
   {
     id: 'fixTop',
-    label: 'Freeze header row',
+    label: 'Header row',
     actions: [
-      { id: 'fixTop', icon: 'fix_top', title: 'Freeze Header Row (Ctrl+B)', commandId: 'fixTop' },
+      { id: 'fixTop', icon: 'fix_top', title: 'Toggle Header Row', commandId: 'fixTop' },
     ],
   },
   {
     id: 'displayAllCols',
     label: 'Display all columns',
     actions: [
-      { id: 'displayAllCols', icon: 'fit_width', title: 'Display All Columns (Ctrl+Alt+F)', commandId: 'displayAllCols' },
+      { id: 'displayAllCols', icon: 'fit_width', title: 'Display All Columns', commandId: 'displayAllCols' },
     ],
   },
   {
     id: 'filter',
     label: 'Filter',
     actions: [
-      { id: 'filter', icon: 'filter', title: 'Filter Column (Ctrl+Q)', commandId: 'filter', passCol: true },
+      { id: 'filter', icon: 'filter', title: 'Filter Column', commandId: 'filter', passCol: true },
     ],
   },
   {
     id: 'sort',
     label: 'Sort',
     actions: [
-      { id: 'sortAsc', icon: 'sort', title: 'Sort Ascending (Ctrl+L)', commandId: 'sortAscending', passCol: true },
-      { id: 'sortDesc', icon: 'sort_reverse', title: 'Sort Descending (Ctrl+Shift+L)', commandId: 'sortDescending', passCol: true },
+      { id: 'sortAsc', icon: 'sort', title: 'Sort Ascending', commandId: 'sortAscending', passCol: true },
+      { id: 'sortDesc', icon: 'sort_reverse', title: 'Sort Descending', commandId: 'sortDescending', passCol: true },
     ],
   },
   {
@@ -440,14 +465,14 @@ const CMENU_ROW_DEFS = [
     label: 'Round',
     actions: [
       { id: 'roundInt', icon: 'integer', title: 'Round to Integer', commandId: 'integer' },
-      { id: 'roundDec', icon: 'decimal', title: 'Round to Decimal (Ctrl+$)', commandId: 'decimal' },
+      { id: 'roundDec', icon: 'decimal', title: 'Round to Decimal', commandId: 'decimal' },
     ],
   },
   {
     id: 'expand',
     label: 'Expand',
     actions: [
-      { id: 'expand', icon: 'insert', title: 'Expand Series (Ctrl+E)', commandId: 'expand' },
+      { id: 'expand', icon: 'insert', title: 'Expand Series', commandId: 'expand' },
     ],
   },
   {
@@ -461,7 +486,7 @@ const CMENU_ROW_DEFS = [
     id: 'clear',
     label: 'Clear',
     actions: [
-      { id: 'clear', icon: 'clear', title: 'Clear Selection (Backspace)', commandId: 'delete' },
+      { id: 'clear', icon: 'clear', title: 'Clear Selection', commandId: 'delete' },
     ],
   },
   {
@@ -469,10 +494,10 @@ const CMENU_ROW_DEFS = [
     label: 'Insert',
     structural: true,
     actions: [
-      { id: 'insertUp', icon: 'arrow_up', title: 'Insert Row Above (Shift+Alt+Up)', commandId: 'insertUp' },
-      { id: 'insertDown', icon: 'arrow_down', title: 'Insert Row Below (Shift+Alt+Down)', commandId: 'insertDown' },
-      { id: 'insertLeft', icon: 'arrow_left', title: 'Insert Col Left (Shift+Alt+Left)', commandId: 'insertLeft' },
-      { id: 'insertRight', icon: 'arrow_right', title: 'Insert Col Right (Shift+Alt+Right)', commandId: 'insertRight' },
+      { id: 'insertUp', icon: 'arrow_up', title: 'Insert Row Above', commandId: 'insertUp' },
+      { id: 'insertDown', icon: 'arrow_down', title: 'Insert Row Below', commandId: 'insertDown' },
+      { id: 'insertLeft', icon: 'arrow_left', title: 'Insert Col Left', commandId: 'insertLeft' },
+      { id: 'insertRight', icon: 'arrow_right', title: 'Insert Col Right', commandId: 'insertRight' },
     ],
   },
   {
@@ -489,10 +514,10 @@ const CMENU_ROW_DEFS = [
     label: 'Shift',
     structural: true,
     actions: [
-      { id: 'shiftUp', icon: 'arrow_up', title: 'Shift Row Up (Alt+Up)', commandId: 'shiftUp' },
-      { id: 'shiftDown', icon: 'arrow_down', title: 'Shift Row Down (Alt+Down)', commandId: 'shiftDown' },
-      { id: 'shiftLeft', icon: 'arrow_left', title: 'Shift Col Left (Alt+Left)', commandId: 'shiftLeft' },
-      { id: 'shiftRight', icon: 'arrow_right', title: 'Shift Col Right (Alt+Right)', commandId: 'shiftRight' },
+      { id: 'shiftUp', icon: 'arrow_up', title: 'Shift Row Up', commandId: 'shiftUp' },
+      { id: 'shiftDown', icon: 'arrow_down', title: 'Shift Row Down', commandId: 'shiftDown' },
+      { id: 'shiftLeft', icon: 'arrow_left', title: 'Shift Col Left', commandId: 'shiftLeft' },
+      { id: 'shiftRight', icon: 'arrow_right', title: 'Shift Col Right', commandId: 'shiftRight' },
     ],
   },
   {
@@ -500,8 +525,8 @@ const CMENU_ROW_DEFS = [
     label: 'Delete',
     structural: true,
     actions: [
-      { id: 'deleteRow', icon: 'row', title: 'Delete Row (Ctrl+Backspace)', commandId: 'deleteRow' },
-      { id: 'deleteCol', icon: 'col', title: 'Delete Col (Ctrl+Shift+Backspace)', commandId: 'deleteCol' },
+      { id: 'deleteRow', icon: 'row', title: 'Delete Row', commandId: 'deleteRow' },
+      { id: 'deleteCol', icon: 'col', title: 'Delete Col', commandId: 'deleteCol' },
     ],
   },
 ];
@@ -509,7 +534,7 @@ const CMENU_ROW_DEFS = [
 export class ContextMenu extends HTMLElement {
   constructor() {
     super();
-    this.commands = {};
+    this._commands = {};
     this.headerEl = document.createElement('div');
     this.headerEl.className = 'cmenu-header';
     this.listEl = document.createElement('div');
@@ -561,6 +586,15 @@ export class ContextMenu extends HTMLElement {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('blur', () => this.hide());
       window.addEventListener('resize', () => this.hide());
+    }
+  }
+
+  get commands() { return this._commands; }
+  set commands(cmds) {
+    this._commands = cmds || {};
+    for (const action of this.actionMap.values()) {
+      const shortcut = formatShortcut(action.shortcutCommand || this._commands[action.commandId]);
+      action.glyph.label = shortcut ? `${action.title} (${shortcut})` : action.title;
     }
   }
 
@@ -709,10 +743,10 @@ export class ContextMenu extends HTMLElement {
 
     if (hasContent) {
       visibleActions.push('copyTsv', 'copyHtml', 'copyMd', 'copyCsv');
+      if (isMultiCell) visibleActions.push('copyDistinct');
     }
 
     if (isCorner) {
-      if (!locked) visibleActions.push('trim');
       visibleActions.push('toggleActionBar');
       if (!locked) visibleActions.push('transpose');
       visibleActions.push('fixTop', 'displayAllCols');

@@ -146,7 +146,7 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
     assert.strictEqual(res.osLabel, 'Android');
     assert.strictEqual(res.isMobile, true);
     assert.strictEqual(res.isDesktop, false);
-    assert.strictEqual(res.supportsPwaInstall, false);
+    assert.strictEqual(res.supportsPwaInstall, true);
   });
 
   await test('Detects Opera before Chrome (fixes Opera misclassified as Chrome)', () => {
@@ -174,7 +174,7 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
     assert.strictEqual(res.isDesktop, false);
     assert.strictEqual(res.isMac, true);
     assert.strictEqual(res.browser, 'safari');
-    assert.strictEqual(res.supportsPwaInstall, false);
+    assert.strictEqual(res.supportsPwaInstall, true);
   });
 
   await test('Detects macOS Safari 17+ as manual PWA-capable, and older Safari / Linux Firefox as unsupported', () => {
@@ -210,7 +210,7 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
     assert.strictEqual(linuxFirefox.supportsPwaInstall, false);
   });
 
-  await test('Detects Chrome on iOS (CriOS) as non-Chromium mobile', () => {
+  await test('Detects Chrome on iOS (CriOS) as non-Chromium mobile with manual PWA support', () => {
     const crios = detectEnvironment({
       userAgent:
         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.6478.108 Mobile/15E148 Safari/604.1',
@@ -220,7 +220,7 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
     assert.strictEqual(crios.browser, 'chrome');
     assert.strictEqual(crios.isMobile, true);
     assert.strictEqual(crios.isChromium, false);
-    assert.strictEqual(crios.supportsPwaInstall, false);
+    assert.strictEqual(crios.supportsPwaInstall, true);
   });
 
   await test('Detects Chromium brand from userAgentData.brands (e.g. Brave / Edge)', () => {
@@ -275,8 +275,17 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
         platform: 'Linux armv81'
       }
     });
-    assert.strictEqual(mobileCtx.manager.getState().status, 'unsupported-mobile');
-    assert.strictEqual(mobileCtx.manager.getState().canInstall, false);
+    assert.strictEqual(mobileCtx.manager.getState().status, 'installable-manual');
+    assert.strictEqual(mobileCtx.manager.getState().canInstall, true);
+
+    const legacyMobileCtx = createMockEnvContext({
+      envOverrides: {
+        userAgent: 'Opera/9.80 (J2ME/MIDP; Opera Mini/9.80; U; en) Presto/2.8.119 Version/11.10',
+        platform: 'J2ME'
+      }
+    });
+    assert.strictEqual(legacyMobileCtx.manager.getState().status, 'unsupported-mobile');
+    assert.strictEqual(legacyMobileCtx.manager.getState().canInstall, false);
 
     const firefoxCtx = createMockEnvContext({
       envOverrides: {

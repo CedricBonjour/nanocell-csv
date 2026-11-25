@@ -10,8 +10,8 @@
 
 **100% Verbatim Text Accuracy · Instant `O(1)` Multi-GB Previews · 19+ One-Click Cleaners · 100% Offline & Client-Side**
 
-[![Launch Live Editor](https://img.shields.io/badge/Launch_Live_Editor-nanocell--csv.com-48a741?style=for-the-badge&logo=googlechrome&logoColor=white)](https://nanocell-csv.com/app/home.html)
-[![Try with Sample CSV](https://img.shields.io/badge/Try_Sample_CSV-Interactive_Demo-2563eb?style=for-the-badge)](https://nanocell-csv.com/app/home.html?sample=base-sample.csv)
+[![Launch Live Editor](https://img.shields.io/badge/Launch_Live_Editor-nanocell--csv.com-48a741?style=for-the-badge&logo=googlechrome&logoColor=white)](https://nanocell-csv.com/app/)
+[![Try with Sample CSV](https://img.shields.io/badge/Try_Sample_CSV-Interactive_Demo-2563eb?style=for-the-badge)](https://nanocell-csv.com/app/?sample=base-sample.csv)
 [![GitHub Stars](https://img.shields.io/github/stars/CedricBonjour/nanocell-csv?style=for-the-badge&logo=github&label=Stars&color=f59e0b)](https://github.com/CedricBonjour/nanocell-csv/stargazers)
 
 [![100% Offline & Local](https://img.shields.io/badge/Privacy-100%25_Offline_%26_Zero_Telemetry-10b981?style=flat-square)](https://nanocell-csv.com)
@@ -20,8 +20,8 @@
 [![Version](https://img.shields.io/badge/Release-v1.3.1-64748b?style=flat-square&logo=github)](https://github.com/CedricBonjour/nanocell-csv/releases)
 
 <p>
-  <a href="https://nanocell-csv.com/app/home.html"><b>🚀 Launch Editor</b></a> •
-  <a href="https://nanocell-csv.com/app/home.html?sample=base-sample.csv"><b>🧪 Try Sample Data</b></a> •
+  <a href="https://nanocell-csv.com/app/"><b>🚀 Launch Editor</b></a> •
+  <a href="https://nanocell-csv.com/app/?sample=base-sample.csv"><b>🧪 Try Sample Data</b></a> •
   <a href="#why-nanocell">Why NanoCell</a> •
   <a href="#features">Visual Tour</a> •
   <a href="#power-tools">19+ Cleaners</a> •
@@ -29,7 +29,7 @@
   <a href="#quick-start">Install (No Admin)</a>
 </p>
 
-<a href="https://nanocell-csv.com/app/home.html?sample=base-sample.csv">
+<a href="https://nanocell-csv.com/app/?sample=base-sample.csv">
   <img src="public/nanocell-landingpage-screenshot.webp" alt="NanoCell CSV Editor showing verbatim leading-zero ZIP codes (02111), international phone numbers (+4413149601), alphanumeric codes (77E03), purple RFC 4180 quote and comma highlights, centered teal ISO dates, and clickable URLs" width="100%" />
 </a>
 
@@ -148,8 +148,8 @@ Purpose-built for raw delimited data where spreadsheets over-format and raw text
 
 ### 1. Instant Browser Launch (Zero Install)
 Open NanoCell directly in your browser—no account, no backend server, and zero telemetry:
-- 👉 **[Launch Empty Editor (`nanocell-csv.com/app/home.html`)](https://nanocell-csv.com/app/home.html)**
-- 🧪 **[Launch with Interactive Sample CSV](https://nanocell-csv.com/app/home.html?sample=base-sample.csv)**
+- 👉 **[Launch Empty Editor (`nanocell-csv.com/app/`)](https://nanocell-csv.com/app/)**
+- 🧪 **[Launch with Interactive Sample CSV](https://nanocell-csv.com/app/?sample=base-sample.csv)**
 
 ### 2. Install as an Offline Desktop App (PWA — Zero Admin Rights)
 Working on a locked-down corporate laptop where `.exe` or `.dmg` installers are blocked by IT?
@@ -211,7 +211,7 @@ Copyright © 2021–2026 Cedric Bonjour. Licensed under the **[PolyForm Strict L
 
 <div align="center">
   <br />
-  <a href="https://nanocell-csv.com/app/home.html"><b>Launch NanoCell CSV</b></a> •
+  <a href="https://nanocell-csv.com/app/"><b>Launch NanoCell CSV</b></a> •
   <a href="https://nanocell-csv.com"><b>Website</b></a> •
   <a href="https://github.com/CedricBonjour/nanocell-csv/issues"><b>Report a Bug</b></a>
   <br /><br />

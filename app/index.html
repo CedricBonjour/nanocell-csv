@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>__APP_TITLE__</title>
   <meta name="description" content="__APP_DESCRIPTION__">
   <meta name="keywords" content="csv editor, csv viewer, tsv viewer, open large csv file, edit csv without losing leading zeros, excel csv alternative, rfc 4180 csv validator, clean csv data, offline csv editor, local csv viewer, transpose csv">
@@ -25,7 +25,7 @@
   <!-- Open Graph / Social Media -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="NanoCell CSV" />
-  <meta property="og:url" content="https://nanocell-csv.com/app/home.html" />
+  <meta property="og:url" content="https://nanocell-csv.com/app/" />
   <meta property="og:title" content="__APP_TITLE__" />
   <meta property="og:description" content="__APP_DESCRIPTION__" />
   <meta property="og:image" content="__APP_META_IMAGE__" />
@@ -44,7 +44,7 @@
   <meta name="twitter:image:alt" content="NanoCell CSV Editor &amp; Viewer — 100% verbatim CSV editing without corrupting leading zeros, dates, or phone numbers" />
 
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="/app/style.css">
 </head>
 
 <body id="body">
@@ -65,7 +65,8 @@
   </footer>
   <div id="dialog" class="scroll"></div>
   <ui-command-palette id="palette"></ui-command-palette>
-  <script type="module" src="js/main.js"></script>
+  <ui-cell-dialog id="cell-dialog"></ui-cell-dialog>
+  <script type="module" src="/app/js/main.js"></script>
 </body>
 
 </html>

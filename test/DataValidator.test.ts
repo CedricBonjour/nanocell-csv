@@ -4,11 +4,13 @@
  * (Currency Column validation, extractCurrency, parseCurrencyNumber, headers, dates, and cell rules).
  */
 import assert from 'node:assert';
-import { Dataframe, QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
+import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.js';
 import {
   DataValidator,
+  DEFAULT_MACROS,
   VALIDATION_RULES,
   extractCurrency,
+  normalizeNumberString,
   parseCurrencyNumber,
   setPreserveQuotedEmpty
 } from '../app/core/DataValidator.js';
@@ -284,7 +286,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     const dfEmptyHeader = new Dataframe([
       [''],
       ['$10'],
-    ]);
+    ], { hasHeader: true });
     DataValidator.validateCurrencyColumn(dfEmptyHeader, 0);
     assert.deepStrictEqual(dfEmptyHeader.data, [
       ['', 'currency'],
@@ -514,7 +516,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       assert.strictEqual(currRes.insertedCol, true);
       assert.strictEqual(dfCurr.get(0, 2), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL preserved in currency column');
 
-      // sql_ready macro preserves QUOTED_EMPTY_CELL while cleaning headers, booleans, dates, and NULL literals
+      // multi-step macro preserves QUOTED_EMPTY_CELL while cleaning headers, booleans, dates, and NULL literals
       const dfMacro = new Dataframe([
         ['User Name', 'ActiveFlag'],
         [QUOTED_EMPTY_CELL, 'yes'],
@@ -522,7 +524,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       ]);
       DataValidator.executeMacro(dfMacro, ['headers', 'clean_empty', 'null_literals', 'dates', 'comma_decimals', 'booleans']);
       assert.strictEqual(dfMacro.get(0, 0), 'user_name');
-      assert.strictEqual(dfMacro.get(0, 1), QUOTED_EMPTY_CELL, 'sql_ready macro must preserve QUOTED_EMPTY_CELL');
+      assert.strictEqual(dfMacro.get(0, 1), QUOTED_EMPTY_CELL, 'multi-step macro must preserve QUOTED_EMPTY_CELL');
       assert.strictEqual(dfMacro.get(0, 2), '');
       assert.strictEqual(dfMacro.get(1, 1), 'true');
 
@@ -538,6 +540,367 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     } finally {
       setPreserveQuotedEmpty(false);
     }
+  });
+
+  test('Detached-array Undo safety: validator batch mutations undo cleanly even after interleaved sort() and transpose()', () => {
+    // 1. Duplicate rows -> sort -> undo(sort) -> undo(dups)
+    const initialDups = [
+      ['id', 'name'],
+      ['2', 'Bob'],
+      ['1', 'Alice'],
+      ['2', 'Bob'],
+    ];
+    const dfDups = new Dataframe(initialDups);
+    const dupProps = DataValidator.runRule(dfDups, 'duplicate_rows').proposals;
+    DataValidator.applyDuplicateRowProposals(dfDups, dupProps, dupProps);
+    assert.strictEqual(dfDups.height, 3);
+    dfDups.sort(0, { ascending: true, hasHeader: true });
+    dfDups.transpose();
+    dfDups.undo(); // revert transpose (replaces _data)
+    dfDups.undo(); // revert sort
+    dfDups.undo(); // revert duplicate row removal (must mutate live _data!)
+    assert.deepStrictEqual(dfDups.data, initialDups, 'Duplicate-row undo must restore live _data after transpose/sort');
+
+    // 2. applyCurrencyProposals -> transpose -> undo -> undo
+    const initialCurr = [
+      ['item', 'price'],
+      ['A', '$10'],
+      ['B', '€20'],
+    ];
+    const dfCurr = new Dataframe(initialCurr);
+    const currProps = DataValidator.runRule(dfCurr, 'currency').proposals;
+    DataValidator.applyCurrencyProposals(dfCurr, currProps, currProps);
+    assert.strictEqual(dfCurr.width, 3);
+    dfCurr.transpose();
+    dfCurr.undo();
+    dfCurr.undo();
+    assert.deepStrictEqual(dfCurr.data, initialCurr, 'Currency proposals undo must restore live _data after transpose');
+
+    // 3. validateCurrencyColumn -> transpose -> undo -> undo
+    const dfCurrCol = new Dataframe(initialCurr);
+    DataValidator.validateCurrencyColumn(dfCurrCol, 1);
+    assert.strictEqual(dfCurrCol.width, 3);
+    dfCurrCol.transpose();
+    dfCurrCol.undo();
+    dfCurrCol.undo();
+    assert.deepStrictEqual(dfCurrCol.data, initialCurr, 'validateCurrencyColumn undo must restore live _data after transpose');
+  });
+
+  test('ValidationOptions override commaReplacement and preserveQuotedEmpty without mutating module state', () => {
+    const df = new Dataframe([['a, b', QUOTED_EMPTY_CELL]]);
+    const commaProps = DataValidator.runRule(df, 'text_commas', { commaReplacement: '|' }).proposals;
+    assert.strictEqual(commaProps[0].newValue, 'a | b');
+    // Default commaReplacement ('-') remains untouched
+    const defaultProps = DataValidator.runRule(df, 'text_commas').proposals;
+    assert.strictEqual(defaultProps[0].newValue, 'a - b');
+
+    const preservedEmpty = DataValidator.runRule(df, 'clean_empty', { preserveQuotedEmpty: true }).proposals;
+    assert.strictEqual(preservedEmpty.length, 0);
+  });
+
+  test('DEFAULT_MACROS excludes sql_ready and financial_clean macros and includes empty_rows_cols in clean_import', () => {
+    const ids = DEFAULT_MACROS.map(m => m.id);
+    assert.deepStrictEqual(ids, ['clean_import', 'strict_csv']);
+    assert.strictEqual(ids.includes('financial_clean'), false);
+    assert.strictEqual(ids.includes('sql_ready'), false);
+    assert.strictEqual(DEFAULT_MACROS[0].steps.includes('empty_rows_cols'), true);
+  });
+
+  test('empty_rows_cols rule: detects/removes empty rows & columns, respects preserveQuotedEmpty, shifts coords, undoes atomically, and runs in clean_import macro', () => {
+    const rule = VALIDATION_RULES.find(r => r.id === 'empty_rows_cols');
+    assert.ok(rule, 'empty_rows_cols rule must be registered');
+    assert.strictEqual(rule!.cmdId, 'validateEmptyRowsCols');
+    assert.strictEqual(rule!.skipColumns, true);
+    assert.strictEqual(rule!.key, 'T');
+    assert.strictEqual(rule!.ctrl, true);
+    assert.strictEqual(rule!.alt, true);
+
+    // 1. Detect & apply empty cols and empty rows together, then undo/redo (even after transpose!)
+    const initial = [
+      ['name', '', 'age', '   '],
+      ['', ' ', '', ''],
+      ['Alice', '', '30', ''],
+      ['', '', '', ''],
+      ['Bob', '', '25', ''],
+    ];
+    const df = new Dataframe(initial);
+    const props = DataValidator.runRule(df, 'empty_rows_cols').proposals;
+    assert.deepStrictEqual(
+      props.map(p => (p.isColDeletion ? `C${p.x}` : `R${p.y}`)),
+      ['C1', 'C3', 'R1', 'R3']
+    );
+
+    DataValidator.applyProposals(df, 'empty_rows_cols', props, props);
+    assert.deepStrictEqual(df.data, [
+      ['name', 'age'],
+      ['Alice', '30'],
+      ['Bob', '25'],
+    ]);
+
+    // Interleaved transpose + undo verifies detached-array safety
+    df.transpose();
+    df.undo();
+    df.undo();
+    assert.deepStrictEqual(df.data, initial, 'Undo must restore original empty rows & columns exactly');
+    df.redo();
+    assert.deepStrictEqual(df.data, [
+      ['name', 'age'],
+      ['Alice', '30'],
+      ['Bob', '25'],
+    ]);
+
+    // 2. Step-by-step single acceptance shifts remaining proposal indices accurately
+    const dfStep = new Dataframe(initial);
+    const stepProps = DataValidator.runRule(dfStep, 'empty_rows_cols').proposals;
+    DataValidator.applyProposals(dfStep, 'empty_rows_cols', [stepProps[0]], stepProps); // remove col 1
+    assert.strictEqual(stepProps[1].x, 2, 'Remaining empty col index shifts left by 1');
+    DataValidator.applyProposals(dfStep, 'empty_rows_cols', [stepProps[2]], stepProps); // remove row 1
+    assert.strictEqual(stepProps[3].y, 2, 'Remaining empty row index shifts up by 1');
+    DataValidator.applyProposals(dfStep, 'empty_rows_cols', [stepProps[1], stepProps[3]], stepProps);
+    assert.deepStrictEqual(dfStep.data, [
+      ['name', 'age'],
+      ['Alice', '30'],
+      ['Bob', '25'],
+    ]);
+
+    // 3. All-empty table never deletes down to 0x0 (leaves 1x1)
+    const dfAllEmpty = new Dataframe([['', ''], ['', '']]);
+    const allEmptyProps = DataValidator.runRule(dfAllEmpty, 'empty_rows_cols').proposals;
+    assert.deepStrictEqual(
+      allEmptyProps.map(p => (p.isColDeletion ? `C${p.x}` : `R${p.y}`)),
+      ['C1', 'R1']
+    );
+    DataValidator.applyProposals(dfAllEmpty, 'empty_rows_cols', allEmptyProps, allEmptyProps);
+    assert.deepStrictEqual(dfAllEmpty.data, [['']]);
+
+    // 4. preserveQuotedEmpty treats QUOTED_EMPTY_CELL as non-empty when enabled, empty when disabled
+    const dfQuoted = new Dataframe([
+      ['a', ''],
+      [QUOTED_EMPTY_CELL, ''],
+      ['', ''],
+    ]);
+    const propsPreserve = DataValidator.runRule(dfQuoted, 'empty_rows_cols', { preserveQuotedEmpty: true }).proposals;
+    assert.deepStrictEqual(
+      propsPreserve.map(p => (p.isColDeletion ? `C${p.x}` : `R${p.y}`)),
+      ['C1', 'R2'],
+      'Row containing QUOTED_EMPTY_CELL must not be flagged when preserveQuotedEmpty is true'
+    );
+    const propsNoPreserve = DataValidator.runRule(dfQuoted, 'empty_rows_cols', { preserveQuotedEmpty: false }).proposals;
+    assert.deepStrictEqual(
+      propsNoPreserve.map(p => (p.isColDeletion ? `C${p.x}` : `R${p.y}`)),
+      ['C1', 'R1', 'R2']
+    );
+
+    // 5. clean_import macro cleans NULL/whitespace cells and then trims rows/cols that became empty
+    const dfMacro = new Dataframe([
+      ['name', 'unused'],
+      ['  Alice  ', 'NULL'],
+      ['N/A', '   '],
+      ['Alice', 'null'],
+    ]);
+    DataValidator.executeMacro(dfMacro, DEFAULT_MACROS[0].steps);
+    assert.deepStrictEqual(dfMacro.data, [
+      ['name', 'unused'],
+      ['Alice', ''],
+    ]);
+    // If header is also empty in an unused column, clean_import trims that column too
+    const dfMacroCol = new Dataframe([
+      ['name', ''],
+      ['  Alice  ', 'NULL'],
+      ['N/A', '   '],
+    ]);
+    DataValidator.executeMacro(dfMacroCol, DEFAULT_MACROS[0].steps);
+    assert.deepStrictEqual(dfMacroCol.data, [
+      ['name'],
+      ['Alice'],
+    ]);
+  });
+
+  test('normalizeNumberString(): comprehensive international formats, Option B canonicalization, and strict syntax rejections', () => {
+    const validCases: [string, string][] = [
+      // Plain canonical numbers & whitespace trimming
+      ['0', '0'],
+      ['42', '42'],
+      ['-42', '-42'],
+      ['+42', '42'],
+      ['3.14159', '3.14159'],
+      ['-3.14', '-3.14'],
+      ['12.50', '12.50'],
+      ['  123.45  ', '123.45'],
+
+      // Option B: consistent leading-zero canonicalization & leading '+' stripping (no domain exceptions)
+      ['00', '0'],
+      ['-00', '0'],
+      ['+00', '0'],
+      ['0042', '42'],
+      ['-0042', '-42'],
+      ['+0042', '42'],
+      ['02138', '2138'],
+      ['00501', '501'],
+      ['024580073', '24580073'],
+      ['00.5', '0.5'],
+      ['00,5', '0.5'],
+      ['0042.50', '42.50'],
+      ['0042,50', '42.50'],
+      ['+1,234.56', '1234.56'],
+      ['+42,5', '42.5'],
+      ['+41791234567', '41791234567'],
+
+      // European 3-digit, high-precision, and leading-separator decimals
+      ['0,125', '0.125'],
+      ['0,005', '0.005'],
+      ['-0,250', '-0.250'],
+      ['0,000', '0.000'],
+      ['-0,000', '0.000'],
+      ['00,125', '0.125'],
+      ['3,14159', '3.14159'],
+      ['1234,567', '1234.567'],
+      ['12,5', '12.5'],
+      ['12,50', '12.50'],
+      [',99', '0.99'],
+      ['-,99', '-0.99'],
+      ['+,99', '0.99'],
+      ['.5', '0.5'],
+      ['-.5', '-0.5'],
+      ['+.5', '0.5'],
+
+      // US / Indian / EU / Swiss / Space thousands separators
+      ['1,000', '1000'],
+      ['12,345', '12345'],
+      ['999,999', '999999'],
+      ['1,234,567', '1234567'],
+      ['1,234,567.89', '1234567.89'],
+      ['12,34,567', '1234567'],
+      ['1,23,45,678', '12345678'],
+      ['12,34,567.89', '1234567.89'],
+      ['1,23,45,678.9', '12345678.9'],
+      ['1,234,56', '1234.56'],
+      ['1,234,567,89', '1234567.89'],
+      ['1.234.567', '1234567'],
+      ['1.000.000', '1000000'],
+      ['1.234,56', '1234.56'],
+      ['1.234.567,89', '1234567.89'],
+      ['1.234,567', '1234.567'],
+      ["1'234'567.89", '1234567.89'],
+      ["1'234,567", '1234.567'],
+      ['1’234,56', '1234.56'],
+      ['1‘234.56', '1234.56'],
+      ['1`234.50', '1234.50'],
+      ['1 234 567', '1234567'],
+      ['1 234 567,89', '1234567.89'],
+      ['1 234,567', '1234.567'],
+      ['1\u00A0234,50', '1234.50'],
+      ['1\u202F234,50', '1234.50'],
+      ['1\u2009234.50', '1234.50'],
+
+      // Swiss & German dash cents (all valid forms)
+      ['100.-', '100.00'],
+      ['100,-', '100.00'],
+      ['0.-', '0.00'],
+      ['0,-', '0.00'],
+      ['0042.-', '42.00'],
+      ['-100.-', '-100.00'],
+      ['(100.-)', '-100.00'],
+      ["1'250.-", '1250.00'],
+      ["1'250,-", '1250.00'],
+      ['1 250.-', '1250.00'],
+      ['1 250,-', '1250.00'],
+      ['1,234.-', '1234.00'],
+      ['12,34,567.-', '1234567.00'],
+      ['1.234,-', '1234.00'],
+      ['1.234.567,-', '1234567.00'],
+      ['45.–', '45.00'],
+      ['25.—', '25.00'],
+      ['100,\u2212', '100.00'],
+
+      // Signs, Unicode minus, accounting parens, trailing signs, negative zero normalization
+      ['\u221242', '-42'],
+      ['\u22121,234.56', '-1234.56'],
+      ['\u221245,50', '-45.50'],
+      ['\u22120', '0'],
+      ['(1,234.56)', '-1234.56'],
+      ['( 45,00 )', '-45.00'],
+      ['-(100)', '-100'],
+      ['- (100)', '-100'],
+      ['+(100)', '100'],
+      ["- 1'200,50", '-1200.50'],
+      ['1,234.56-', '-1234.56'],
+      ['100-', '-100'],
+      ['100+', '100'],
+      ['1 234-', '-1234'],
+      ['-0', '0'],
+      ['-0.00', '0.00'],
+      ['(0)', '0'],
+      ['(0,00)', '0.00'],
+      ['-0.001', '-0.001'],
+    ];
+
+    for (const [input, expected] of validCases) {
+      assert.strictEqual(normalizeNumberString(input), expected, `normalizeNumberString("${input}")`);
+    }
+
+    const rejectedCases: string[] = [
+      // Empty / bare tokens
+      '', '   ', 'abc', '-', '+', '.', ',', '()', '( )',
+      // Invalid space / apostrophe grouping
+      '+41 79 123 45 67', '06 12 34 56 78', '0 123', "0'123",
+      '2026 03 04', '123 45', '1 2 3 4', "1'2'3'4",
+      '1234 567', "1'234 567", '1  234', "1''234",
+      '123.45 67', '1 234.5 6', '1 234.', '1 234,',
+      '1 234.56.7', '1 234,56.7', '100 -',
+      // Scientific, non-decimal, and JS special literals
+      '84E02', '1e5', '1.5e-4', '2E+6', '1e308',
+      '0x10', '0b10', '0o10', 'Infinity', '-Infinity', 'NaN',
+      // Conflicting / double signs / nested parens
+      '(-5)', '(+5)', '((5))', '(5-)', '(5+)',
+      '-(-5)', '-((5))', '-(5-)', '--5', '++5', '+-5', '-+5', '-5-', '+5-',
+      '(100) + (200)',
+      // Malformed dots, commas, and Swiss dashes
+      '42.', '123,', '1.23.45.6', '1.2.3', '1,23,45',
+      '1,23.45', '1.23,45', '1,234.56.7', '1.234,56,7',
+      '0.000.000', '0,000,000', '0,123.45', '0.123,45',
+      '.-', ',-', '100.--', '12.34.-', '12,34,-',
+      '1,234,-', '1.234.-', '0,123.-', '0.123,-',
+    ];
+
+    for (const input of rejectedCases) {
+      assert.strictEqual(normalizeNumberString(input), null, `normalizeNumberString("${input}") must return null`);
+    }
+
+    // Unicode minus support in extractCurrency()
+    const unicodeCurrencyCases: [string, string, string][] = [
+      ['\u2212$1,234.56', 'USD', '-1234.56'],
+      ['\u221245,50 €', 'EUR', '-45.50'],
+      ['1,234.56\u2212 USD', 'USD', '-1234.56'],
+      ['\u2212(CHF 100)', 'CHF', '-100.00'],
+    ];
+    for (const [input, expectedIso, expectedNum] of unicodeCurrencyCases) {
+      const { iso3, remaining } = extractCurrency(input);
+      assert.strictEqual(iso3, expectedIso, `extractCurrency ISO3 for "${input}"`);
+      assert.strictEqual(parseCurrencyNumber(remaining), expectedNum, `parseCurrencyNumber for "${input}"`);
+    }
+
+    // 1-to-1 consistency between normalizeNumberString() and comma_decimals (formatNumberCell)
+    const dfCells = new Dataframe([[
+      '0042', '+42', '+41791234567', '0,125', '\u22121 234,56', '-0',
+      '42', ' 42 ', '+41 79 123 45 67', '84E02',
+    ]]);
+    const props = DataValidator.runRule(dfCells, 'comma_decimals').proposals;
+    assert.deepStrictEqual(
+      props.map(p => [p.x, p.oldValue, p.newValue]),
+      [
+        [0, '0042', '42'],
+        [1, '+42', '42'],
+        [2, '+41791234567', '41791234567'],
+        [3, '0,125', '0.125'],
+        [4, '\u22121 234,56', '-1234.56'],
+        [5, '-0', '0'],
+      ]
+    );
+
+    // Overflow guard on roundNumericString()
+    assert.strictEqual(roundNumericString('1e308', 2), '1e308');
+    assert.strictEqual(roundNumericString('-1e308', 2), '-1e308');
   });
 
   return { passed, failed };

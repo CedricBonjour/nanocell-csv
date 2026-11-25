@@ -4,7 +4,7 @@
  * and file info drawer (<ui-file-info-pane>) built on a shared SideDrawerPane base class.
  */
 
-import { dom, getSheet, getCsvHandle, settings } from './state.js';
+import { dom, getSheet, getCsvHandle, settings, env, formatShortcut } from './state.js';
 import { defineEl, bindOverlayKeys, getFocusableElements, escapeHtml, clamp } from './utils.js';
 import './Glyph.js';
 import { BoolInput, ListInput, NumInput } from './Control.js';
@@ -233,7 +233,9 @@ export class ValidationPane extends SideDrawerPane {
   }
 
   getColHeader(colIndex) {
-    return displayCellValue(getSheet().df.get(colIndex, 0)) || `col_${colIndex + 1}`;
+    const sheet = getSheet();
+    if (!sheet?.hasHeader) return `col_${colIndex + 1}`;
+    return displayCellValue(sheet.df.get(colIndex, 0)).trim() || `col_${colIndex + 1}`;
   }
 
   getPendingItems(colIndex = null) {
@@ -304,12 +306,16 @@ export class ValidationPane extends SideDrawerPane {
     if (!rule) return;
 
     const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId);
-    if (reason === 'coexistence') {
+    if (ruleId === 'headers' && !sheet.hasHeader) {
+      this.emptyMessage = `Header row is disabled for this file (press ${formatShortcut({ key: 'B', ctrl: true })} to enable).`;
+    } else if (reason === 'coexistence') {
       this.emptyMessage = "Both 'dd-mm-YYYY' and 'mm-dd-YYYY' formats coexist in the file.";
     } else if (reason === 'ambiguous') {
       this.emptyMessage = 'Cannot determine date format with certainty: no date has a digit over 12.';
     } else if (ruleId === 'duplicate_rows') {
       this.emptyMessage = 'No duplicate rows left.';
+    } else if (ruleId === 'empty_rows_cols') {
+      this.emptyMessage = 'No empty rows or columns left.';
     } else {
       this.emptyMessage = 'No transformations left.';
     }
@@ -413,7 +419,9 @@ export class ValidationPane extends SideDrawerPane {
       ? (this.currentRule ? this.currentRule.label : 'Validation')
       : `Col ${colIndex + 1}: ${this.getColHeader(colIndex)}`;
     const scopeLabel = colIndex === null
-      ? (this.currentRule?.id === 'duplicate_rows' ? 'duplicate rows' : 'corrections across sheet')
+      ? (this.currentRule?.id === 'duplicate_rows'
+        ? 'duplicate rows'
+        : (this.currentRule?.id === 'empty_rows_cols' ? 'empty rows & columns' : 'corrections across sheet'))
       : `corrections in Col ${colIndex + 1}`;
     this.setView('detail', title, scopeLabel);
     this.renderDetail();
@@ -443,6 +451,7 @@ export class ValidationPane extends SideDrawerPane {
       if (sheet.warnIfLocked('Validation')) return;
       DataValidator.applyProposals(sheet.df, this.currentRule.id, itemsList, this.items, this._currencyColMap);
       sheet.clampSelection();
+      sheet.syncToolbarColumns?.();
       for (const item of itemsList) item.status = 'accepted';
     } else {
       for (const item of itemsList) item.status = 'rejected';
@@ -477,16 +486,32 @@ export class ValidationPane extends SideDrawerPane {
     for (let i = renderStart; i < renderEnd; i++) {
       const item = this.colItems[i];
       if (item.isRowDeletion) {
+        const hasDup = item.dupOfY !== undefined;
         const originRow = (item.dupOfY ?? 0) + 1;
         html += `
           <div class="validation-item ${this.selectedItem === item ? 'selected' : ''}" data-idx="${i}">
             <div class="validation-item-diff">
               <span class="diff-old">Row ${item.y + 1}</span>
-              <span class="validation-iso-tag dup-origin-link" title="Go to Row ${originRow}">dup of row ${originRow}</span>
+              ${hasDup
+                ? `<span class="validation-iso-tag dup-origin-link" title="Go to Row ${originRow}">dup of row ${originRow}</span>`
+                : `<span class="validation-iso-tag">empty row</span>`}
             </div>
             <div class="btn-group">
-              <ui-glyph icon="bin" variant="accept" class="validation-btn" title="Remove duplicate row"></ui-glyph>
+              <ui-glyph icon="bin" variant="accept" class="validation-btn" title="${hasDup ? 'Remove duplicate row' : 'Remove empty row'}"></ui-glyph>
               <ui-glyph icon="off" variant="reject" class="validation-btn" title="Keep row"></ui-glyph>
+            </div>
+          </div>
+        `;
+      } else if (item.isColDeletion) {
+        html += `
+          <div class="validation-item ${this.selectedItem === item ? 'selected' : ''}" data-idx="${i}">
+            <div class="validation-item-diff">
+              <span class="diff-old">Col ${item.x + 1}</span>
+              <span class="validation-iso-tag">empty column</span>
+            </div>
+            <div class="btn-group">
+              <ui-glyph icon="bin" variant="accept" class="validation-btn" title="Remove empty column"></ui-glyph>
+              <ui-glyph icon="off" variant="reject" class="validation-btn" title="Keep column"></ui-glyph>
             </div>
           </div>
         `;
@@ -519,6 +544,8 @@ export class ValidationPane extends SideDrawerPane {
     const sheet = getSheet();
     if (item.isRowDeletion) {
       sheet.selectRange(0, item.y, Math.max(0, sheet.df.width - 1), item.y, true);
+    } else if (item.isColDeletion) {
+      sheet.selectRange(item.x, 0, item.x, Math.max(0, sheet.df.height - 1), true);
     } else {
       sheet.focusCell(item.x, item.y);
     }
@@ -1051,10 +1078,16 @@ export class FileInfoPane extends SideDrawerPane {
         <div class="file-info-note hidden"></div>
       </div>
       <div class="file-info-actions hidden">
-        <button type="button" class="file-info-btn" data-action="reparse" title="Reload and re-parse file using current Encoding and Delimiter">
-          <ui-glyph icon="reload_file" variant="static" size="xs"></ui-glyph>
-          <span>Reload</span>
-        </button>
+        <div class="file-info-btn-row">
+          <button type="button" class="file-info-btn" data-action="reparse" title="Reload and re-parse file using current Encoding and Delimiter">
+            <ui-glyph icon="reload_file" variant="static" size="xs"></ui-glyph>
+            <span>Reload</span>
+          </button>
+          <button type="button" class="file-info-btn hidden" data-action="share" title="Share file via native OS share sheet">
+            <ui-glyph icon="open" variant="static" size="xs"></ui-glyph>
+            <span>Share</span>
+          </button>
+        </div>
         <div class="file-info-btn-row">
           <button type="button" class="file-info-btn" data-action="set-defaults" title="Set Read &amp; Write Settings to global defaults (does not save)">
             <ui-glyph icon="reset_settings" variant="static" size="xs"></ui-glyph>
@@ -1076,6 +1109,7 @@ export class FileInfoPane extends SideDrawerPane {
     this.noteEl = this.infoView.querySelector('.file-info-note');
     this.actionsEl = this.infoView.querySelector('.file-info-actions');
     this.reparseBtn = this.infoView.querySelector('[data-action="reparse"]');
+    this.shareBtn = this.infoView.querySelector('[data-action="share"]');
     this.setDefaultsBtn = this.infoView.querySelector('[data-action="set-defaults"]');
     this.saveBtn = this.infoView.querySelector('[data-action="save"]');
 
@@ -1084,6 +1118,7 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.encodingInput = new ListInput([...ENCODING_OPTIONS]);
     this.delimiterInput = new ListInput([...DELIMITER_OPTIONS]);
+    this.hasHeaderInput = new BoolInput(false);
     this.eolInput = new ListInput([...EOL_OPTIONS]);
     this.bomInput = new BoolInput(false);
     this.fixedWidthInput = new NumInput(0, 0, 100);
@@ -1091,6 +1126,7 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.encodingRow = buildToggleableInfoRow('Encoding', this.encodingInput, isEditable);
     this.delimiterRow = buildToggleableInfoRow('Delimiter', this.delimiterInput, isEditable);
+    this.hasHeaderRow = buildToggleableInfoRow('Header Row', this.hasHeaderInput, isEditable);
     this.eolRow = buildToggleableInfoRow('Line Ending (EOL)', this.eolInput, isEditable);
     this.bomRow = buildToggleableInfoRow('Byte Order Mark (BOM)', this.bomInput, isEditable);
     this.fixedWidthRow = buildToggleableInfoRow('Min Column Size', this.fixedWidthInput, isEditable);
@@ -1099,6 +1135,7 @@ export class FileInfoPane extends SideDrawerPane {
     this._settingRows = [
       this.encodingRow,
       this.delimiterRow,
+      this.hasHeaderRow,
       this.eolRow,
       this.bomRow,
       this.fixedWidthRow,
@@ -1118,6 +1155,12 @@ export class FileInfoPane extends SideDrawerPane {
     this.delimiterInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ delimiter: this.delimiterInput.value });
     });
+    this.hasHeaderInput.addEventListener('change', () => {
+      const next = Boolean(this.hasHeaderInput.value);
+      const sheet = getSheet();
+      if (sheet) sheet.setHasHeader(next);
+      else getCsvHandle()?.setHasHeader?.(next);
+    });
     this.eolInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ lineTerminator: this.eolInput.value });
     });
@@ -1133,6 +1176,9 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.reparseBtn.addEventListener('click', () => {
       getCsvHandle()?.reparse();
+    });
+    this.shareBtn.addEventListener('click', () => {
+      getCsvHandle()?.shareFile('csv');
     });
     this.setDefaultsBtn.addEventListener('click', () => {
       getCsvHandle()?.resetDialectToDefaults();
@@ -1235,12 +1281,14 @@ export class FileInfoPane extends SideDrawerPane {
 
     const bomSupported = supportsBom(dialect.encoding);
     const bomValue = bomSupported && Boolean(dialect.hasBom);
+    const hasHeaderVal = Boolean(sheet ? sheet.hasHeader : dialect.hasHeader);
     const fixedWidthVal = Number(dialect.fixedWidth) || 0;
     const strictVal = Boolean(dialect.isStrict);
 
     // Update static read-only spans
     setField(this.encodingRow.valueEl, formatEncodingLabel(dialect.encoding));
     setField(this.delimiterRow.valueEl, formatDelimiterDisplay(dialect.delimiter));
+    setField(this.hasHeaderRow.valueEl, hasHeaderVal ? 'On' : 'Off');
     setField(this.eolRow.valueEl, eolOpt);
     setField(this.bomRow.valueEl, bomSupported ? (bomValue ? 'On' : 'Off') : '—');
     setField(this.fixedWidthRow.valueEl, String(fixedWidthVal));
@@ -1249,6 +1297,7 @@ export class FileInfoPane extends SideDrawerPane {
     // Update interactive controls
     this.encodingInput.value = dialect.encoding;
     this.delimiterInput.value = formatDelimiterOption(dialect.delimiter);
+    this.hasHeaderInput.value = hasHeaderVal;
     this.eolInput.value = eolOpt;
     this.bomInput.disabled = !bomSupported;
     this.bomInput.value = bomValue;
@@ -1258,12 +1307,13 @@ export class FileInfoPane extends SideDrawerPane {
 
     const forceDefault = Boolean(settings.forceDefaultSave);
     this.noteEl.textContent = forceDefault
-      ? '"Always force save with defaults" is enabled in Settings (applies to Ctrl+S).'
+      ? `"Always force save with defaults" is enabled in Settings (applies to ${formatShortcut({ key: 'S', ctrl: true })}).`
       : '';
     this.noteEl.classList.toggle('hidden', !forceDefault);
 
     this.actionsEl.classList.toggle('hidden', !hasFile);
     if (hasFile) {
+      this.shareBtn?.classList.toggle('hidden', !env.supportsWebShare);
       this.saveBtn.disabled = viewOnly;
       this.saveBtn.title = viewOnly
         ? 'Saving is disabled in View-Only mode'

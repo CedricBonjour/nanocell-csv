@@ -6,8 +6,8 @@
   "meta_image": "https://nanocell-csv.com/nanocell_meta_image_banner.webp",
   "nc-color": "#48a741",
   "display": "standalone",
-  "orientation": "portrait",
-  "start_url": "/app/home.html",
+  "orientation": "any",
+  "start_url": "/app/",
   "scope": "/",
   "id": "/app/",
   "icons": [
@@ -72,7 +72,7 @@
   },
   "file_handlers": [
     {
-      "action": "/app/home.html",
+      "action": "/app/",
       "accept": {
         "text/csv": [
           ".csv",
@@ -80,5 +80,28 @@
         ]
       }
     }
-  ]
+  ],
+  "share_target": {
+    "action": "/app/?share-target=1",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "file",
+          "accept": [
+            "text/csv",
+            "text/tab-separated-values",
+            "text/plain",
+            ".csv",
+            ".tsv",
+            ".txt"
+          ]
+        }
+      ]
+    }
+  }
 }

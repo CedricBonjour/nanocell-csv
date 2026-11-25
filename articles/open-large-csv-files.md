@@ -10,7 +10,7 @@ This is where [NanoCell CSV](https://nanocell-csv.com/) comes in.
 
 ## Launching or Installing NanoCell CSV
 
-You can use NanoCell CSV immediately in your browser at [nanocell-csv.com/app/home.html](https://nanocell-csv.com/app/home.html), or install it as an offline Desktop App (PWA) with native OS file associations:
+You can use NanoCell CSV immediately in your browser at [nanocell-csv.com/app/](https://nanocell-csv.com/app/), or install it as an offline Desktop App (PWA) with native OS file associations:
 
 1. Go to [https://nanocell-csv.com/](https://nanocell-csv.com/) in Chrome, Edge, Brave, or any Chromium-based desktop browser.
 2. Click **Install** in the top navigation bar.

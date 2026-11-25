@@ -4,7 +4,7 @@
  */
 
 import { defineEl, bindOverlayKeys, clamp } from './utils.js';
-import { dom } from './state.js';
+import { dom, formatShortcut } from './state.js';
 import { displayCellValue } from '../core/Dataframe.js';
 import './Glyph.js';
 import { NumInput } from './Control.js';
@@ -50,9 +50,10 @@ class FloatingToolbar extends HTMLElement {
   updateColTitle() {
     const df = this.sheet.df;
     const colIndex = this.getColIndex();
-    const title = displayCellValue(df.get(colIndex, 0)).trim() || `Column ${colIndex + 1}`;
+    const headerVal = this.sheet.hasHeader ? displayCellValue(df.get(colIndex, 0)).trim() : '';
+    const title = headerVal || `Column ${colIndex + 1}`;
     this.colTitle.textContent = title;
-    this.colTitle.setAttribute('title', `Column ${colIndex + 1}: ${title}`);
+    this.colTitle.setAttribute('title', headerVal ? `Column ${colIndex + 1}: ${headerVal}` : `Column ${colIndex + 1}`);
   }
 
   syncColBounds(resetToActiveCol = false, colIndex = null) {
@@ -87,13 +88,18 @@ export class FinderDialog extends FloatingToolbar {
     this.isAdvanced = false;
     this.colEnabled = false;
 
+    const toggleReplaceKey = formatShortcut({ key: 'F', ctrl: true, shift: true });
+    const matchCaseKey = formatShortcut({ key: 'C', alt: true });
+    const prevKey = formatShortcut({ key: 'ENTER', shift: true });
+    const replaceAllKey = formatShortcut({ key: 'A', alt: true });
+
     this.innerHTML = `
       <div class="finder-row">
-        <ui-glyph icon="arrow_right" class="finder-toggle-btn" title="Toggle Replace (Ctrl+Shift+F)"></ui-glyph>
+        <ui-glyph icon="arrow_right" class="finder-toggle-btn" title="Toggle Replace (${toggleReplaceKey})"></ui-glyph>
         <ui-input class="find-box" placeholder="Find" label="Find term" badge="No match"></ui-input>
         <div class="btn-group">
-          <ui-glyph icon="match_case" class="case-btn" title="Match Case (Alt+C)" toggle></ui-glyph>
-          <ui-glyph icon="arrow_up" class="prev-btn" title="Previous Match (Shift+Enter)"></ui-glyph>
+          <ui-glyph icon="match_case" class="case-btn" title="Match Case (${matchCaseKey})" toggle></ui-glyph>
+          <ui-glyph icon="arrow_up" class="prev-btn" title="Previous Match (${prevKey})"></ui-glyph>
           <ui-glyph icon="arrow_down" class="next-btn" title="Next Match (Enter)"></ui-glyph>
           <ui-glyph icon="off" class="close-btn" variant="close" title="Close (Escape)"></ui-glyph>
         </div>
@@ -102,7 +108,7 @@ export class FinderDialog extends FloatingToolbar {
         <div class="glyph-spacer"></div>
         <ui-input class="replace-box" placeholder="Replace" label="Replace term"></ui-input>
         <div class="btn-group">
-          <ui-glyph icon="find_replace" class="replace-all-btn" variant="accept" title="Replace All (Alt+A)"></ui-glyph>
+          <ui-glyph icon="find_replace" class="replace-all-btn" variant="accept" title="Replace All (${replaceAllKey})"></ui-glyph>
         </div>
       </div>
       <div class="finder-row col-row col-disabled hidden">
@@ -194,10 +200,12 @@ export class FinderDialog extends FloatingToolbar {
     const scopeRange = (this.isAdvanced && this.colEnabled && df && df.height > 0 && df.width > 0)
       ? { xmin: colIndex, xmax: colIndex, ymin: 0, ymax: df.height - 1 }
       : undefined;
+    const rowIndices = this.sheet.filterRows;
     return {
       term: this.query,
       caseSensitive: this.matchCase,
       ...(scopeRange ? { scopeRange } : {}),
+      ...(rowIndices ? { rowIndices } : {}),
     };
   }
 
@@ -231,7 +239,8 @@ export class FinderDialog extends FloatingToolbar {
     this.findBox.badge = this.matches.length === 0 ? 'No match' : `${this.currentIndex + 1} / ${this.matches.length}`;
     if (this.matches.length > 0) {
       const m = this.matches[this.currentIndex];
-      this.sheet.focusCell(m.x, m.y);
+      const viewY = this.sheet.getViewRowIndex(m.y);
+      if (viewY >= 0) this.sheet.focusCell(m.x, viewY);
     }
   }
 
@@ -263,7 +272,7 @@ export class FinderDialog extends FloatingToolbar {
 
   replaceAll() {
     const activeSheet = this.sheet;
-    if (!this.query) return;
+    if (!this.query || activeSheet.warnIfLocked('Replace')) return;
     activeSheet.df.replaceAll(this.getSearchQuery(), this.replaceInput.value);
     activeSheet.refresh();
     activeSheet.refreshSelection(true);
@@ -355,6 +364,9 @@ export class FilterDialog extends FloatingToolbar {
     if (activeSheet.viewOnly) {
       return Notification.warning('Filter is not available in Fast Preview mode.', 'Filter');
     }
+    if (activeSheet.isLoading) {
+      return Notification.warning('File is still loading. Please wait until loading finishes.', 'Filter');
+    }
     if (activeSheet.isEditing) activeSheet.commitEdit();
 
     this.syncColBounds(true, colIndex);
@@ -385,7 +397,7 @@ export class FilterDialog extends FloatingToolbar {
     if (activeSheet.filterRows === null) {
       this.filterBox.badge = '';
     } else {
-      const totalDataRows = activeSheet.df.height - (activeSheet.fixTop ? 1 : 0);
+      const totalDataRows = activeSheet.df.height - (activeSheet.hasHeader ? 1 : 0);
       this.filterBox.badge = `${activeSheet.filterRows.length} / ${Math.max(1, totalDataRows)}`;
     }
   }

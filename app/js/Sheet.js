@@ -1991,7 +1991,7 @@ export class Sheet extends HTMLElement {
     this.finder.open(displayCellValue(this.df.get(this.x, this.getRowIndex(this.y))), isAdvanced);
   }
 
-  clampSelection() {
+  clampSelection(scrollIntoView = true) {
     const maxCol = Math.max(0, this.df.width - 1);
     const maxRow = Math.max(0, this.rowCount - 1);
     this._x = clamp(this._x, 0, maxCol);
@@ -2002,7 +2002,7 @@ export class Sheet extends HTMLElement {
       this.rangeEnd = (rx === this._x && ry === this._y) ? undefined : { x: rx, y: ry };
     }
     this.refresh();
-    this.refreshSelection(true);
+    this.refreshSelection(scrollIntoView);
   }
 
   goToOccurrence(forward = true) {

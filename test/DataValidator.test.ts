@@ -6,13 +6,17 @@
 import assert from 'node:assert';
 import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.js';
 import {
+  BOOLEAN_FORMATS,
   DataValidator,
   DEFAULT_MACROS,
   VALIDATION_RULES,
   extractCurrency,
+  hasExcessDecimals,
   normalizeNumberString,
   parseCurrencyNumber,
-  setPreserveQuotedEmpty
+  setBooleanFormat,
+  setPreserveQuotedEmpty,
+  summarizePrecisionLoss
 } from '../app/core/DataValidator.js';
 
 export function runDataValidatorTests(): { passed: number; failed: number } {
@@ -34,16 +38,33 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
   console.log('\n--- Running DataValidator & Currency Column Test Suite ---');
 
   test('Currency, Date, and Number rules are registered in VALIDATION_RULES with updated labels and standard proposal mode', () => {
-    const currencyRule = VALIDATION_RULES.find(r => r.id === 'currency');
-    assert.ok(currencyRule, 'currency rule should exist in VALIDATION_RULES');
-    assert.strictEqual(currencyRule!.cmdId, 'validateCurrency');
-    assert.strictEqual(currencyRule!.label, 'Format Currency Values');
+    const currencySplitRule = VALIDATION_RULES.find(r => r.id === 'currency_split');
+    assert.ok(currencySplitRule, 'currency_split rule should exist in VALIDATION_RULES');
+    assert.strictEqual(currencySplitRule!.cmdId, 'validateCurrencySplit');
+    assert.strictEqual(currencySplitRule!.label, 'Format & Split Currency');
+
+    const currencyInlineRule = VALIDATION_RULES.find(r => r.id === 'currency_inline');
+    assert.ok(currencyInlineRule, 'currency_inline rule should exist in VALIDATION_RULES');
+    assert.strictEqual(currencyInlineRule!.cmdId, 'validateCurrencyInline');
+    assert.strictEqual(currencyInlineRule!.label, 'Format Currency (No Split)');
+    assert.strictEqual(
+      VALIDATION_RULES.indexOf(currencyInlineRule!),
+      VALIDATION_RULES.indexOf(currencySplitRule!) + 1,
+      'currency_inline should appear directly after currency_split'
+    );
 
     const dateRule = VALIDATION_RULES.find(r => r.id === 'dates');
     assert.strictEqual(dateRule!.label, 'Format Dates');
 
-    const numberRule = VALIDATION_RULES.find(r => r.id === 'comma_decimals');
+    const numberRule = VALIDATION_RULES.find(r => r.id === 'numbers');
+    assert.ok(numberRule, 'numbers rule should exist in VALIDATION_RULES');
+    assert.strictEqual(numberRule!.cmdId, 'validateNumbers');
     assert.strictEqual(numberRule!.label, 'Format Numbers');
+
+    const integerRule = VALIDATION_RULES.find(r => r.id === 'integers');
+    assert.ok(integerRule, 'integers rule should exist in VALIDATION_RULES');
+    assert.strictEqual(integerRule!.cmdId, 'validateIntegers');
+    assert.strictEqual(integerRule!.label, 'Format Integers');
   });
 
   test('Standard prefix and suffix currency symbols ($ € £ ¥ ₹ ₩ ₽ ₺ ₪ ฿ ₱ ₫ ₴ 元)', () => {
@@ -355,7 +376,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
 
     const dfRules = new Dataframe([['  hello   \u00A0 world  ', '3,14', 'a\nb', 'say "hi"', 'a,b', 'UPPER', 'café naïve ß', 'john doe']]);
     assert.strictEqual(DataValidator.runRule(dfRules, 'trim_whitespace').proposals[0].newValue, 'hello world');
-    assert.strictEqual(DataValidator.runRule(dfRules, 'comma_decimals').proposals[0].newValue, '3.14');
+    assert.strictEqual(DataValidator.runRule(dfRules, 'numbers').proposals[0].newValue, '3.14');
     assert.strictEqual(DataValidator.runRule(dfRules, 'line_returns').proposals[0].newValue, 'a|b');
     assert.strictEqual(DataValidator.runRule(dfRules, 'double_quotes').proposals[0].newValue, "say 'hi'");
     assert.strictEqual(DataValidator.runRule(dfRules, 'text_commas').proposals[1].newValue, 'a-b');
@@ -402,7 +423,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(dfDups.height, 3);
 
     const dfNumbers = new Dataframe([["1'250,50", '(45)', '1250.-', '42', '3.14']]);
-    const numProposals = DataValidator.runRule(dfNumbers, 'comma_decimals').proposals;
+    const numProposals = DataValidator.runRule(dfNumbers, 'numbers').proposals;
     assert.strictEqual(numProposals.length, 3);
     assert.strictEqual(numProposals[0].newValue, '1250.50');
     assert.strictEqual(numProposals[1].newValue, '-45');
@@ -413,13 +434,13 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       ['$1,200.5', 'item1'],
       ['45,50 €', 'item2'],
     ]);
-    const currProposals = DataValidator.runRule(dfCurr, 'currency').proposals;
+    const currProposals = DataValidator.runRule(dfCurr, 'currency_split').proposals;
     assert.strictEqual(currProposals.length, 2);
     assert.strictEqual(currProposals[0].newValue, '1200.50');
     assert.strictEqual(currProposals[0].iso3, 'USD');
     assert.strictEqual(currProposals[1].newValue, '45.50');
     assert.strictEqual(currProposals[1].iso3, 'EUR');
-    DataValidator.applyCurrencyProposals(dfCurr, currProposals, currProposals);
+    DataValidator.applyCurrencySplitProposals(dfCurr, currProposals, currProposals);
     assert.strictEqual(dfCurr.width, 3);
     assert.strictEqual(dfCurr.get(0, 1), '1200.50');
     assert.strictEqual(dfCurr.get(1, 1), 'USD');
@@ -503,14 +524,14 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       const dupRes = DataValidator.runRule(dfDup, 'duplicate_rows');
       assert.deepStrictEqual(dupRes.proposals.map(p => p.y), [4], 'Duplicate QUOTED_EMPTY_CELL row (row 4) is detected while blank rows (1, 2) are ignored');
 
-      // currency rule and validateCurrencyColumn treat QUOTED_EMPTY_CELL as empty/nullable without aborting column currency validation
+      // currency_split rule and validateCurrencyColumn treat QUOTED_EMPTY_CELL as empty/nullable without aborting column currency validation
       const dfCurr = new Dataframe([
         ['price'],
         ['$10.5'],
         [QUOTED_EMPTY_CELL],
         ['$20.00']
       ]);
-      const currProposals = DataValidator.runRule(dfCurr, 'currency').proposals;
+      const currProposals = DataValidator.runRule(dfCurr, 'currency_split').proposals;
       assert.strictEqual(currProposals.length, 2);
       const currRes = DataValidator.validateCurrencyColumn(dfCurr, 0);
       assert.strictEqual(currRes.insertedCol, true);
@@ -522,7 +543,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
         [QUOTED_EMPTY_CELL, 'yes'],
         ['NULL', 'no']
       ]);
-      DataValidator.executeMacro(dfMacro, ['headers', 'clean_empty', 'null_literals', 'dates', 'comma_decimals', 'booleans']);
+      DataValidator.executeMacro(dfMacro, ['headers', 'clean_empty', 'null_literals', 'dates', 'numbers', 'booleans']);
       assert.strictEqual(dfMacro.get(0, 0), 'user_name');
       assert.strictEqual(dfMacro.get(0, 1), QUOTED_EMPTY_CELL, 'multi-step macro must preserve QUOTED_EMPTY_CELL');
       assert.strictEqual(dfMacro.get(0, 2), '');
@@ -561,15 +582,15 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     dfDups.undo(); // revert duplicate row removal (must mutate live _data!)
     assert.deepStrictEqual(dfDups.data, initialDups, 'Duplicate-row undo must restore live _data after transpose/sort');
 
-    // 2. applyCurrencyProposals -> transpose -> undo -> undo
+    // 2. applyCurrencySplitProposals -> transpose -> undo -> undo
     const initialCurr = [
       ['item', 'price'],
       ['A', '$10'],
       ['B', '€20'],
     ];
     const dfCurr = new Dataframe(initialCurr);
-    const currProps = DataValidator.runRule(dfCurr, 'currency').proposals;
-    DataValidator.applyCurrencyProposals(dfCurr, currProps, currProps);
+    const currProps = DataValidator.runRule(dfCurr, 'currency_split').proposals;
+    DataValidator.applyCurrencySplitProposals(dfCurr, currProps, currProps);
     assert.strictEqual(dfCurr.width, 3);
     dfCurr.transpose();
     dfCurr.undo();
@@ -880,12 +901,12 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       assert.strictEqual(parseCurrencyNumber(remaining), expectedNum, `parseCurrencyNumber for "${input}"`);
     }
 
-    // 1-to-1 consistency between normalizeNumberString() and comma_decimals (formatNumberCell)
+    // 1-to-1 consistency between normalizeNumberString() and numbers (formatNumberCell)
     const dfCells = new Dataframe([[
       '0042', '+42', '+41791234567', '0,125', '\u22121 234,56', '-0',
       '42', ' 42 ', '+41 79 123 45 67', '84E02',
     ]]);
-    const props = DataValidator.runRule(dfCells, 'comma_decimals').proposals;
+    const props = DataValidator.runRule(dfCells, 'numbers').proposals;
     assert.deepStrictEqual(
       props.map(p => [p.x, p.oldValue, p.newValue]),
       [
@@ -901,6 +922,290 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     // Overflow guard on roundNumericString()
     assert.strictEqual(roundNumericString('1e308', 2), '1e308');
     assert.strictEqual(roundNumericString('-1e308', 2), '-1e308');
+  });
+
+  test('Format Currency (No Split): normalizes currency amounts inline without inserting a column and supports undo/redo', () => {
+    const initial = [
+      ['item', 'amount'],
+      ['a', '€1.234,56'],
+      ['b', '($3,200.50)'],
+      ['c', "CHF 4'500.-"],
+      ['d', '1 250,75'],
+      ['e', '980.50 GBP'],
+      ['f', '950.00'],
+      ['g', QUOTED_EMPTY_CELL],
+      ['h', 'N/A'],
+    ];
+    const df = new Dataframe(initial.map(r => [...r]), { hasHeader: true });
+
+    const { proposals } = DataValidator.runRule(df, 'currency_inline', { preserveQuotedEmpty: true });
+    assert.deepStrictEqual(
+      proposals.map(p => [p.x, p.y, p.oldValue, p.newValue, p.iso3]),
+      [
+        [1, 1, '€1.234,56', '1234.56 EUR', undefined],
+        [1, 2, '($3,200.50)', '-3200.50 USD', undefined],
+        [1, 3, "CHF 4'500.-", '4500.00 CHF', undefined],
+        [1, 4, '1 250,75', '1250.75', undefined],
+      ]
+    );
+
+    DataValidator.applyProposals(df, 'currency_inline', proposals, proposals);
+    assert.strictEqual(df.width, 2, 'Must not insert a companion currency column');
+    assert.deepStrictEqual(df.data, [
+      ['item', 'amount'],
+      ['a', '1234.56 EUR'],
+      ['b', '-3200.50 USD'],
+      ['c', '4500.00 CHF'],
+      ['d', '1250.75'],
+      ['e', '980.50 GBP'],
+      ['f', '950.00'],
+      ['g', QUOTED_EMPTY_CELL],
+      ['h', 'N/A'],
+    ]);
+
+    // Idempotency: second run proposes nothing
+    assert.strictEqual(
+      DataValidator.runRule(df, 'currency_inline', { preserveQuotedEmpty: true }).proposals.length,
+      0,
+      'Second run of currency_inline must be idempotent'
+    );
+
+    // Composability: running Format & Split Currency afterward still extracts ISO codes cleanly
+    const splitProps = DataValidator.runRule(df, 'currency_split', { preserveQuotedEmpty: true }).proposals;
+    assert.deepStrictEqual(
+      splitProps.map(p => [p.y, p.newValue, p.iso3]),
+      [
+        [1, '1234.56', 'EUR'],
+        [2, '-3200.50', 'USD'],
+        [3, '4500.00', 'CHF'],
+        [5, '980.50', 'GBP'],
+      ]
+    );
+
+    // Atomic undo/redo
+    df.undo();
+    assert.deepStrictEqual(df.data, initial);
+    df.redo();
+    assert.strictEqual(df.get(1, 1), '1234.56 EUR');
+    assert.strictEqual(df.width, 2);
+
+    // Works inside executeMacro
+    const dfMacro = new Dataframe(initial.map(r => [...r]), { hasHeader: true });
+    const macroRes = DataValidator.executeMacro(dfMacro, ['currency_inline'], { preserveQuotedEmpty: true });
+    assert.strictEqual(macroRes.totalChanges, 4);
+    assert.strictEqual(dfMacro.width, 2);
+    assert.strictEqual(dfMacro.get(1, 1), '1234.56 EUR');
+  });
+
+  test('3rd-decimal precision-loss detection and atomic macro abort/confirm flow', () => {
+    assert.strictEqual(hasExcessDecimals('12'), false);
+    assert.strictEqual(hasExcessDecimals('12.3'), false);
+    assert.strictEqual(hasExcessDecimals('12.34'), false);
+    assert.strictEqual(hasExcessDecimals('12.345'), true);
+    assert.strictEqual(hasExcessDecimals('12.340'), true);
+    assert.strictEqual(hasExcessDecimals('-0.0001'), true);
+
+    const df = new Dataframe([
+      ['item', 'amount'],
+      ['a', '€1.234,567'],
+      ['b', '$0.125'],
+      ['c', 'CHF 12.340'],
+      ['d', '€1.234,56'],
+      ['e', '$50'],
+      ['f', '12.5'],
+    ], { hasHeader: true });
+
+    const splitProps = DataValidator.runRule(df, 'currency_split').proposals;
+    const splitLoss = summarizePrecisionLoss(splitProps);
+    assert.strictEqual(splitLoss.count, 3);
+    assert.deepStrictEqual(splitLoss.sample, { oldValue: '€1.234,567', newValue: '1234.57' });
+    assert.deepStrictEqual(
+      splitProps.map(p => [p.y, Boolean(p.hasPrecisionLoss)]),
+      [[1, true], [2, true], [3, true], [4, false], [5, false], [6, false]]
+    );
+
+    const inlineProps = DataValidator.runRule(df, 'currency_inline').proposals;
+    const inlineLoss = summarizePrecisionLoss(inlineProps);
+    assert.strictEqual(inlineLoss.count, 3);
+    assert.deepStrictEqual(inlineLoss.sample, { oldValue: '€1.234,567', newValue: '1234.57 EUR' });
+    assert.deepStrictEqual(
+      inlineProps.map(p => [p.y, Boolean(p.hasPrecisionLoss)]),
+      [[1, true], [2, true], [3, true], [4, false], [5, false], [6, false]]
+    );
+
+    // Macro abortOnPrecisionLoss rolls back preceding steps cleanly (including undoStack and isSaved)
+    const initialMacro = [
+      ['label', 'price'],
+      ['  hello   world  ', '  $0.125  '],
+      ['  ok  ', '€10,50'],
+    ];
+    const dfMacro = new Dataframe(initialMacro.map(r => [...r]), { hasHeader: true });
+    dfMacro.isSaved = true;
+
+    const aborted = DataValidator.executeMacro(dfMacro, ['trim_whitespace', 'currency_inline', 'currency_split'], {
+      abortOnPrecisionLoss: true,
+    });
+    assert.strictEqual(aborted.totalChanges, 0);
+    assert.strictEqual(aborted.stepsApplied, 0);
+    assert.ok(aborted.precisionLoss, 'Should report precisionLoss on abort');
+    assert.strictEqual(aborted.precisionLoss!.count, 1);
+    assert.deepStrictEqual(aborted.precisionLoss!.sample, { oldValue: '$0.125', newValue: '0.13 USD' });
+    assert.deepStrictEqual(dfMacro.data, initialMacro, 'Preceding trim_whitespace step must be rolled back');
+    assert.strictEqual(dfMacro.undoStack.length, 0, 'Aborted macro must not push undo entries');
+    assert.strictEqual(dfMacro.isSaved, true, 'Aborted macro must preserve saved state');
+
+    // Confirmed macro runs all steps atomically without further prompts
+    const confirmed = DataValidator.executeMacro(dfMacro, ['trim_whitespace', 'currency_inline', 'currency_split']);
+    assert.ok(confirmed.totalChanges > 0);
+    assert.strictEqual(confirmed.precisionLoss, undefined);
+    assert.strictEqual(dfMacro.get(0, 1), 'hello world');
+    assert.strictEqual(dfMacro.get(1, 1), '0.13');
+    assert.strictEqual(dfMacro.get(2, 1), 'USD');
+    assert.strictEqual(dfMacro.undoStack.length, 1);
+    dfMacro.undo();
+    assert.deepStrictEqual(dfMacro.data, initialMacro);
+  });
+
+  test('Format Integers rule and column-scoped validation (options.cols)', () => {
+    const dfInt = new Dataframe([
+      ['val'],
+      ['1,234.56'],
+      ['1 250,75'],
+      ['(450,50)'],
+      ["1'200.-"],
+      ['-0.4'],
+      ['45 000'],
+      ['9007199254740993'],
+      ['€1.234,56'],
+      [QUOTED_EMPTY_CELL],
+      ['84E02'],
+    ], { hasHeader: true });
+
+    const intProps = DataValidator.runRule(dfInt, 'integers', { preserveQuotedEmpty: true }).proposals;
+    assert.deepStrictEqual(
+      intProps.map(p => [p.y, p.oldValue, p.newValue]),
+      [
+        [1, '1,234.56', '1235'],
+        [2, '1 250,75', '1251'],
+        [3, '(450,50)', '-451'],
+        [4, "1'200.-", '1200'],
+        [5, '-0.4', '0'],
+        [6, '45 000', '45000'],
+      ]
+    );
+    DataValidator.applyProposals(dfInt, 'integers', intProps, intProps);
+    assert.strictEqual(dfInt.get(0, 7), '9007199254740993', '64-bit integer must stay verbatim');
+    assert.strictEqual(dfInt.get(0, 8), '€1.234,56', 'Currency string untouched by integers rule');
+    assert.strictEqual(dfInt.get(0, 9), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL preserved');
+    assert.strictEqual(DataValidator.runRule(dfInt, 'integers', { preserveQuotedEmpty: true }).proposals.length, 0);
+
+    // Column-scoped validation: French dates in col 0 coexist with US dates in col 1
+    const dfScoped = new Dataframe([
+      ['fr_date', 'us_date', 'amount', 'flag', 'text'],
+      ['19/03/2026', '03/25/2026', '€1.234,567', 'Yes', '  Hello  '],
+      ['04/05/2026', '05/06/2026', '1 250,75', 'NO', '  World  '],
+    ], { hasHeader: true });
+
+    // Whole-sheet dates hits coexistence, but scoping to col 0 resolves French dates cleanly
+    assert.strictEqual(DataValidator.runRule(dfScoped, 'dates').reason, 'coexistence');
+    const frRes = DataValidator.runRule(dfScoped, 'dates', { cols: [0] });
+    assert.strictEqual(frRes.reason, undefined);
+    assert.deepStrictEqual(frRes.proposals.map(p => [p.x, p.y, p.newValue]), [
+      [0, 1, '2026-03-19'],
+      [0, 2, '2026-05-04'],
+    ]);
+
+    // Scoping to col 1 resolves US dates cleanly
+    const usRes = DataValidator.runRule(dfScoped, 'dates', { cols: [1] });
+    assert.strictEqual(usRes.reason, undefined);
+    assert.deepStrictEqual(usRes.proposals.map(p => [p.x, p.y, p.newValue]), [
+      [1, 1, '2026-03-25'],
+      [1, 2, '2026-05-06'],
+    ]);
+
+    // Scoping currency_inline to col 2 flags 3rd-decimal precision loss and ignores other columns
+    const curProps = DataValidator.runRule(dfScoped, 'currency_inline', { cols: [2] }).proposals;
+    assert.deepStrictEqual(curProps.map(p => [p.x, p.y, p.newValue, Boolean(p.hasPrecisionLoss)]), [
+      [2, 1, '1234.57 EUR', true],
+      [2, 2, '1250.75', false],
+    ]);
+
+    // Scoping booleans, uppercase, lowercase, trim_whitespace to their target columns
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfScoped, 'booleans', { cols: [3] }).proposals.map(p => [p.x, p.y, p.newValue]),
+      [[3, 1, 'true'], [3, 2, 'false']]
+    );
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfScoped, 'trim_whitespace', { cols: [4] }).proposals.map(p => [p.x, p.y, p.newValue]),
+      [[4, 1, 'Hello'], [4, 2, 'World']]
+    );
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfScoped, 'uppercase', { cols: [4] }).proposals.map(p => [p.x, p.y, p.newValue]),
+      [[4, 1, '  HELLO  '], [4, 2, '  WORLD  ']]
+    );
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfScoped, 'lowercase', { cols: [4] }).proposals.map(p => [p.x, p.y, p.newValue]),
+      [[4, 1, '  hello  '], [4, 2, '  world  ']]
+    );
+  });
+
+  test('Boolean target format setting dynamically updates rule label/description and converts across formats', () => {
+    assert.ok(BOOLEAN_FORMATS.includes('true/false'));
+    assert.ok(BOOLEAN_FORMATS.includes('1/0'));
+    assert.ok(BOOLEAN_FORMATS.includes('✓/✕'));
+    assert.ok(BOOLEAN_FORMATS.includes('✅/❌'));
+    assert.strictEqual((BOOLEAN_FORMATS as readonly string[]).includes('✓/🗙'), false);
+
+    const boolRule = VALIDATION_RULES.find(r => r.id === 'booleans')!;
+    const df = new Dataframe([
+      ['flag', 'id'],
+      ['Yes', '1'],
+      ['No', '2'],
+      ['true', '3'],
+      ['0', '4'],
+    ], { hasHeader: true });
+
+    // ValidationOptions.booleanFormat overrides target without mutating module state
+    const symProps = DataValidator.runRule(df, 'booleans', { booleanFormat: '✓/✕' }).proposals;
+    assert.deepStrictEqual(
+      symProps.map(p => [p.x, p.y, p.newValue]),
+      [[0, 1, '✓'], [0, 2, '✕'], [0, 3, '✓'], [0, 4, '✕']]
+    );
+    assert.strictEqual(boolRule.label, 'Format Booleans (true/false)');
+
+    // Round-trip from ✓/✕ to ✅/❌, 1/0, and Yes/No
+    DataValidator.applyProposals(df, 'booleans', symProps, symProps);
+    assert.strictEqual(DataValidator.runRule(df, 'booleans', { booleanFormat: '✓/✕' }).proposals.length, 0);
+
+    const emojiProps = DataValidator.runRule(df, 'booleans', { booleanFormat: '✅/❌' }).proposals;
+    assert.deepStrictEqual(
+      emojiProps.map(p => [p.x, p.y, p.newValue]),
+      [[0, 1, '✅'], [0, 2, '❌'], [0, 3, '✅'], [0, 4, '❌']]
+    );
+    DataValidator.applyProposals(df, 'booleans', emojiProps, emojiProps);
+    assert.strictEqual(DataValidator.runRule(df, 'booleans', { booleanFormat: '✅/❌' }).proposals.length, 0);
+
+    try {
+      setBooleanFormat('1/0');
+      assert.strictEqual(boolRule.label, 'Format Booleans (1/0)');
+      assert.ok(boolRule.description.endsWith('to 1/0'));
+      const binProps = DataValidator.runRule(df, 'booleans').proposals;
+      assert.deepStrictEqual(
+        binProps.map(p => [p.x, p.y, p.newValue]),
+        [[0, 1, '1'], [0, 2, '0'], [0, 3, '1'], [0, 4, '0']]
+      );
+
+      setBooleanFormat('Yes/No');
+      assert.strictEqual(boolRule.label, 'Format Booleans (Yes/No)');
+      const ynProps = DataValidator.runRule(df, 'booleans').proposals;
+      assert.deepStrictEqual(
+        ynProps.map(p => [p.x, p.y, p.newValue]),
+        [[0, 1, 'Yes'], [0, 2, 'No'], [0, 3, 'Yes'], [0, 4, 'No']]
+      );
+    } finally {
+      setBooleanFormat('true/false');
+    }
+    assert.strictEqual(boolRule.label, 'Format Booleans (true/false)');
   });
 
   return { passed, failed };

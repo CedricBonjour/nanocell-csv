@@ -12,10 +12,16 @@ export interface ValidationProposal {
   readonly oldValue: string;
   readonly newValue: string;
   readonly iso3?: string;
+  readonly hasPrecisionLoss?: boolean;
   readonly isRowDeletion?: boolean;
   readonly isColDeletion?: boolean;
   dupOfY?: number;
   status?: 'pending' | 'accepted' | 'rejected';
+}
+
+export interface PrecisionLossSummary {
+  readonly count: number;
+  readonly sample: { readonly oldValue: string; readonly newValue: string } | null;
 }
 
 export interface ValidationRunResult {
@@ -32,7 +38,19 @@ export interface CurrencyValidationResult {
 
 export interface ValidationOptions {
   readonly commaReplacement?: string;
+  readonly booleanFormat?: string;
   readonly preserveQuotedEmpty?: boolean;
+  readonly cols?: readonly number[];
+}
+
+export interface MacroExecutionOptions extends ValidationOptions {
+  readonly abortOnPrecisionLoss?: boolean;
+}
+
+export interface MacroExecutionResult {
+  readonly totalChanges: number;
+  readonly stepsApplied: number;
+  readonly precisionLoss?: PrecisionLossSummary;
 }
 
 export interface ValidationRule {
@@ -60,11 +78,47 @@ const COMMA_REPLACEMENT_META: Record<string, { name: string; desc: string }> = {
   ':': { name: 'Colon', desc: 'colons (:)' },
 };
 
+export const BOOLEAN_FORMATS = [
+  'true/false',
+  'TRUE/FALSE',
+  'True/False',
+  '1/0',
+  'Yes/No',
+  'Y/N',
+  'T/F',
+  'On/Off',
+  '✓/✕',
+  '✅/❌',
+] as const;
+
+const BOOLEAN_FORMAT_PAIRS: Record<string, readonly [string, string]> = {
+  'true/false': ['true', 'false'],
+  'TRUE/FALSE': ['TRUE', 'FALSE'],
+  'True/False': ['True', 'False'],
+  '1/0': ['1', '0'],
+  'Yes/No': ['Yes', 'No'],
+  'Y/N': ['Y', 'N'],
+  'T/F': ['T', 'F'],
+  'On/Off': ['On', 'Off'],
+  '✓/✕': ['✓', '✕'],
+  '✅/❌': ['✅', '❌'],
+};
+
 let commaReplacement = '-';
+let booleanFormat = 'true/false';
 let preserveQuotedEmpty = false;
 
 export function setCommaReplacement(char: string): void {
   commaReplacement = char || '-';
+}
+
+export function setBooleanFormat(format: string): void {
+  booleanFormat = BOOLEAN_FORMAT_PAIRS[format] ? format : 'true/false';
+}
+
+function resolveBooleanPair(format?: string): readonly [string, string] {
+  const key = format ?? booleanFormat;
+  return BOOLEAN_FORMAT_PAIRS[key] ?? BOOLEAN_FORMAT_PAIRS['true/false'];
 }
 
 export function setPreserveQuotedEmpty(val: boolean): void {
@@ -89,9 +143,21 @@ function replaceTextCommas(val: string, rep: string = commaReplacement): string 
 export const VALIDATION_RULES: readonly ValidationRule[] = [
   { id: 'headers', cmdId: 'validateHeaders', label: 'Headers & SQL Compliance', description: 'Sanitize column headers for SQL identifier standards and duplicates', icon: 'validate_headers', skipColumns: true, key: 'H', ctrl: true, shift: true },
   { id: 'dates', cmdId: 'validateDates', label: 'Format Dates', description: 'Standardize date formats across columns to YYYY-mm-dd', icon: 'date_checker' },
-  { id: 'currency', cmdId: 'validateCurrency', label: 'Format Currency Values', description: 'Extract currency symbols/ISO codes to a new column and format numbers', icon: 'decimal' },
-  { id: 'comma_decimals', cmdId: 'validateCommaDecimals', label: 'Format Numbers', description: 'Normalize locale thousand separators, decimal commas, and accounting negatives', icon: '123', transform: val => formatNumberCell(val) },
-  { id: 'booleans', cmdId: 'validateBooleans', label: 'Format Booleans', description: 'Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off) to true/false', icon: 'true' },
+  { id: 'currency_split', cmdId: 'validateCurrencySplit', label: 'Format & Split Currency', description: 'Extract currency symbols/ISO codes to a new column and format numbers', icon: 'decimal' },
+  { id: 'currency_inline', cmdId: 'validateCurrencyInline', label: 'Format Currency (No Split)', description: 'Format currency amounts and normalize symbols/ISO codes in-place (e.g. 1234.56 EUR)', icon: 'decimal' },
+  { id: 'numbers', cmdId: 'validateNumbers', label: 'Format Numbers', description: 'Normalize locale thousand separators, decimal commas, and accounting negatives', icon: '123', transform: val => formatNumberCell(val) },
+  { id: 'integers', cmdId: 'validateIntegers', label: 'Format Integers', description: 'Normalize numbers and round decimal values to whole integers', icon: 'integer', transform: val => formatIntegerCell(val) },
+  {
+    id: 'booleans',
+    cmdId: 'validateBooleans',
+    get label() {
+      return `Format Booleans (${booleanFormat})`;
+    },
+    get description() {
+      return `Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off, ✓/✕, ✅/❌) to ${booleanFormat}`;
+    },
+    icon: 'true',
+  },
   { id: 'null_literals', cmdId: 'validateNulls', label: 'Standardize Null Values', description: 'Clear placeholder tokens (NULL, N/A, #N/A, NaN, None, undefined) to empty cells', icon: 'remove', transform: val => normalizeNullLiteral(val) },
   { id: 'clean_empty', cmdId: 'validateCleanEmpty', label: 'Clean Empty Cells', description: 'Clear cells containing only non-visual characters (spaces, line returns, tabs, zero-width spaces) to empty', icon: 'remove', transform: val => cleanEmptyCell(val) },
   { id: 'empty_rows_cols', cmdId: 'validateEmptyRowsCols', label: 'Trim Empty Rows & Columns', description: 'Detect and remove completely empty rows and columns across the sheet', icon: 'trim', skipColumns: true, key: 'T', ctrl: true, alt: true },
@@ -463,12 +529,74 @@ export function parseCurrencyNumber(rawText: string): string | null {
   return s !== null ? roundNumericString(s, 2) : null;
 }
 
+export function hasExcessDecimals(normalizedNum: string, maxDecimals = 2): boolean {
+  const dotIdx = normalizedNum.indexOf('.');
+  return dotIdx !== -1 && (normalizedNum.length - dotIdx - 1) > maxDecimals;
+}
+
+export function summarizePrecisionLoss(proposals: readonly ValidationProposal[]): PrecisionLossSummary {
+  let count = 0;
+  let sample: { readonly oldValue: string; readonly newValue: string } | null = null;
+  for (const p of proposals) {
+    if (p.hasPrecisionLoss) {
+      count++;
+      if (!sample) sample = { oldValue: p.oldValue, newValue: p.newValue };
+    }
+  }
+  return { count, sample };
+}
+
+function evaluateCurrencyCell(raw: string): {
+  readonly iso3: string | null;
+  readonly formatted: string;
+  readonly hasPrecisionLoss: boolean;
+} | null {
+  const { iso3, remaining } = extractCurrency(raw);
+  const normalized = normalizeNumberString(remaining);
+  if (normalized === null) return null;
+  return {
+    iso3,
+    formatted: roundNumericString(normalized, 2),
+    hasPrecisionLoss: hasExcessDecimals(normalized, 2),
+  };
+}
+
+class PrecisionLossAbort extends Error {
+  readonly summary: PrecisionLossSummary;
+  constructor(summary: PrecisionLossSummary) {
+    super('Precision loss confirmation required');
+    this.summary = summary;
+  }
+}
+
 function formatNumberCell(val: string): string {
   const trimmed = val.trim();
   if (!trimmed) return val;
   const normalized = normalizeNumberString(trimmed);
   if (normalized === null || normalized === trimmed) return val;
   return normalized;
+}
+
+function formatIntegerCell(val: string): string {
+  const trimmed = val.trim();
+  if (!trimmed) return val;
+  const normalized = normalizeNumberString(trimmed);
+  if (normalized === null) return val;
+  const formatted = normalized.includes('.') ? roundNumericString(normalized, 0) : normalized;
+  return formatted === val ? val : formatted;
+}
+
+function resolveTargetCols(width: number, cols?: readonly number[]): number[] | null {
+  if (!cols) return null;
+  const seen = new Set<number>();
+  const valid: number[] = [];
+  for (const col of cols) {
+    if (Number.isInteger(col) && col >= 0 && col < width && !seen.has(col)) {
+      seen.add(col);
+      valid.push(col);
+    }
+  }
+  return valid;
 }
 
 const NON_ASCII_RE = /[^\u0000-\u007f]/;
@@ -526,14 +654,22 @@ function toTitleCase(val: string): string {
   return val.toLowerCase().replace(TITLE_WORD_START_RE, m => m.toUpperCase());
 }
 
-const BOOL_MAP = new Map<string, 'true' | 'false'>([
-  ['true', 'true'], ['yes', 'true'], ['y', 'true'], ['t', 'true'], ['1', 'true'],
-  ['on', 'true'], ['vrai', 'true'], ['oui', 'true'],
-  ['false', 'false'], ['no', 'false'], ['n', 'false'], ['f', 'false'], ['0', 'false'],
-  ['off', 'false'], ['faux', 'false'], ['non', 'false'],
+const BOOL_MAP = new Map<string, boolean>([
+  ['true', true], ['yes', true], ['y', true], ['t', true], ['1', true],
+  ['on', true], ['vrai', true], ['oui', true],
+  ['✓', true], ['✔', true], ['☑', true], ['✅', true],
+  ['false', false], ['no', false], ['n', false], ['f', false], ['0', false],
+  ['off', false], ['faux', false], ['non', false],
+  ['🗙', false], ['✗', false], ['✘', false], ['✕', false], ['✖', false], ['☐', false], ['❌', false],
 ]);
-const WORD_BOOL_TOKENS = new Set(['true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non']);
-const ALPHA_BOOL_TOKENS = new Set(['true', 'false', 'yes', 'no', 'y', 'n', 't', 'f', 'on', 'off', 'vrai', 'faux', 'oui', 'non']);
+const WORD_BOOL_TOKENS = new Set([
+  'true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non',
+  '✓', '✔', '☑', '✅', '🗙', '✗', '✘', '✕', '✖', '☐', '❌',
+]);
+const ALPHA_BOOL_TOKENS = new Set([
+  'true', 'false', 'yes', 'no', 'y', 'n', 't', 'f', 'on', 'off', 'vrai', 'faux', 'oui', 'non',
+  '✓', '✔', '☑', '✅', '🗙', '✗', '✘', '✕', '✖', '☐', '❌',
+]);
 
 export function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1) return false;
@@ -571,19 +707,29 @@ export class DataValidator {
   private static forEachCell(
     dataframe: Dataframe,
     fn: (val: string, x: number, y: number) => void,
-    preserveEmpty: boolean = preserveQuotedEmpty
+    preserveEmpty: boolean = preserveQuotedEmpty,
+    cols?: readonly number[]
   ): void {
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
     const startY = dataframe.hasHeader ? 1 : 0;
+    const targetCols = resolveTargetCols(width, cols);
     for (let y = startY; y < height; y++) {
       const row = rows[y];
       if (!row) continue;
-      const rowLen = Math.min(width, row.length);
-      for (let x = 0; x < rowLen; x++) {
-        const raw = row[x];
-        if (raw && (!preserveEmpty || raw !== QUOTED_EMPTY_CELL)) fn(String(raw), x, y);
+      if (targetCols) {
+        for (let i = 0; i < targetCols.length; i++) {
+          const x = targetCols[i];
+          const raw = row[x];
+          if (raw && (!preserveEmpty || raw !== QUOTED_EMPTY_CELL)) fn(String(raw), x, y);
+        }
+      } else {
+        const rowLen = Math.min(width, row.length);
+        for (let x = 0; x < rowLen; x++) {
+          const raw = row[x];
+          if (raw && (!preserveEmpty || raw !== QUOTED_EMPTY_CELL)) fn(String(raw), x, y);
+        }
       }
     }
   }
@@ -591,7 +737,8 @@ export class DataValidator {
   static runRule(dataframe: Dataframe, ruleId: string, options?: ValidationOptions): ValidationRunResult {
     if (ruleId === 'headers') return { proposals: this.validateHeaders(dataframe) };
     if (ruleId === 'dates') return this.validateDates(dataframe, options);
-    if (ruleId === 'currency') return { proposals: this.validateCurrency(dataframe, options) };
+    if (ruleId === 'currency_split') return { proposals: this.validateCurrencySplit(dataframe, options) };
+    if (ruleId === 'currency_inline') return { proposals: this.validateCurrencyInline(dataframe, options) };
     if (ruleId === 'booleans') return { proposals: this.validateBooleans(dataframe, options) };
     if (ruleId === 'duplicate_rows') return { proposals: this.validateDuplicateRows(dataframe, options) };
     if (ruleId === 'empty_rows_cols') return { proposals: this.validateEmptyRowsCols(dataframe, options) };
@@ -612,11 +759,11 @@ export class DataValidator {
     ruleId: string,
     itemsList: ValidationProposal[],
     allItems: ValidationProposal[] = itemsList,
-    currencyColMap: Map<number, number> = new Map()
+    currencySplitColMap: Map<number, number> = new Map()
   ): void {
     if (dataframe.lock || !itemsList?.length) return;
-    if (ruleId === 'currency') {
-      this.applyCurrencyProposals(dataframe, itemsList, allItems, currencyColMap);
+    if (ruleId === 'currency_split') {
+      this.applyCurrencySplitProposals(dataframe, itemsList, allItems, currencySplitColMap);
     } else if (ruleId === 'duplicate_rows') {
       this.applyDuplicateRowProposals(dataframe, itemsList, allItems);
     } else if (ruleId === 'empty_rows_cols') {
@@ -629,35 +776,50 @@ export class DataValidator {
   static executeMacro(
     dataframe: Dataframe,
     stepIds: readonly string[],
-    options?: ValidationOptions
-  ): { totalChanges: number; stepsApplied: number } {
+    options?: MacroExecutionOptions
+  ): MacroExecutionResult {
     if (dataframe.lock || !stepIds?.length) return { totalChanges: 0, stepsApplied: 0 };
     let totalChanges = 0;
     let stepsApplied = 0;
 
-    dataframe.runTransaction('Macro', () => {
-      for (const ruleId of stepIds) {
-        const { proposals } = this.runRule(dataframe, ruleId, options);
-        if (proposals && proposals.length > 0) {
-          this.applyProposals(dataframe, ruleId, proposals, proposals, new Map());
-          totalChanges += proposals.length;
-          stepsApplied++;
+    try {
+      dataframe.runTransaction('Macro', () => {
+        for (const ruleId of stepIds) {
+          const { proposals } = this.runRule(dataframe, ruleId, options);
+          if (proposals && proposals.length > 0) {
+            if (options?.abortOnPrecisionLoss) {
+              const loss = summarizePrecisionLoss(proposals);
+              if (loss.count > 0) throw new PrecisionLossAbort(loss);
+            }
+            this.applyProposals(dataframe, ruleId, proposals, proposals, new Map());
+            totalChanges += proposals.length;
+            stepsApplied++;
+          }
         }
+      });
+    } catch (err) {
+      if (err instanceof PrecisionLossAbort) {
+        return { totalChanges: 0, stepsApplied: 0, precisionLoss: err.summary };
       }
-    });
+      throw err;
+    }
 
     return { totalChanges, stepsApplied };
   }
 
   static validateBooleans(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
     const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const [trueVal, falseVal] = resolveBooleanPair(options?.booleanFormat);
     const proposals: ValidationProposal[] = [];
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
     const startY = dataframe.hasHeader ? 1 : 0;
 
-    for (let x = 0; x < width; x++) {
+    const targetCols = resolveTargetCols(width, options?.cols);
+    const colIndices = targetCols ?? Array.from({ length: width }, (_, i) => i);
+
+    for (const x of colIndices) {
       let nonEmpty = 0;
       let boolCount = 0;
       let alphaBoolCount = 0;
@@ -683,11 +845,13 @@ export class DataValidator {
         const lower = str.trim().toLowerCase();
         if (!lower) continue;
 
-        const mapped = BOOL_MAP.get(lower);
-        if (!mapped || mapped === str) continue;
+        const boolVal = BOOL_MAP.get(lower);
+        if (boolVal === undefined) continue;
+        const targetVal = boolVal ? trueVal : falseVal;
+        if (targetVal === str) continue;
 
         if (isBoolCol || WORD_BOOL_TOKENS.has(lower)) {
-          proposals.push({ x, y, oldValue: str, newValue: mapped, status: 'pending' });
+          proposals.push({ x, y, oldValue: str, newValue: targetVal, status: 'pending' });
         }
       }
     }
@@ -993,20 +1157,48 @@ export class DataValidator {
     dataframe.record(doFn, undoFn);
   }
 
-  static validateCurrency(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+  static validateCurrencySplit(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
     const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (raw, x, y) => {
-      const { iso3, remaining } = extractCurrency(raw);
-      const formattedNum = parseCurrencyNumber(remaining);
-      if (formattedNum !== null && (formattedNum !== raw || iso3)) {
-        proposals.push({ x, y, oldValue: raw, newValue: formattedNum, iso3: iso3 || undefined, status: 'pending' });
+      const parsed = evaluateCurrencyCell(raw);
+      if (parsed && (parsed.formatted !== raw || parsed.iso3)) {
+        proposals.push({
+          x,
+          y,
+          oldValue: raw,
+          newValue: parsed.formatted,
+          iso3: parsed.iso3 || undefined,
+          ...(parsed.hasPrecisionLoss ? { hasPrecisionLoss: true } : {}),
+          status: 'pending',
+        });
       }
-    }, preserveEmpty);
+    }, preserveEmpty, options?.cols);
     return proposals;
   }
 
-  static applyCurrencyProposals(
+  static validateCurrencyInline(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const proposals: ValidationProposal[] = [];
+    this.forEachCell(dataframe, (raw, x, y) => {
+      const parsed = evaluateCurrencyCell(raw);
+      if (!parsed) return;
+      const newValue = parsed.iso3 ? `${parsed.formatted} ${parsed.iso3}` : parsed.formatted;
+      if (newValue !== raw) {
+        proposals.push({
+          x,
+          y,
+          oldValue: raw,
+          newValue,
+          ...(parsed.hasPrecisionLoss ? { hasPrecisionLoss: true } : {}),
+          status: 'pending',
+        });
+      }
+    }, preserveEmpty, options?.cols);
+    return proposals;
+  }
+
+  static applyCurrencySplitProposals(
     dataframe: Dataframe,
     items: ValidationProposal[],
     allItems: ValidationProposal[] = [],
@@ -1224,7 +1416,7 @@ export class DataValidator {
     this.forEachCell(dataframe, (oldValue, x, y) => {
       const newValue = transform(oldValue);
       if (newValue !== oldValue) proposals.push({ x, y, oldValue, newValue, status: 'pending' });
-    }, preserveEmpty);
+    }, preserveEmpty, options?.cols);
     return proposals;
   }
 
@@ -1271,7 +1463,7 @@ export class DataValidator {
         else if (yl.p2 > 12) monthFirst++;
         ylList.push({ x, y, ...yl });
       }
-    }, preserveEmpty);
+    }, preserveEmpty, options?.cols);
 
     if (yfList.length === 0 && ylList.length === 0) return { proposals: [], reason: 'no_dates' };
 

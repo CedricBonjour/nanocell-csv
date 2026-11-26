@@ -4,7 +4,7 @@
  * declarative environment detection, and PWA install state manager.
  */
 
-import { VALIDATION_RULES, COMMA_REPLACEMENTS, DEFAULT_MACROS, setCommaReplacement, setPreserveQuotedEmpty } from '../core/DataValidator.js';
+import { VALIDATION_RULES, COMMA_REPLACEMENTS, BOOLEAN_FORMATS, DEFAULT_MACROS, setCommaReplacement, setBooleanFormat, setPreserveQuotedEmpty } from '../core/DataValidator.js';
 import { ENCODING_OPTIONS, DELIMITER_OPTIONS, EOL_OPTIONS } from '../core/Csv.js';
 
 let activeSheet = null;
@@ -52,6 +52,7 @@ export const dom = {};
  * @property {boolean} copyPasteHtml
  * @property {boolean} copyIncludeHeaders
  * @property {string} commaReplacement
+ * @property {string} booleanFormat
  * @property {string[]} pinnedValidations
  * @property {Array<{ id: string, title: string, description: string, steps: string[] }>} macros
  * @property {boolean} hideCompatNotice
@@ -122,6 +123,7 @@ export class Setting {
       if (!def.title) new Setting(def);
     }
     setCommaReplacement(settings.commaReplacement);
+    setBooleanFormat(settings.booleanFormat);
     setPreserveQuotedEmpty(settings.preserveQuotedEmpty);
     Setting.setTheme();
   }
@@ -213,6 +215,11 @@ Setting.list = [
   { key: 'copyIncludeHeaders', defaultValue: false, name: 'Always include header/title row of selected cells' },
 
   { title: 'Data Validation' },
+  { key: 'booleanFormat', defaultValue: 'true/false', name: 'Boolean target format', list: [...BOOLEAN_FORMATS], onChange: (val) => {
+    setBooleanFormat(val);
+    globalThis.document?.querySelectorAll('ui-tags').forEach(el => el.render());
+    refreshValidationPanes();
+  } },
   { key: 'commaReplacement', defaultValue: '-', name: 'Text comma replacement character', list: [...COMMA_REPLACEMENTS], onChange: (val) => {
     setCommaReplacement(val);
     globalThis.document?.querySelectorAll('ui-tags').forEach(el => el.render());

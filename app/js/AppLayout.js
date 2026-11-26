@@ -461,6 +461,13 @@ const CMENU_ROW_DEFS = [
     ],
   },
   {
+    id: 'format',
+    label: 'Format',
+    actions: [
+      { id: 'format', icon: 'arrow_right', title: 'Format Column', submenu: 'format' },
+    ],
+  },
+  {
     id: 'round',
     label: 'Round',
     actions: [
@@ -531,15 +538,50 @@ const CMENU_ROW_DEFS = [
   },
 ];
 
+const CMENU_FORMAT_ITEMS = [
+  { id: 'fmtDate', label: 'Date (yyyy-mm-dd)', icon: 'date_checker', commandId: 'validateDates' },
+  { id: 'fmtCurrency', label: 'Currency', icon: 'decimal', commandId: 'validateCurrencyInline' },
+  { id: 'fmtCurrencySplit', label: 'Currency (Split)', icon: 'decimal', commandId: 'validateCurrencySplit' },
+  { id: 'fmtNumber', label: 'Number', icon: '123', commandId: 'validateNumbers' },
+  { id: 'fmtInteger', label: 'Integer', icon: 'integer', commandId: 'validateIntegers' },
+  { id: 'fmtBoolean', label: 'Boolean', icon: 'true', commandId: 'validateBooleans' },
+  { id: 'fmtLowercase', label: 'Lowercase', icon: 'match_case', commandId: 'validateLowercase' },
+  { id: 'fmtUppercase', label: 'Uppercase', icon: 'match_case', commandId: 'validateUppercase' },
+  { id: 'fmtTrim', label: 'Trim Whitespace', icon: 'trim', commandId: 'validateWhitespace' },
+];
+
 export class ContextMenu extends HTMLElement {
   constructor() {
     super();
     this._commands = {};
     this.headerEl = document.createElement('div');
     this.headerEl.className = 'cmenu-header';
+    this.backGlyph = new Glyph('arrow_left', {
+      size: 'xs',
+      cls: 'cmenu-back-glyph hidden',
+      title: 'Back',
+    });
+    this.headerTitleEl = document.createElement('span');
+    this.headerTitleEl.className = 'cmenu-header-title truncate';
+    this.headerEl.append(this.backGlyph, this.headerTitleEl);
+    this.headerEl.addEventListener('click', (e) => {
+      if (this._view === 'format') {
+        e.stopPropagation();
+        this.showMainMenu();
+      }
+    });
+
     this.listEl = document.createElement('div');
     this.listEl.className = 'cmenu-list';
+    this.formatListEl = document.createElement('div');
+    this.formatListEl.className = 'cmenu-list hidden';
+
     this.targetCol = null;
+    this.targetCols = [];
+    this._rootHeaderText = '';
+    this._view = 'main';
+    this._anchorX = 4;
+    this._anchorY = 4;
     this.rows = [];
     this.actionMap = new Map();
 
@@ -572,8 +614,9 @@ export class ContextMenu extends HTMLElement {
       });
 
       const rowEntry = { ...def, rowEl, actions: actionEntries, activeSingleAction: null };
-      rowEl.addEventListener('click', () => {
+      rowEl.addEventListener('click', (e) => {
         if (rowEntry.activeSingleAction) {
+          e.stopPropagation();
           this.runAction(rowEntry.activeSingleAction);
         }
       });
@@ -581,6 +624,37 @@ export class ContextMenu extends HTMLElement {
       rowEl.append(labelEl, actionsEl);
       this.listEl.appendChild(rowEl);
       this.rows.push(rowEntry);
+    }
+
+    for (const item of CMENU_FORMAT_ITEMS) {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'cmenu-row single-action';
+      rowEl.dataset.formatId = item.id;
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'cmenu-label';
+      labelEl.textContent = item.label;
+
+      const actionsEl = document.createElement('div');
+      actionsEl.className = 'cmenu-actions';
+
+      const glyph = new Glyph(item.icon, {
+        size: 'sm',
+        cls: 'cmenu-glyph',
+        title: item.label,
+        onClick: (e) => {
+          e.stopPropagation();
+          this.runFormatItem(item);
+        },
+      });
+      actionsEl.appendChild(glyph);
+      rowEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.runFormatItem(item);
+      });
+
+      rowEl.append(labelEl, actionsEl);
+      this.formatListEl.appendChild(rowEl);
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -601,16 +675,61 @@ export class ContextMenu extends HTMLElement {
   get isOpen() { return this.classList.contains('open'); }
 
   connectedCallback() {
-    if (!this.headerEl.parentNode) this.append(this.headerEl, this.listEl);
+    if (!this.headerEl.parentNode) this.append(this.headerEl, this.listEl, this.formatListEl);
     this.hide();
   }
 
-  hide() { this.classList.toggle('open', false); }
+  hide() {
+    this.classList.toggle('open', false);
+    this._view = 'main';
+  }
+
+  _positionAtAnchor() {
+    const menuWidth = this.offsetWidth || 180;
+    const menuHeight = this.offsetHeight || 220;
+    const maxLeft = Math.max(4, (window.innerWidth || 800) - menuWidth - 4);
+    const maxTop = Math.max(4, (window.innerHeight || 600) - menuHeight - 4);
+    this.style.left = `${clamp(this._anchorX, 4, maxLeft)}px`;
+    this.style.top = `${clamp(this._anchorY, 4, maxTop)}px`;
+  }
+
+  showMainMenu() {
+    this._view = 'main';
+    this.headerEl.classList.remove('has-back');
+    this.backGlyph.classList.add('hidden');
+    this.headerTitleEl.textContent = this._rootHeaderText;
+    this.listEl.classList.remove('hidden');
+    this.formatListEl.classList.add('hidden');
+    if (this.isOpen) this._positionAtAnchor();
+  }
+
+  showFormatMenu() {
+    this._view = 'format';
+    this.headerEl.classList.add('has-back');
+    this.backGlyph.classList.remove('hidden');
+    this.headerTitleEl.textContent = 'Format';
+    const boolRowLabel = this.formatListEl.querySelector('[data-format-id="fmtBoolean"] .cmenu-label');
+    if (boolRowLabel) boolRowLabel.textContent = `Boolean (${settings.booleanFormat || 'true/false'})`;
+    this.listEl.classList.add('hidden');
+    this.formatListEl.classList.remove('hidden');
+    if (this.isOpen) this._positionAtAnchor();
+  }
 
   runAction(action) {
+    if (action.submenu === 'format') {
+      this.showFormatMenu();
+      return;
+    }
     this.hide();
     const cmd = this.commands[action.commandId];
     if (cmd) cmd.run(action.passCol ? this.targetCol : undefined);
+  }
+
+  runFormatItem(item) {
+    const cols = [...this.targetCols];
+    this.hide();
+    const cmd = this.commands[item.commandId];
+    if (cmd && cols.length > 0) cmd.run(cols);
   }
 
   showItems(visibleActionIds) {
@@ -659,9 +778,10 @@ export class ContextMenu extends HTMLElement {
 
     if (isCorner) {
       this.targetCol = null;
+      this.targetCols = [];
       const isAllSelected = prevRange.xmin === 0 && prevRange.xmax >= maxCol && prevRange.ymin === 0 && prevRange.ymax >= maxRow;
       if (!isAllSelected) sheet.selectAll();
-      this.headerEl.innerText = 'sheet';
+      this._rootHeaderText = 'sheet';
     } else if (isColHeader) {
       const col = colOffset + sheet.baseX;
       if (sheet.df.lock && col >= sheet.df.width) return;
@@ -669,17 +789,21 @@ export class ContextMenu extends HTMLElement {
       const isColFullySelected = prevRange.ymin === 0 && prevRange.ymax >= maxRow && col >= prevRange.xmin && col <= prevRange.xmax;
       if (!isColFullySelected) sheet.selectCol(col);
       const curRange = sheet.getOrderedRange();
-      this.headerEl.innerText = curRange.xmax > curRange.xmin
+      const colMax = Math.min(curRange.xmax, sheet.df.width - 1);
+      this.targetCols = [];
+      for (let x = curRange.xmin; x <= colMax; x++) this.targetCols.push(x);
+      this._rootHeaderText = curRange.xmax > curRange.xmin
         ? `cols : ${curRange.xmin + 1}-${curRange.xmax + 1}`
         : `col : ${targetCell.innerText}`;
     } else if (isRowHeader) {
       const row = rowOffset + sheet.baseY;
       if (sheet.df.lock && row >= sheet.rowCount) return;
       this.targetCol = null;
+      this.targetCols = [];
       const isRowFullySelected = prevRange.xmin === 0 && prevRange.xmax >= maxCol && row >= prevRange.ymin && row <= prevRange.ymax;
       if (!isRowFullySelected) sheet.selectRow(row);
       const curRange = sheet.getOrderedRange();
-      this.headerEl.innerText = curRange.ymax > curRange.ymin
+      this._rootHeaderText = curRange.ymax > curRange.ymin
         ? `rows : ${sheet.getRowIndex(curRange.ymin) + 1}-${sheet.getRowIndex(curRange.ymax) + 1}`
         : `row : ${targetCell.innerText}`;
     } else {
@@ -691,7 +815,8 @@ export class ContextMenu extends HTMLElement {
       const curRange = sheet.getOrderedRange();
       const isMulti = curRange.xmax > curRange.xmin || curRange.ymax > curRange.ymin;
       this.targetCol = col;
-      this.headerEl.innerText = isMulti ? 'selection' : 'cell';
+      this.targetCols = [];
+      this._rootHeaderText = isMulti ? 'selection' : 'cell';
     }
 
     const r = sheet.getOrderedRange();
@@ -763,6 +888,10 @@ export class ContextMenu extends HTMLElement {
       }
     }
 
+    if (!locked && isColHeader && this.targetCols.length > 0 && sheet.df.height > (sheet.hasHeader ? 1 : 0)) {
+      visibleActions.push('format');
+    }
+
     if (!locked) {
       if (hasRoundable) {
         visibleActions.push('roundInt', 'roundDec');
@@ -817,14 +946,12 @@ export class ContextMenu extends HTMLElement {
     }
 
     this.showItems(visibleActions);
+    this.showMainMenu();
     this.classList.toggle('open', true);
 
-    const menuWidth = this.offsetWidth || 180;
-    const menuHeight = this.offsetHeight || 220;
-    const maxLeft = Math.max(4, (window.innerWidth || 800) - menuWidth - 4);
-    const maxTop = Math.max(4, (window.innerHeight || 600) - menuHeight - 4);
-    this.style.left = `${clamp(event.clientX - 2, 4, maxLeft)}px`;
-    this.style.top = `${clamp(event.clientY - 2, 4, maxTop)}px`;
+    this._anchorX = event.clientX - 2;
+    this._anchorY = event.clientY - 2;
+    this._positionAtAnchor();
   }
 }
 

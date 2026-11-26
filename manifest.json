@@ -18,7 +18,7 @@
   ],
   "screenshots": [
     {
-      "src": "/nanocell-landingpage-screenshot.webp",
+      "src": "/nanocell-app-screenshot.webp",
       "sizes": "2400x1350",
       "type": "image/webp",
       "form_factor": "wide",
@@ -46,7 +46,7 @@
       "label": "Find & Replace and Cleanup Macros"
     },
     {
-      "src": "/mobile-slash-screenshot.webp",
+      "src": "/nanocell-app-smartphone-screenshot.webp",
       "sizes": "1080x1920",
       "type": "image/webp",
       "form_factor": "narrow",

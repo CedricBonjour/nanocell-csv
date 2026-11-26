@@ -31,7 +31,7 @@ Run **Format Numbers** in the Validation Pane (`Ctrl+Shift+P`) to normalize all 
 
 When a price column contains values like `"$1,250.00"`, `"19,99 €"`, or `"CHF 85.50"`, database numeric parsers reject the column as text.
 
-NanoCell's **Format Currency Values** rule detects 40+ currency symbols and ISO codes, formats the numeric values to two decimal places (`1250.00`), and automatically **splits the ISO-4217 currency code (`USD`, `EUR`, `CHF`) into a newly inserted companion column**.
+NanoCell's **Format & Split Currency** rule detects 40+ currency symbols and ISO codes, formats the numeric values to two decimal places (`1250.00`), and automatically **splits the ISO-4217 currency code (`USD`, `EUR`, `CHF`) into a newly inserted companion column** (or use **Format Currency (No Split)** to keep the normalized ISO-4217 code inline in the same cell, e.g. `1250.00 USD`).
 
 ### 4. Mixed Date Formats (`MM/DD/YYYY`, `DD.MM.YYYY`) & Booleans
 

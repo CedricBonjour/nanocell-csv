@@ -24,10 +24,28 @@ import {
   VALIDATION_RULE_MAP,
   DEFAULT_MACROS,
   NON_VISUAL_ONLY_RE,
+  summarizePrecisionLoss,
 } from '../core/DataValidator.js';
 import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
 
 const ITEM_HEIGHT = 44;
+
+function promptPrecisionLoss(summary, onConfirm, onCancel) {
+  const { count, sample } = summary;
+  const msg = count === 1 && sample
+    ? `Value "${sample.oldValue}" has 3 or more decimal places and will be rounded to "${sample.newValue}" (precision loss). Apply rule anyway?`
+    : `${count} values have 3 or more decimal places${sample ? ` (e.g. "${sample.oldValue}" → "${sample.newValue}")` : ''} and will be rounded to 2 decimals (precision loss). Apply rule anyway?`;
+  return new Notification(msg, {
+    mode: 'choice',
+    type: 'warning',
+    title: 'Precision Loss Warning',
+    okText: 'Apply Rule',
+    cancelText: 'Cancel',
+    defaultFocus: 'cancel',
+    onConfirm,
+    onCancel,
+  }).show();
+}
 
 function renderRuleCardsHtml() {
   const pinnedSet = new Set(Array.isArray(settings.pinnedValidations) ? settings.pinnedValidations : []);
@@ -151,7 +169,22 @@ export class ValidationPane extends SideDrawerPane {
     this.view = 'rules';
     this.selectedItem = null;
     this.emptyMessage = '';
-    this._currencyColMap = new Map();
+    this._currencySplitColMap = new Map();
+    this._precisionLossConfirmed = false;
+    this._pendingConfirmNotice = null;
+  }
+
+  _dismissPendingConfirm() {
+    if (this._pendingConfirmNotice) {
+      this._pendingConfirmNotice.dismiss();
+      this._pendingConfirmNotice = null;
+    }
+  }
+
+  close() {
+    this._dismissPendingConfirm();
+    this._precisionLossConfirmed = false;
+    super.close();
   }
 
   init() {
@@ -268,13 +301,15 @@ export class ValidationPane extends SideDrawerPane {
   }
 
   reset() {
+    this._dismissPendingConfirm();
     this.items = [];
     this.colItems = [];
     this.currentRule = null;
     this.currentCol = null;
     this.selectedItem = null;
     this.emptyMessage = '';
-    this._currencyColMap.clear();
+    this._currencySplitColMap.clear();
+    this._precisionLossConfirmed = false;
     if (this._initialized) this.showRules();
   }
 
@@ -284,12 +319,13 @@ export class ValidationPane extends SideDrawerPane {
       this.reset();
       return;
     }
+    this._dismissPendingConfirm();
     const sheet = getSheet();
     const prevCol = this.currentCol;
     const prevView = this.view;
     const { proposals } = DataValidator.runRule(sheet.df, this.currentRule.id);
     this.items = proposals || [];
-    this._currencyColMap.clear();
+    this._currencySplitColMap.clear();
     if (prevView === 'detail' && (this.currentRule.skipColumns || (prevCol !== null && prevCol < sheet.df.width))) {
       this.showDetail(this.currentRule.skipColumns ? null : prevCol);
     } else {
@@ -305,6 +341,7 @@ export class ValidationPane extends SideDrawerPane {
     const rule = VALIDATION_RULE_MAP.get(ruleId);
     if (!rule) return;
 
+    this._dismissPendingConfirm();
     const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId);
     if (ruleId === 'headers' && !sheet.hasHeader) {
       this.emptyMessage = `Header row is disabled for this file (press ${formatShortcut({ key: 'B', ctrl: true })} to enable).`;
@@ -322,10 +359,69 @@ export class ValidationPane extends SideDrawerPane {
 
     this.currentRule = rule;
     this.items = proposals || [];
-    this._currencyColMap.clear();
+    this._currencySplitColMap.clear();
+    this._precisionLossConfirmed = false;
     this.show();
     if (rule.skipColumns) this.showDetail(null);
     else this.showColumns();
+  }
+
+  applyRuleToColumns(ruleId, cols) {
+    const sheet = getSheet();
+    if (!sheet || sheet.warnIfLocked('Format')) return 0;
+
+    const rule = VALIDATION_RULE_MAP.get(ruleId);
+    if (!rule || !Array.isArray(cols) || cols.length === 0) return 0;
+
+    this._dismissPendingConfirm();
+    const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId, { cols });
+
+    if (reason === 'coexistence') {
+      Notification.warning("Both 'dd-mm-YYYY' and 'mm-dd-YYYY' formats coexist in this column.", rule.label, 4500);
+      return 0;
+    }
+    if (reason === 'ambiguous') {
+      Notification.warning('Cannot determine date format with certainty: no date has a digit over 12.', rule.label, 4500);
+      return 0;
+    }
+    if (!proposals || proposals.length === 0) {
+      Notification.quick(reason === 'no_dates' ? 'No dates found in column' : 'No changes needed');
+      return 0;
+    }
+
+    const applyDirect = (targetSheet, items) => {
+      if (!items?.length) {
+        Notification.quick('No changes needed');
+        return 0;
+      }
+      DataValidator.applyProposals(targetSheet.df, ruleId, items, items);
+      targetSheet.clampSelection(false);
+      targetSheet.syncToolbarColumns?.();
+      this.syncWithSheet();
+      Notification.quick(`${rule.label}: updated ${items.length} cell${items.length === 1 ? '' : 's'}`);
+      return items.length;
+    };
+
+    const loss = summarizePrecisionLoss(proposals);
+    if (loss.count > 0) {
+      this._pendingConfirmNotice = promptPrecisionLoss(
+        loss,
+        () => {
+          this._pendingConfirmNotice = null;
+          const liveSheet = getSheet();
+          if (!liveSheet || liveSheet.warnIfLocked('Format')) return;
+          const fresh = DataValidator.runRule(liveSheet.df, ruleId, { cols }).proposals;
+          applyDirect(liveSheet, fresh);
+        },
+        () => {
+          this._pendingConfirmNotice = null;
+          Notification.quick(`${rule.label}: cancelled`);
+        }
+      );
+      return 0;
+    }
+
+    return applyDirect(sheet, proposals);
   }
 
   _colCardHtml(col, header, count) {
@@ -382,11 +478,15 @@ export class ValidationPane extends SideDrawerPane {
       return;
     }
     if (this.view === 'rules') this.showRules();
-    else if (this.currentRule?.id === 'text_commas') this.runRule('text_commas');
+    else if (this.currentRule?.id === 'text_commas' || this.currentRule?.id === 'booleans') {
+      this.runRule(this.currentRule.id);
+    }
   }
 
   showRules() {
     this.init();
+    this._dismissPendingConfirm();
+    this._precisionLossConfirmed = false;
     this.currentRule = this.currentCol = this.selectedItem = null;
     this.setView('rules', 'Validation');
     this.rulesView.innerHTML = renderRuleCardsHtml();
@@ -446,17 +546,51 @@ export class ValidationPane extends SideDrawerPane {
 
   resolveItems(itemsList, accept) {
     if (!itemsList?.length) return;
-    if (accept) {
-      const sheet = getSheet();
-      if (sheet.warnIfLocked('Validation')) return;
-      DataValidator.applyProposals(sheet.df, this.currentRule.id, itemsList, this.items, this._currencyColMap);
-      sheet.clampSelection();
-      sheet.syncToolbarColumns?.();
-      for (const item of itemsList) item.status = 'accepted';
-    } else {
+    if (!accept) {
       for (const item of itemsList) item.status = 'rejected';
+      this._renderAfterResolve();
+      return;
     }
 
+    const sheet = getSheet();
+    if (sheet.warnIfLocked('Validation')) return;
+
+    if (!this._precisionLossConfirmed) {
+      const loss = summarizePrecisionLoss(itemsList);
+      if (loss.count > 0) {
+        const ruleId = this.currentRule?.id;
+        this._dismissPendingConfirm();
+        this._pendingConfirmNotice = promptPrecisionLoss(
+          loss,
+          () => {
+            this._pendingConfirmNotice = null;
+            if (this.currentRule?.id !== ruleId) return;
+            this._precisionLossConfirmed = true;
+            const stillPending = itemsList.filter(item => item.status === 'pending' || !item.status);
+            if (stillPending.length) this._applyAcceptedItems(stillPending);
+          },
+          () => {
+            this._pendingConfirmNotice = null;
+          }
+        );
+        return;
+      }
+    }
+
+    this._applyAcceptedItems(itemsList);
+  }
+
+  _applyAcceptedItems(itemsList) {
+    const sheet = getSheet();
+    if (sheet.warnIfLocked('Validation')) return;
+    DataValidator.applyProposals(sheet.df, this.currentRule.id, itemsList, this.items, this._currencySplitColMap);
+    sheet.clampSelection();
+    sheet.syncToolbarColumns?.();
+    for (const item of itemsList) item.status = 'accepted';
+    this._renderAfterResolve();
+  }
+
+  _renderAfterResolve() {
     if (this.view === 'detail') this.renderDetail();
     else if (this.view === 'columns') this.renderColumns();
   }
@@ -578,6 +712,19 @@ export class MacroPane extends SideDrawerPane {
     this.editingIdx = null;
     this._dragIdx = null;
     this._savingInternal = false;
+    this._pendingConfirmNotice = null;
+  }
+
+  _dismissPendingConfirm() {
+    if (this._pendingConfirmNotice) {
+      this._pendingConfirmNotice.dismiss();
+      this._pendingConfirmNotice = null;
+    }
+  }
+
+  close() {
+    this._dismissPendingConfirm();
+    super.close();
   }
 
   getMacros() {
@@ -792,6 +939,7 @@ export class MacroPane extends SideDrawerPane {
 
   showList() {
     this.init();
+    this._dismissPendingConfirm();
     this.editingIdx = null;
     this.setView('list', 'Macros');
 
@@ -842,6 +990,7 @@ export class MacroPane extends SideDrawerPane {
 
   showEdit(idx) {
     this.init();
+    this._dismissPendingConfirm();
     const macros = this.getMacros();
     if (idx === null || idx < 0 || idx >= macros.length) return this.showList();
     this.editingIdx = idx;
@@ -946,17 +1095,39 @@ export class MacroPane extends SideDrawerPane {
       return Notification.info(`Macro "${macro.title || 'Untitled'}" has no validation steps.`, 'Macros');
     }
 
-    const { totalChanges } = DataValidator.executeMacro(sheet.df, steps);
-    sheet.clampSelection();
-    dom.validationPane.reset();
-
+    this._dismissPendingConfirm();
     const title = macro.title || 'Macro';
-    if (totalChanges > 0) {
-      Notification.quick(`${title}: applied ${totalChanges} change${totalChanges === 1 ? '' : 's'}`);
-    } else {
-      Notification.quick(`${title}: no changes needed`);
+    const finish = (targetSheet, totalChanges) => {
+      targetSheet.clampSelection();
+      dom.validationPane.reset();
+      if (totalChanges > 0) {
+        Notification.quick(`${title}: applied ${totalChanges} change${totalChanges === 1 ? '' : 's'}`);
+      } else {
+        Notification.quick(`${title}: no changes needed`);
+      }
+    };
+
+    const res = DataValidator.executeMacro(sheet.df, steps, { abortOnPrecisionLoss: true });
+    if (res.precisionLoss) {
+      this._pendingConfirmNotice = promptPrecisionLoss(
+        res.precisionLoss,
+        () => {
+          this._pendingConfirmNotice = null;
+          const liveSheet = getSheet();
+          if (!liveSheet || liveSheet.warnIfLocked('Macros')) return;
+          const confirmed = DataValidator.executeMacro(liveSheet.df, steps);
+          finish(liveSheet, confirmed.totalChanges);
+        },
+        () => {
+          this._pendingConfirmNotice = null;
+          Notification.quick(`${title}: cancelled`);
+        }
+      );
+      return 0;
     }
-    return totalChanges;
+
+    finish(sheet, res.totalChanges);
+    return res.totalChanges;
   }
 }
 

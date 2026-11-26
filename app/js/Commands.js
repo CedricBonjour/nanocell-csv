@@ -82,7 +82,13 @@ for (const r of VALIDATION_RULES) {
     ctrl: r.ctrl,
     shift: r.shift,
     alt: r.alt,
-    run: () => { dom.validationPane.show(); dom.validationPane.runRule(r.id); },
+    run: (cols) => {
+      if (Array.isArray(cols) && cols.length > 0) {
+        return dom.validationPane.applyRuleToColumns(r.id, cols);
+      }
+      dom.validationPane.show();
+      dom.validationPane.runRule(r.id);
+    },
     get description() { return r.description; }
   };
 }

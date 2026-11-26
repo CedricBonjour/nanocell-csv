@@ -31,6 +31,16 @@
       "source": "/open-huge-csv-files-fast-with-nanocell-csv.html",
       "destination": "/article/open-large-csv-files.html",
       "permanent": true
+    },
+    {
+      "source": "/nanocell-landingpage-screenshot.webp",
+      "destination": "/nanocell-app-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/mobile-slash-screenshot.webp",
+      "destination": "/nanocell-app-smartphone-screenshot.webp",
+      "permanent": true
     }
   ]
 }

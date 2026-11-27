@@ -87,9 +87,12 @@ export class FinderDialog extends FloatingToolbar {
     this.currentIndex = 0;
     this.isAdvanced = false;
     this.colEnabled = false;
+    this.regexError = null;
 
     const toggleReplaceKey = formatShortcut({ key: 'F', ctrl: true, shift: true });
     const matchCaseKey = formatShortcut({ key: 'C', alt: true });
+    const wholeCellKey = formatShortcut({ key: 'W', alt: true });
+    const regexKey = formatShortcut({ key: 'R', alt: true });
     const prevKey = formatShortcut({ key: 'ENTER', shift: true });
     const replaceAllKey = formatShortcut({ key: 'A', alt: true });
 
@@ -98,7 +101,6 @@ export class FinderDialog extends FloatingToolbar {
         <ui-glyph icon="arrow_right" class="finder-toggle-btn" title="Toggle Replace (${toggleReplaceKey})"></ui-glyph>
         <ui-input class="find-box" placeholder="Find" label="Find term" badge="No match"></ui-input>
         <div class="btn-group">
-          <ui-glyph icon="match_case" class="case-btn" title="Match Case (${matchCaseKey})" toggle></ui-glyph>
           <ui-glyph icon="arrow_up" class="prev-btn" title="Previous Match (${prevKey})"></ui-glyph>
           <ui-glyph icon="arrow_down" class="next-btn" title="Next Match (Enter)"></ui-glyph>
           <ui-glyph icon="off" class="close-btn" variant="close" title="Close (Escape)"></ui-glyph>
@@ -116,6 +118,15 @@ export class FinderDialog extends FloatingToolbar {
         <ui-glyph icon="checkbox_off" class="col-toggle-btn" title="Search in column only"></ui-glyph>
         <span class="filter-col-title truncate" title="Selected column header"></span>
       </div>
+      <div class="finder-row finder-options-row hidden">
+        <div class="glyph-spacer"></div>
+        <span class="finder-error truncate hidden" role="alert"></span>
+        <div class="btn-group">
+          <ui-glyph icon="match_case" class="case-btn" title="Match Case (${matchCaseKey})" toggle></ui-glyph>
+          <ui-glyph icon="match_whole_cell" class="whole-cell-btn" title="Match Whole Cell (${wholeCellKey})" toggle></ui-glyph>
+          <ui-glyph icon="regex" class="regex-btn" title="Use Regular Expression (${regexKey})" toggle></ui-glyph>
+        </div>
+      </div>
     `;
 
     this.findBox = this.querySelector('.find-box');
@@ -123,7 +134,11 @@ export class FinderDialog extends FloatingToolbar {
     this.findInput = this.findBox.inputEl;
     this.replaceInput = this.replaceBox.inputEl;
     this.matchBadge = this.findBox.badgeEl;
+    this.optionsRow = this.querySelector('.finder-options-row');
     this.caseBtn = this.querySelector('.case-btn');
+    this.wholeCellBtn = this.querySelector('.whole-cell-btn');
+    this.regexBtn = this.querySelector('.regex-btn');
+    this.errorEl = this.querySelector('.finder-error');
     this.toggleBtn = this.querySelector('.finder-toggle-btn');
     this.prevBtn = this.querySelector('.prev-btn');
     this.nextBtn = this.querySelector('.next-btn');
@@ -136,6 +151,8 @@ export class FinderDialog extends FloatingToolbar {
     this.colRow.insertBefore(this.colInput, this.colToggleBtn);
 
     this.caseBtn.onToggle = () => this.find(true);
+    this.wholeCellBtn.onToggle = () => this.find(true);
+    this.regexBtn.onToggle = () => this.find(true);
     this.findInput.addEventListener('input', () => this.find());
     this.matchBadge.addEventListener('click', () => this.findNext());
     this.findInput.addEventListener('keydown', (e) => {
@@ -162,12 +179,35 @@ export class FinderDialog extends FloatingToolbar {
       if (!this.colEnabled) this.setColEnabled(true, false);
       this.find(true);
     });
-    // Ctrl+F / Ctrl+Shift+F inside the finder re-targets it (quick vs. advanced) without leaving it.
+    // Ctrl+F / Ctrl+Shift+F re-targets the finder; Alt+C/W/R/A toggle options or run Replace All.
     this.addEventListener('keydown', (e) => {
-      if (!isCtrlKey(e, 'F')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.sheet.find(e.shiftKey);
+      if (e.isComposing || e.keyCode === 229) return;
+      if (isCtrlKey(e, 'F')) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.sheet.find(e.shiftKey);
+        return;
+      }
+      const isAltGraph = Boolean(e.getModifierState?.('AltGraph'));
+      if (this.isAdvanced && e.altKey && !isAltGraph && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        let key = e.key.toUpperCase();
+        if (e.key.length === 1 && !/^[A-Z0-9]$/.test(key)) {
+          const codeMatch = /^Key([A-Z])$/.exec(e.code || '');
+          if (codeMatch) key = codeMatch[1];
+        }
+        const toggleBtn = key === 'C'
+          ? this.caseBtn
+          : (key === 'W' ? this.wholeCellBtn : (key === 'R' ? this.regexBtn : null));
+        if (toggleBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleBtn.click();
+        } else if (key === 'A') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.replaceAll();
+        }
+      }
     });
     this.toggleBtn.onClick = () => this.toggleReplaceRow();
     this.prevBtn.onClick = () => this.findPrev();
@@ -176,10 +216,14 @@ export class FinderDialog extends FloatingToolbar {
     this.replaceBtn.onClick = () => this.replaceAll();
   }
 
+  get matchWholeCell() { return this.wholeCellBtn.active; }
+  get useRegex() { return this.regexBtn.active; }
+
   getFocusableElements() {
-    const list = [this.toggleBtn, this.findInput, this.caseBtn, this.prevBtn, this.nextBtn, this.closeBtn];
+    const list = [this.toggleBtn, this.findInput, this.prevBtn, this.nextBtn, this.closeBtn];
     if (this.replaceRow && !this.replaceRow.classList.contains('hidden')) list.push(this.replaceInput, this.replaceBtn);
     if (this.colRow && !this.colRow.classList.contains('hidden')) list.push(this.colInput, this.colToggleBtn);
+    if (this.optionsRow && !this.optionsRow.classList.contains('hidden')) list.push(this.caseBtn, this.wholeCellBtn, this.regexBtn);
     return list.filter(el => el && !el.disabled && !el.hidden && !el.classList.contains('hidden'));
   }
 
@@ -194,6 +238,18 @@ export class FinderDialog extends FloatingToolbar {
     if (recompute) this.find(true);
   }
 
+  validateRegex(term = this.query) {
+    if (!this.isAdvanced || !this.useRegex || !term) return null;
+    const flags = this.matchCase ? 'g' : 'gi';
+    try {
+      new RegExp(term, flags);
+      if (this.matchWholeCell) new RegExp(`^(?:${term})$`, flags);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Invalid regular expression';
+    }
+  }
+
   getSearchQuery() {
     const df = this.sheet.df;
     const colIndex = this.getColIndex();
@@ -203,7 +259,9 @@ export class FinderDialog extends FloatingToolbar {
     const rowIndices = this.sheet.filterRows;
     return {
       term: this.query,
-      caseSensitive: this.matchCase,
+      caseSensitive: this.isAdvanced && this.matchCase,
+      useRegex: this.isAdvanced && this.useRegex,
+      matchWholeCell: this.isAdvanced && this.matchWholeCell,
       ...(scopeRange ? { scopeRange } : {}),
       ...(rowIndices ? { rowIndices } : {}),
     };
@@ -213,6 +271,7 @@ export class FinderDialog extends FloatingToolbar {
     const wasAdvanced = this.isAdvanced;
     this.replaceRow.classList.toggle('hidden', !show);
     this.colRow.classList.toggle('hidden', !show);
+    this.optionsRow.classList.toggle('hidden', !show);
     this.toggleBtn.expanded = show;
     this.isAdvanced = Boolean(show);
     if (show && !wasAdvanced) {
@@ -225,19 +284,31 @@ export class FinderDialog extends FloatingToolbar {
         activeEl === this.replaceBtn ||
         activeEl === this.colToggleBtn ||
         activeEl === this.colInput ||
-        this.colInput.contains(activeEl)
+        this.colInput.contains(activeEl) ||
+        this.optionsRow.contains(activeEl)
       ) {
         this.findInput.focus();
       }
     }
-    if (wasAdvanced !== this.isAdvanced && this.colEnabled && this.query) {
+    const hasAdvancedOption = this.colEnabled || this.matchCase || this.matchWholeCell || this.useRegex;
+    if (wasAdvanced !== this.isAdvanced && hasAdvancedOption && this.query) {
       this.find(true);
     }
   }
 
   _syncMatchView() {
-    this.findBox.badge = this.matches.length === 0 ? 'No match' : `${this.currentIndex + 1} / ${this.matches.length}`;
-    if (this.matches.length > 0) {
+    const hasError = Boolean(this.regexError);
+    this.findBox.classList.toggle('is-invalid', hasError);
+    this.findInput.setAttribute('aria-invalid', String(hasError));
+    this.errorEl.textContent = hasError ? this.regexError : '';
+    this.errorEl.title = hasError ? this.regexError : '';
+    this.errorEl.classList.toggle('hidden', !hasError);
+    this.replaceBtn.disabled = hasError;
+
+    this.findBox.badge = hasError
+      ? 'Invalid'
+      : (this.matches.length === 0 ? 'No match' : `${this.currentIndex + 1} / ${this.matches.length}`);
+    if (!hasError && this.matches.length > 0) {
       const m = this.matches[this.currentIndex];
       const viewY = this.sheet.getViewRowIndex(m.y);
       if (viewY >= 0) this.sheet.focusCell(m.x, viewY);
@@ -247,14 +318,22 @@ export class FinderDialog extends FloatingToolbar {
   find(forceRecompute = false) {
     const activeSheet = this.sheet;
     this.query = this.findInput.value;
+    const regexError = this.validateRegex(this.query);
 
     if (!this.query) {
+      this.regexError = null;
       this.lastQuery = '';
       this.matches = [];
       this.currentIndex = 0;
-    } else if (this.lastQuery === this.query && !forceRecompute) {
+    } else if (regexError) {
+      this.regexError = regexError;
+      this.lastQuery = '';
+      this.matches = [];
+      this.currentIndex = 0;
+    } else if (this.lastQuery === this.query && !forceRecompute && !this.regexError) {
       if (this.matches.length > 0) this.currentIndex = (this.currentIndex + 1) % this.matches.length;
     } else {
+      this.regexError = null;
       this.lastQuery = this.query;
       this.currentIndex = 0;
       this.matches = activeSheet.df.find(this.getSearchQuery());
@@ -273,6 +352,10 @@ export class FinderDialog extends FloatingToolbar {
   replaceAll() {
     const activeSheet = this.sheet;
     if (!this.query || activeSheet.warnIfLocked('Replace')) return;
+    if (this.validateRegex(this.query)) {
+      this.find(true);
+      return;
+    }
     activeSheet.df.replaceAll(this.getSearchQuery(), this.replaceInput.value);
     activeSheet.refresh();
     activeSheet.refreshSelection(true);

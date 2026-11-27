@@ -324,6 +324,7 @@ function buildSearchRegex(query: SearchQuery): RegExp | null {
   if (query.matchWholeCell) pattern = `^(?:${pattern})$`;
   const flags = query.caseSensitive ? 'g' : 'gi';
   try {
+    if (query.useRegex) new RegExp(query.term, flags);
     return new RegExp(pattern, flags);
   } catch {
     const safe = escape(query.term);
@@ -1006,7 +1007,9 @@ export class Dataframe {
     this._scanQuery(query, (x, y, value, regex) => {
       if (regex.test(value)) {
         regex.lastIndex = 0;
-        const newValue = value.replace(regex, replacement);
+        const newValue = query.useRegex
+          ? value.replace(regex, replacement)
+          : value.replace(regex, () => replacement);
         const oldValue = this.get(x, y);
         if (newValue !== oldValue) changes.push({ x, y, oldValue, newValue });
       }

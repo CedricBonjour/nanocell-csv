@@ -5,12 +5,12 @@
  * AppLayout.init() fills the shared `dom` registry (state.js).
  */
 
-import { defineEl, cycleFocus, bindOverlayKeys, escapeHtml, fuzzyScore, formatThousands, clamp } from './utils.js';
+import { defineEl, cycleFocus, bindOverlayKeys, escapeHtml, fuzzyScore, formatThousands, clamp, copyToClipboard } from './utils.js';
 import { Glyph } from './Glyph.js';
 import { dom, getSheet, getCsvHandle, pwa, formatShortcut, settings, env } from './state.js';
-import { QUOTED_EMPTY_CELL } from '../core/Dataframe.js';
+import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
 import { DialogManager } from './Dialogs.js';
-import { triggerAppInstall } from './Notification.js';
+import { Notification, triggerAppInstall } from './Notification.js';
 
 let isEditingCoords = false;
 
@@ -54,7 +54,16 @@ function initFooterEvents() {
     if (!e.target.closest('.coord-editor')) startCoordEdit();
   });
   center.title = 'Click to inspect or edit cell';
-  center.addEventListener('click', () => {
+  center.addEventListener('click', async (e) => {
+    const statEl = e.target.closest('.footer-stat[data-stat-value]');
+    if (statEl) {
+      e.stopPropagation();
+      const { statLabel, statValue } = statEl.dataset;
+      if (await copyToClipboard(statValue)) {
+        Notification.quick(`Copied ${statLabel}: ${statValue}`);
+      }
+      return;
+    }
     const csvHandle = getCsvHandle();
     if (csvHandle && csvHandle.readId > 0 && !csvHandle.isFirstChunkLoaded && !csvHandle.isReadComplete) return;
     dom.cellDialog?.open();
@@ -141,6 +150,79 @@ function formatFooterPreviewHtml(value) {
   return `<span class="footer-rows-badge">${formatThousands(rowCount)} rows</span>${inlineLines}`;
 }
 
+const MAX_SELECTION_STATS_CELLS = 50_000;
+
+export function formatStatNumber(num) {
+  if (!Number.isFinite(num)) return '';
+  if (num === 0) return '0';
+  const clean = Number(num.toPrecision(12));
+  if (Math.abs(clean) >= 1e12 || Math.abs(clean) < 1e-4) {
+    return Number(clean.toPrecision(6)).toString();
+  }
+  const str = Number.isInteger(clean) ? String(clean) : String(Number(clean.toFixed(4)));
+  return formatThousands(str);
+}
+
+export function computeSelectionStats(sheet) {
+  const r = sheet.getOrderedRange();
+  const count = (r.xmax - r.xmin + 1) * (r.ymax - r.ymin + 1);
+  const xMin = Math.max(0, r.xmin);
+  const yMin = Math.max(0, r.ymin);
+  const xLimit = Math.min(r.xmax, sheet.df.width - 1);
+  const yLimit = Math.min(r.ymax, sheet.rowCount - 1);
+  const scanned = (xLimit >= xMin && yLimit >= yMin)
+    ? (xLimit - xMin + 1) * (yLimit - yMin + 1)
+    : 0;
+  if (scanned > MAX_SELECTION_STATS_CELLS) return { count, capped: true };
+
+  let nonEmpty = 0, numCount = 0, sum = 0, min = Infinity, max = -Infinity;
+  for (let vy = yMin; vy <= yLimit; vy++) {
+    const actualY = sheet.getRowIndex(vy);
+    if (actualY < 0 || actualY >= sheet.df.height) continue;
+    for (let x = xMin; x <= xLimit; x++) {
+      const val = displayCellValue(sheet.df.get(x, actualY));
+      if (val === '') continue;
+      nonEmpty++;
+      const trimmed = val.trim();
+      if (trimmed !== '') {
+        const num = Number(trimmed);
+        if (Number.isFinite(num)) {
+          numCount++;
+          sum += num;
+          if (num < min) min = num;
+          if (num > max) max = num;
+        }
+      }
+    }
+  }
+  return { count, empty: count - nonEmpty, numCount, sum, avg: numCount > 0 ? sum / numCount : 0, min, max, capped: false };
+}
+
+function formatSelectionStatsHtml(stats) {
+  const stat = (sym, label, display, raw) =>
+    `<span class="footer-stat" data-stat-label="${label}" data-stat-value="${escapeHtml(raw)}" title="${label}: ${escapeHtml(display)} (click to copy)"><span class="footer-stat-sym">${sym}</span>${escapeHtml(display)}</span>`;
+
+  const items = [stat('#', 'Count', formatThousands(stats.count), String(stats.count))];
+  if (stats.capped) {
+    items.push(`<span class="footer-stat footer-stat-muted" title="Selection exceeds ${formatThousands(MAX_SELECTION_STATS_CELLS)} cells">&gt;50k</span>`);
+    return items.join('');
+  }
+  items.push(
+    stat('∅', 'Empty', formatThousands(stats.empty), String(stats.empty)),
+    stat('n', 'Numeric', formatThousands(stats.numCount), String(stats.numCount)),
+  );
+  if (stats.numCount > 0) {
+    const rawNum = (n) => String(n === 0 ? 0 : Number(n.toPrecision(12)));
+    items.push(
+      stat('Σ', 'Sum', formatStatNumber(stats.sum), rawNum(stats.sum)),
+      stat('μ', 'Average', formatStatNumber(stats.avg), rawNum(stats.avg)),
+      stat('↓', 'Min', formatStatNumber(stats.min), rawNum(stats.min)),
+      stat('↑', 'Max', formatStatNumber(stats.max), rawNum(stats.max)),
+    );
+  }
+  return items.join('');
+}
+
 export function updateFooter(sheet = getSheet()) {
   const footer = dom.footer;
   if (!sheet || !footer || isEditingCoords) return;
@@ -152,7 +234,7 @@ export function updateFooter(sheet = getSheet()) {
     const deltaX = Math.abs(sheet.rangeEnd.x - sheet.x) + 1;
     const actualRangeY = sheet.getRowIndex(sheet.rangeEnd.y);
     const endYDisplay = actualRangeY >= 0 ? actualRangeY + 1 : sheet.rangeEnd.y + 1;
-    const deltaY = Math.abs(endYDisplay - startYDisplay) + 1;
+    const deltaY = Math.abs(sheet.rangeEnd.y - sheet.y) + 1;
     footer.left.innerHTML = `${sheet.x + 1}:${startYDisplay} to ${sheet.rangeEnd.x + 1}:${endYDisplay} (${deltaX}x${deltaY})`;
   } else {
     footer.left.innerHTML = `${sheet.x + 1}:${startYDisplay}`;
@@ -162,8 +244,16 @@ export function updateFooter(sheet = getSheet()) {
     ? `${sheet.df.width}:${sheet.filterRows.length} (${sheet.df.height})`
     : `${sheet.df.width}:${sheet.df.height}`;
 
-  const cellValue = (actualY >= 0 && actualY < sheet.df.height) ? sheet.df.get(sheet.x, actualY) : '';
-  footer.center.innerHTML = formatFooterPreviewHtml(cellValue);
+  if (sheet.rangeEnd) {
+    footer.center.classList.add('has-stats');
+    footer.center.title = 'Click a stat to copy';
+    footer.center.innerHTML = formatSelectionStatsHtml(computeSelectionStats(sheet));
+  } else {
+    footer.center.classList.remove('has-stats');
+    footer.center.title = 'Click to inspect or edit cell';
+    const cellValue = (actualY >= 0 && actualY < sheet.df.height) ? sheet.df.get(sheet.x, actualY) : '';
+    footer.center.innerHTML = formatFooterPreviewHtml(cellValue);
+  }
 
   const lockReason = sheet.lockReason;
   const isLocked = lockReason !== null;

@@ -322,9 +322,41 @@ footer {
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 
-#footer-center:hover {
+#footer-center:hover:not(.has-stats) {
   background-color: var(--bg2);
   color: var(--txt);
+}
+
+#footer-center.has-stats {
+  cursor: default;
+}
+
+.footer-stat {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  color: var(--txt);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.footer-stat + .footer-stat {
+  margin-left: 6px;
+}
+
+.footer-stat:hover:not(.footer-stat-muted) {
+  background-color: var(--bg2);
+}
+
+.footer-stat-sym {
+  color: var(--active);
+  margin-right: 3px;
+}
+
+.footer-stat-muted {
+  color: var(--txt-soft);
+  cursor: default;
+  opacity: 0.75;
 }
 
 .footer-rows-badge {
@@ -1527,6 +1559,30 @@ ui-filter {
 .col-row.col-disabled ui-num,
 .col-row.col-disabled .filter-col-title {
   opacity: 0.5;
+}
+
+.finder-options-row .btn-group {
+  margin-left: auto;
+}
+
+.finder-error {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--red);
+}
+
+.ctrl-box.is-invalid .ctrl-input {
+  border-color: var(--red);
+}
+
+.ctrl-box.is-invalid .ctrl-input:focus {
+  border-color: var(--red);
+  box-shadow: 0 0 0 1px var(--red);
+}
+
+.ctrl-box.is-invalid .ctrl-badge {
+  color: var(--red);
 }
 
 /* 10. Notification Toasts (<ui-msg>) */

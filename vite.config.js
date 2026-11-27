@@ -97,15 +97,25 @@ export default defineConfig(({ command }) => ({
     VitePWA({
       registerType: 'prompt',
       injectRegister: false,
-      includeAssets: ['**/*.{png,svg,webp,ico}'],
+      includeAssets: ['logo.svg', 'favicon.ico'],
       workbox: {
         cacheId: appVersion,
         cleanupOutdatedCaches: true,
         navigateFallback: null,
         ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^sample$/, /^shared$/, /^link$/],
         importScripts: ['/sw-share-target.js'],
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,ttf,csv}'],
-        globIgnores: ['**/registerSW.js', '**/dev-dist/**', '**/article/**', '**/article-assets/**', '**/sw_pwa_admin.js', '**/sw-share-target.js']
+        globPatterns: [
+          'app/index.html',
+          'assets/*.{js,css,ttf,woff2,svg,png}',
+          'csv-files/base-sample.csv'
+        ],
+        globIgnores: [
+          'assets/web-*.{js,css}',
+          '**/registerSW.js',
+          '**/dev-dist/**',
+          '**/sw_pwa_admin.js',
+          '**/sw-share-target.js'
+        ]
       },
 
       // ENABLE PWA IN DEV MODE

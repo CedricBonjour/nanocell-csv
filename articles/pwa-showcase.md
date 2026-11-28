@@ -2,7 +2,7 @@
 
 > Progressive Web Apps (PWAs) combine the immediacy of the web with native desktop integration—offering instant startup, 100% offline access, OS file associations, and seamless updates without `.exe` or `.dmg` installers.
 
-Imagine opening a desktop application that launches in milliseconds, works completely offline in airplane mode, registers with your operating system's file explorer, and never requires administrator permissions to install. Enter Progressive Web Apps (PWAs), modern web technology that bridges the gap between browser tools and native desktop software. A prime example is [NanoCell CSV](https://nanocell-csv.com/), a 100% client-side PWA purpose-built for verbatim CSV and TSV editing.
+Imagine opening a desktop application that launches in milliseconds, works completely offline in airplane mode, registers with your operating system's file explorer, and never requires administrator permissions to install. Enter Progressive Web Apps (PWAs), modern web technology that bridges the gap between browser tools and native desktop software. A prime example is [NanoCell CSV](https://www.nanocell-csv.com/), a 100% client-side PWA purpose-built for verbatim CSV and TSV editing.
 
 ## What Are Progressive Web Apps?
 
@@ -12,7 +12,7 @@ Progressive Web Apps are applications built with standard web technologies (HTML
 
 **Speed and Responsiveness** — Powered by local Service Worker caching and background Web Workers, PWAs start instantaneously and process multi-gigabyte local files without network latency.
 
-**100% Offline & Local Privacy** — Once loaded, a client-side PWA like [NanoCell CSV](https://nanocell-csv.com/) runs entirely in local memory with zero server uploads and zero telemetry.
+**100% Offline & Local Privacy** — Once loaded, a client-side PWA like [NanoCell CSV](https://www.nanocell-csv.com/) runs entirely in local memory with zero server uploads and zero telemetry.
 
 **Zero-Admin Installation** — On locked corporate laptops where IT blocks `.exe` or `.dmg` installers, a PWA installs in one click directly from Chrome, Edge, or Brave (including native OS `Open with...` support for `.csv` and `.tsv` files), or pins directly to your taskbar/Dock via Firefox on Windows and Safari on macOS.
 
@@ -26,4 +26,4 @@ For engineering and data teams, PWAs eliminate software distribution friction. E
 
 ## The Goal: Frictionless Local Software
 
-At its core, PWA technology makes capable software universally accessible without sacrificing local file access, speed, or privacy. Explore what a modern desktop PWA feels like with [NanoCell CSV](https://nanocell-csv.com/)!
+At its core, PWA technology makes capable software universally accessible without sacrificing local file access, speed, or privacy. Explore what a modern desktop PWA feels like with [NanoCell CSV](https://www.nanocell-csv.com/)!

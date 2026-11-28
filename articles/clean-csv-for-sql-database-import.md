@@ -7,7 +7,7 @@
 
 Anyone who has run `COPY table FROM 'export.csv' WITH (FORMAT csv, HEADER true)` in PostgreSQL, `LOAD DATA INFILE` in MySQL, or uploaded a vendor CSV into BigQuery, Snowflake, DuckDB, or Supabase knows the pain: **real-world CSV exports are almost never database-ready**.
 
-Instead of writing throwaway Python scripts or wrestling with brittle regular expressions for every one-off file, [NanoCell CSV](https://nanocell-csv.com/) includes a built-in **Validation Pane** (`Ctrl+Shift+P`) and **Reusable Cleanup Macros** (`Ctrl+Shift+M`) designed specifically to make messy CSVs SQL-ready in a single click.
+Instead of writing throwaway Python scripts or wrestling with brittle regular expressions for every one-off file, [NanoCell CSV](https://www.nanocell-csv.com/) includes a built-in **Validation Pane** (`Ctrl+Shift+P`) and **Reusable Cleanup Macros** (`Ctrl+Shift+M`) designed specifically to make messy CSVs SQL-ready in a single click.
 
 ## The 6 Most Common SQL CSV Import Errors (and How to Fix Them)
 
@@ -57,4 +57,4 @@ Unescaped double quotes (`"`), embedded line breaks (`\n`), or stray commas insi
 
 If you receive the same messy report every week, you don't even have to click each rule individually. Open the **Macro Pane** (`Ctrl+Shift+M`), chain your validation steps (for example: *Headers & SQL Compliance* &rarr; *Standardize Null Values* &rarr; *Format Numbers* &rarr; *Format Dates* &rarr; *Remove Duplicate Rows*), and run the entire pipeline in one undoable keystroke.
 
-Ready to clean your next CSV file locally in your browser? [Launch NanoCell CSV Editor](https://nanocell-csv.com/app/), or check out our guides on [preserving leading zeros and dates](/article/edit-csv-without-losing-leading-zeros.html) and [previewing multi-gigabyte CSV files](/article/open-large-csv-files.html).
+Ready to clean your next CSV file locally in your browser? [Launch NanoCell CSV Editor](https://www.nanocell-csv.com/app/), or check out our guides on [preserving leading zeros and dates](/article/edit-csv-without-losing-leading-zeros.html) and [previewing multi-gigabyte CSV files](/article/open-large-csv-files.html).

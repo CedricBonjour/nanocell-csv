@@ -6,13 +6,13 @@ CSV files are the universal medium for moving tabular data between databases, an
 
 Yet despite how common they are, traditional tools struggle with them. Opening a CSV in Microsoft Excel can be slow, misdetect delimiters or encodings, truncate files over 1 million rows, and silently corrupt data by stripping leading zeros (`02138`) or turning `+` phone numbers into broken formulas.
 
-This is where [NanoCell CSV](https://nanocell-csv.com/) comes in.
+This is where [NanoCell CSV](https://www.nanocell-csv.com/) comes in.
 
 ## Launching or Installing NanoCell CSV
 
-You can use NanoCell CSV immediately in your browser at [nanocell-csv.com/app/](https://nanocell-csv.com/app/), or install it as an offline Desktop App (PWA) with native OS file associations:
+You can use NanoCell CSV immediately in your browser at [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/), or install it as an offline Desktop App (PWA) with native OS file associations:
 
-1. Go to [https://nanocell-csv.com/](https://nanocell-csv.com/) in Chrome, Edge, Brave, or any Chromium-based desktop browser.
+1. Go to [https://www.nanocell-csv.com/](https://www.nanocell-csv.com/) in Chrome, Edge, Brave, or any Chromium-based desktop browser.
 2. Click **Install** in the top navigation bar.
 3. Confirm the browser prompt.
 4. Done—NanoCell installs as a standalone desktop application!
@@ -23,7 +23,7 @@ You can use NanoCell CSV immediately in your browser at [nanocell-csv.com/app/](
 
 ## Opening a CSV or TSV File from Your OS
 
-Once installed as a Desktop PWA, [NanoCell CSV](https://nanocell-csv.com/) registers as a native file handler for `.csv` and `.tsv` files. Double-clicking a CSV file opens it directly in NanoCell.
+Once installed as a Desktop PWA, [NanoCell CSV](https://www.nanocell-csv.com/) registers as a native file handler for `.csv` and `.tsv` files. Double-clicking a CSV file opens it directly in NanoCell.
 
 To make NanoCell your default CSV opener:
 - Right-click any `.csv` file
@@ -44,7 +44,7 @@ Click the Settings icon in the top-right corner (or press `Ctrl+,`) to tailor th
 
 ## What If the File Is Huge—Say 5 GB or 20 GB?
 
-[NanoCell CSV](https://nanocell-csv.com/) has no file size limit. When you open a file larger than the editable threshold (configurable in Settings, 10 MB by default), NanoCell automatically switches to **O(1) Large-File View-Only Mode** inside a background Web Worker.
+[NanoCell CSV](https://www.nanocell-csv.com/) has no file size limit. When you open a file larger than the editable threshold (configurable in Settings, 10 MB by default), NanoCell automatically switches to **O(1) Large-File View-Only Mode** inside a background Web Worker.
 
 Even a 20 GB file opens in milliseconds by sampling the header, evenly spaced interval chunks across the file, and the footer—without loading the entire dataset into RAM. You can also customize the number of sampled chunks and rows per chunk in Settings (`Ctrl+,`).
 
@@ -56,4 +56,4 @@ Editing multi-gigabyte tables manually in a spreadsheet is error-prone and belon
 
 ![screenshot of big data view](/nanocell-large-file-sampling-screenshot.webp)
 
-[Launch NanoCell CSV](https://nanocell-csv.com/)
+[Launch NanoCell CSV](https://www.nanocell-csv.com/)

@@ -69,7 +69,7 @@ jobs:
             echo "generate_notes=false" >> "$GITHUB_OUTPUT"
           else
             cat << 'EOF' > release-body.md
-          > 🚀 **Launch Live in Your Browser:** **[nanocell-csv.com/app/](https://nanocell-csv.com/app/)** · 🧪 **[Try Interactive Sample Data](https://nanocell-csv.com/app/?sample=base-sample.csv)**
+          > 🚀 **Launch Live in Your Browser:** **[nanocell-csv.com/app/](https://www.nanocell-csv.com/app/)** · 🧪 **[Try Interactive Sample Data](https://www.nanocell-csv.com/app/?sample=base-sample.csv)**
           > *(100% client-side, zero telemetry, works offline as an installable Desktop PWA).*
 
           ### 📦 Attached Release Artifacts

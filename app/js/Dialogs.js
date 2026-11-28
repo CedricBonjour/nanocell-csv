@@ -178,7 +178,7 @@ export class AboutDialog extends HTMLElement {
           </a>
           <ui-glyph icon="reload_file" class="about-reset-btn" title="Clear cache & reload latest version"></ui-glyph>
         </div>
-        <a href="https://nanocell-csv.com/" target="_blank">https://nanocell-csv.com/</a>
+        <a href="https://www.nanocell-csv.com/" target="_blank">https://www.nanocell-csv.com/</a>
       </div>
     `;
 
@@ -218,7 +218,7 @@ export class AboutDialog extends HTMLElement {
       };
     }
 
-    const origin = location.origin !== 'null' ? location.origin : 'https://nanocell-csv.com';
+    const origin = location.origin !== 'null' ? location.origin : 'https://www.nanocell-csv.com';
     const pingUrl = `${origin}/?_ping=${Date.now()}`;
     const signal = AbortSignal.timeout(5000);
     try {

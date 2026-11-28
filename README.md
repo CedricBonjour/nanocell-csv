@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://nanocell-csv.com">
+<a href="https://www.nanocell-csv.com">
   <img src="public/logo.svg" alt="NanoCell CSV Logo" width="76" height="76" />
 </a>
 
@@ -10,17 +10,17 @@
 
 **100% plain-text accuracy—no unwanted type conversions, no surprises.**
 
-[![Launch Live Editor](https://img.shields.io/badge/Launch_Live_Editor-nanocell--csv.com-48a741?style=for-the-badge&logo=googlechrome&logoColor=white)](https://nanocell-csv.com/app/)
-[![Try with Sample CSV](https://img.shields.io/badge/Try_Sample_CSV-Interactive_Demo-2563eb?style=for-the-badge)](https://nanocell-csv.com/app/?sample=base-sample.csv)
+[![Launch Live Editor](https://img.shields.io/badge/Launch_Live_Editor-nanocell--csv.com-48a741?style=for-the-badge&logo=googlechrome&logoColor=white)](https://www.nanocell-csv.com/app/)
+[![Try with Sample CSV](https://img.shields.io/badge/Try_Sample_CSV-Interactive_Demo-2563eb?style=for-the-badge)](https://www.nanocell-csv.com/app/?sample=base-sample.csv)
 
 
-[![100% Offline & Local](https://img.shields.io/badge/Privacy-100%25_Offline_%26_Zero_Telemetry-10b981?style=flat-square)](https://nanocell-csv.com)
-[![RFC 4180 Compliant](https://img.shields.io/badge/Spec-Strict_RFC_4180-6366f1?style=flat-square)](https://nanocell-csv.com)
-[![Desktop PWA](https://img.shields.io/badge/Install-PWA-0ea5e9?style=flat-square)](https://nanocell-csv.com/app/)
+[![100% Offline & Local](https://img.shields.io/badge/Privacy-100%25_Offline_%26_Zero_Telemetry-10b981?style=flat-square)](https://www.nanocell-csv.com)
+[![RFC 4180 Compliant](https://img.shields.io/badge/Spec-Strict_RFC_4180-6366f1?style=flat-square)](https://www.nanocell-csv.com)
+[![Desktop PWA](https://img.shields.io/badge/Install-PWA-0ea5e9?style=flat-square)](https://www.nanocell-csv.com/app/)
 
 
 
-<a href="https://nanocell-csv.com/app/?sample=base-sample.csv">
+<a href="https://www.nanocell-csv.com/app/?sample=base-sample.csv">
   <img src="public/nanocell-app-screenshot.webp" alt="NanoCell CSV Editor showing verbatim leading-zero ZIP codes (02111), international phone numbers (+4413149601), alphanumeric codes (77E03), purple RFC 4180 quote and comma highlights, centered teal ISO dates, and clickable URLs" width="100%" />
 </a>
 
@@ -135,8 +135,8 @@ Copyright © 2021–2026 Cedric Bonjour. Licensed under the **[PolyForm Strict L
 
 <div align="center">
   <br />
-  <a href="https://nanocell-csv.com/app/"><b>Launch NanoCell CSV</b></a> •
-  <a href="https://nanocell-csv.com"><b>Website</b></a> •
+  <a href="https://www.nanocell-csv.com/app/"><b>Launch NanoCell CSV</b></a> •
+  <a href="https://www.nanocell-csv.com"><b>Website</b></a> •
   <a href="https://github.com/CedricBonjour/nanocell-csv/issues"><b>Report a Bug</b></a>
   <br /><br />
   <sub>If you find NanoCell CSV useful, please consider giving the repository a ⭐ on <a href="https://github.com/CedricBonjour/nanocell-csv">GitHub</a>!</sub>

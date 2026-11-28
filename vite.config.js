@@ -25,6 +25,7 @@ if (!commitHash) {
 const version = (pkg.version || '1.0.0').replace(/^v/, '');
 const appVersion = `${version}-${commitHash}`;
 const appTitle = manifestData.title;
+const appSeoTitle = manifestData.seo_title;
 const appDescription = manifestData.description;
 const appMetaImage = manifestData.meta_image;
 const pageDefaults = { appDescription, appMetaImage };
@@ -64,6 +65,7 @@ const htmlVersionPlugin = () => ({
     return html
       .replace(/__APP_VERSION__/g, appVersion)
       .replace(/__APP_TITLE__/g, appTitle)
+      .replace(/__APP_SEO_TITLE__/g, appSeoTitle)
       .replace(/__APP_DESCRIPTION__/g, appDescription)
       .replace(/__APP_META_IMAGE__/g, appMetaImage)
       .replace(/__ARTICLE_GRID__/g, () => renderAllArticlesGrid(pageDefaults));
@@ -74,6 +76,7 @@ export default defineConfig(({ command }) => ({
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_TITLE__: JSON.stringify(appTitle),
+    __APP_SEO_TITLE__: JSON.stringify(appSeoTitle),
     __APP_DESCRIPTION__: JSON.stringify(appDescription),
     __APP_META_IMAGE__: JSON.stringify(appMetaImage)
   },

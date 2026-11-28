@@ -6,7 +6,7 @@
 
 CSV files are the backbone of data exchange—simple, universal, and incredibly versatile. To this day, they are the cleanest way to store tabular data in Git repositories and the most widely supported interchange format for ETL (Extract, Transform, Load) pipelines. Yet for something so ubiquitous, opening a CSV in a traditional spreadsheet is a minefield: leading zeros disappear, dates flip formats, and multi-gigabyte exports freeze your machine.
 
-This is where [NanoCell CSV](https://nanocell-csv.com/) comes in—a tool born out of necessity and a drive to make working with raw delimited data fast, predictable, and safe.
+This is where [NanoCell CSV](https://www.nanocell-csv.com/) comes in—a tool born out of necessity and a drive to make working with raw delimited data fast, predictable, and safe.
 
 ## The Two Core CSV Workflows
 
@@ -35,6 +35,6 @@ Preparing a messy CSV export for a SQL database import or data pipeline usually 
 
 ## Source-Available & Community-Driven
 
-[NanoCell CSV](https://nanocell-csv.com/) is source-available on [GitHub](https://github.com/CedricBonjour/nanocell-csv) and free for personal, academic, nonprofit, and public-sector use. Whether you have a tricky CSV edge case, a new validation rule idea, or feedback on your daily data workflow, issue reports and feedback are always welcome!
+[NanoCell CSV](https://www.nanocell-csv.com/) is source-available on [GitHub](https://github.com/CedricBonjour/nanocell-csv) and free for personal, academic, nonprofit, and public-sector use. Whether you have a tricky CSV edge case, a new validation rule idea, or feedback on your daily data workflow, issue reports and feedback are always welcome!
 
-[Launch NanoCell CSV](https://nanocell-csv.com/)
+[Launch NanoCell CSV](https://www.nanocell-csv.com/)

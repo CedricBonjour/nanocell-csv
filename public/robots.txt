@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://nanocell-csv.com/sitemap.xml
+Sitemap: https://www.nanocell-csv.com/sitemap.xml

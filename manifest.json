@@ -3,7 +3,7 @@
   "short_name": "NanoCell CSV",
   "title": "NanoCell — Free CSV Editor & Viewer That Never Corrupts Data",
   "description": "Open, edit, and clean CSV/TSV files keeping leading zeros, + signs, and dates intact. Preview multi-GB files instantly—100% offline, local, and telemetry-free.",
-  "meta_image": "https://nanocell-csv.com/nanocell_meta_image_banner.webp",
+  "meta_image": "https://www.nanocell-csv.com/nanocell_meta_image_banner.webp",
   "nc-color": "#48a741",
   "display": "standalone",
   "orientation": "any",

@@ -10,7 +10,7 @@ import {
 import { marked } from 'marked';
 
 const p = (f) => resolve(__dirname, f);
-const siteOrigin = 'https://nanocell-csv.com';
+const siteOrigin = 'https://www.nanocell-csv.com';
 
 const escapeHtml = (str = '') =>
   String(str)
@@ -167,7 +167,7 @@ export function syncSitemapWithArticles(sitemapPath, articles) {
   let xml = readFileSync(sitemapPath, 'utf-8');
   const today = new Date().toISOString().slice(0, 10);
   for (const article of articles) {
-    const loc = `https://nanocell-csv.com/article/${article.slug}.html`;
+    const loc = `${siteOrigin}/article/${article.slug}.html`;
     if (!xml.includes(loc)) {
       const entry = `  <url>\n    <loc>${loc}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.7</priority>\n  </url>`;
       xml = xml.replace('</urlset>', `${entry}\n</urlset>`);

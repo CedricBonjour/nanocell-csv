@@ -127,9 +127,7 @@ export default defineConfig(({ command }) => ({
 
       manifest: {
         ...manifestData,
-        version: appVersion,
-        theme_color: { toJSON: () => undefined },
-        background_color: undefined
+        version: appVersion
       }
     })
   ]

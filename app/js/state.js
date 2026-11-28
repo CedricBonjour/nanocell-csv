@@ -93,6 +93,16 @@ function coerceSettingValue(val, defaultVal) {
   return val;
 }
 
+const THEME_BG1_FALLBACKS = {
+  nord: '#242933',
+  light: '#e7e7e7',
+  slate: '#f1f5f9',
+  dark: '#111111',
+  solarized: '#eee8d5',
+  night: '#0d0d0d',
+  dracula: '#21222c',
+};
+
 export class Setting {
   constructor(def) {
     let stored = null;
@@ -134,6 +144,17 @@ export class Setting {
     if (doc) {
       doc.documentElement?.setAttribute('data-theme', activeTheme);
       doc.body?.setAttribute('data-theme', activeTheme);
+      const computedBg = typeof globalThis.getComputedStyle === 'function' && doc.documentElement
+        ? globalThis.getComputedStyle(doc.documentElement).getPropertyValue('--bg1').trim()
+        : '';
+      const themeColor = computedBg || THEME_BG1_FALLBACKS[activeTheme] || THEME_BG1_FALLBACKS.nord;
+      let meta = doc.querySelector?.('meta[name="theme-color"]');
+      if (!meta && doc.head && typeof doc.createElement === 'function') {
+        meta = doc.createElement('meta');
+        meta.setAttribute('name', 'theme-color');
+        doc.head.appendChild(meta);
+      }
+      meta?.setAttribute('content', themeColor);
     }
   }
 

@@ -18,6 +18,12 @@
 [![RFC 4180 Compliant](https://img.shields.io/badge/Spec-Strict_RFC_4180-6366f1?style=flat-square)](https://www.nanocell-csv.com)
 [![Desktop PWA](https://img.shields.io/badge/Install-PWA-0ea5e9?style=flat-square)](https://www.nanocell-csv.com/app/)
 
+<p>
+  <a href="https://apps.microsoft.com/detail/9NCS78MC780R">
+    <img src="public/microsoft-store-badge.svg" alt="Get it from Microsoft" height="44" />
+  </a>
+</p>
+
 
 
 <a href="https://www.nanocell-csv.com/app/?sample=base-sample.csv">
@@ -26,8 +32,16 @@
 
 </div>
 
+## Install
+
+- **Windows (Microsoft Store):** Download [NanoCell CSV on the Microsoft Store](https://apps.microsoft.com/detail/9NCS78MC780R), or install via `winget`:
+  ```powershell
+  winget install 9NCS78MC780R
+  ```
+- **Windows, macOS & Linux (Desktop PWA):** Open [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/) in Chrome, Edge, or Brave and click **Install** for an offline desktop app with native `.csv`/`.tsv` file associations (no admin rights required).
+
 ## The Killer Feature
-After install, in your  **double-click a 5GB file to preview it instantly** using a regular interval sampling of the data (including header and footer).
+After install, **double-click a 5GB file to preview it instantly** using a regular interval sampling of the data (including header and footer).
 
 ## Who it's for
 - Data professionals (Data Engineers, Data Scientists, Data Analysts).
@@ -136,6 +150,7 @@ Copyright © 2021–2026 Cedric Bonjour. Licensed under the **[PolyForm Strict L
 <div align="center">
   <br />
   <a href="https://www.nanocell-csv.com/app/"><b>Launch NanoCell CSV</b></a> •
+  <a href="https://apps.microsoft.com/detail/9NCS78MC780R"><b>Microsoft Store</b></a> •
   <a href="https://www.nanocell-csv.com"><b>Website</b></a> •
   <a href="https://github.com/CedricBonjour/nanocell-csv/issues"><b>Report a Bug</b></a>
   <br /><br />

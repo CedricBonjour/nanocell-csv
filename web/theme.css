@@ -129,11 +129,14 @@ kbd.key {
   background: #ffffff;
   color: var(--slate-800);
   border-color: #cbd5e1;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 
 .btn-secondary:hover {
   border-color: var(--slate-400);
   background: var(--slate-50);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
 }
 
 .btn-outline-green {
@@ -159,6 +162,38 @@ kbd.key {
   font-size: 1.02rem;
   padding: 0.88rem 1.6rem;
   border-radius: 10px;
+}
+
+.ms-store-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 51.5px;
+  background: #202020;
+  border-radius: 10px;
+  overflow: hidden;
+  line-height: 0;
+  text-decoration: none !important;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+  transition: all 0.18s ease;
+}
+
+.ms-store-badge img {
+  display: block;
+  height: 54px;
+  width: auto;
+  margin: -1.25px -1.5px;
+  transition: filter 0.18s ease;
+}
+
+.ms-store-badge:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.28);
+}
+
+.ms-store-badge:hover img {
+  filter: brightness(1.08);
 }
 
 .gh-star-badge {
@@ -1090,9 +1125,18 @@ section:nth-of-type(odd) {
 
 .cta-actions {
   display: flex;
+  align-items: center;
   gap: 1rem;
   justify-content: center;
   flex-wrap: wrap;
+}
+
+.cta-banner .ms-store-badge {
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+}
+
+.cta-banner .ms-store-badge:hover {
+  border-color: rgba(255, 255, 255, 0.38);
 }
 
 .cta-note {

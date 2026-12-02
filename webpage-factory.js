@@ -2,12 +2,14 @@ import { resolve, join } from 'path';
 import {
   readFileSync,
   writeFileSync,
-  copyFileSync,
+  renameSync,
+  rmSync,
   existsSync,
   readdirSync,
   mkdirSync
 } from 'fs';
 import { marked } from 'marked';
+import { CsvParser } from './app/core/Csv.ts';
 
 const p = (f) => resolve(__dirname, f);
 const siteOrigin = 'https://www.nanocell-csv.com';
@@ -138,16 +140,83 @@ export function renderArticleCards(articles = []) {
 }
 
 export function renderAllArticlesGrid(defaults = {}) {
-  const ranked = sortByFeaturedOrder(
-    getAllArticles(defaults).filter((a) => a.slug !== 'pwa-showcase')
-  );
+  const ranked = sortByFeaturedOrder(getAllArticles(defaults));
   return renderArticleCards(ranked);
 }
 
-export function renderArticleHtml(article, allArticles = []) {
+export function renderSecondaryNav({ active = 'article' } = {}) {
+  const labels = {
+    articles: 'Articles Navigation',
+    brand: 'Brand Navigation',
+    article: 'Article Navigation',
+  };
+  const navLabel = labels[active] || 'Site Navigation';
+  const articlesLink = active === 'article'
+    ? '\n      <a class="nav-link hide-mobile" href="/articles.html">Articles</a>'
+    : '';
+  return `<nav class="site-nav" aria-label="${navLabel}">
+    <a class="nav-brand" href="/" aria-label="NanoCell CSV Editor">
+      <img src="/logo.svg" alt="NanoCell CSV Editor Logo" width="29" height="29" />
+      <span>NanoCell</span>
+      <span class="nav-brand-sub">CSV Editor</span>
+    </a>
+    <div class="nav-actions">
+      <a class="nav-link" href="/">&larr; Home</a>${articlesLink}
+      <a class="btn" href="/app/" target="_blank" rel="noopener">Launch Editor &rarr;</a>
+    </div>
+  </nav>`;
+}
+
+export function renderSecondaryFooter({ active = 'article', appVersion = '' } = {}) {
+  const versionText = appVersion ? `NanoCell CSV &bull; Version ${escapeHtml(appVersion)}` : 'NanoCell CSV';
+  const links = [
+    '<a href="/">Home</a>',
+    '<a href="/app/" target="_blank" rel="noopener">Web App</a>',
+    '<a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>',
+    '<a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a>',
+    ...(active !== 'articles' ? ['<a href="/articles.html">Articles</a>'] : []),
+    ...(active !== 'brand' ? ['<a href="/brand/">Brand Assets</a>'] : []),
+    '<a href="/terms_of_use_and_license.html">Terms &amp; License</a>',
+  ].join('\n        ');
+  return `<footer class="article-footer">
+    <div class="article-footer-inner">
+      <span>${versionText}</span>
+      <div class="article-footer-links">
+        ${links}
+      </div>
+    </div>
+  </footer>`;
+}
+
+export function renderHeroPreviewFallback(startRow = 17, endRow = 28) {
+  const csvPath = p('public/csv-files/base-sample.csv');
+  if (!existsSync(csvPath)) return '';
+  const parser = new CsvParser({ delimiter: ',' });
+  const rows = parser.parseChunk(readFileSync(csvPath, 'utf-8'), true);
+  const headers = rows[0] || [];
+  const slice = rows.slice(startRow - 1, endRow);
+  const headCells = ['<th scope="col"></th>', ...headers.map((h) => `<th scope="col">${escapeHtml(h)}</th>`)].join('');
+  const bodyRows = slice
+    .map((r, idx) => {
+      const rowNum = startRow + idx;
+      const cells = headers.map((_, x) => `<td>${escapeHtml(r[x] ?? '')}</td>`).join('');
+      return `<tr><th scope="row">${rowNum}</th>${cells}</tr>`;
+    })
+    .join('\n');
+  return `<table class="hero-fallback-table" data-total-rows="${rows.length}" aria-label="NanoCell CSV sample data preview (rows ${startRow} to ${endRow})"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+}
+
+export function resolveArticleCssHref() {
+  const assetsDir = p('dist/assets');
+  if (!existsSync(assetsDir)) return '/web/article-theme.css';
+  const match = readdirSync(assetsDir).find((f) => /^article-theme-.*\.css$/.test(f));
+  return match ? `/assets/${match}` : '/web/article-theme.css';
+}
+
+export function renderArticleHtml(article, allArticles = [], { articleCssHref = '/web/article-theme.css', appVersion = '' } = {}) {
   const pageTpl = readFileSync(p('templates/article.html'), 'utf-8');
   const related = sortByFeaturedOrder(
-    allArticles.filter((a) => a.slug !== article.slug && a.slug !== 'pwa-showcase')
+    allArticles.filter((a) => a.slug !== article.slug)
   ).slice(0, 3);
   const moreArticlesHtml = renderArticleCards(related);
 
@@ -158,6 +227,9 @@ export function renderArticleHtml(article, allArticles = []) {
     .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(article.description))
     .replace(/\{\{CANONICAL_URL\}\}/g, `${siteOrigin}/article/${article.slug}.html`)
     .replace(/\{\{OG_IMAGE\}\}/g, escapeHtml(article.ogImage))
+    .replace(/\{\{ARTICLE_CSS_HREF\}\}/g, escapeHtml(articleCssHref))
+    .replace(/\{\{SECONDARY_NAV\}\}/g, () => renderSecondaryNav({ active: 'article' }))
+    .replace(/\{\{SECONDARY_FOOTER\}\}/g, () => renderSecondaryFooter({ active: 'article', appVersion }))
     .replace(/\{\{BODY\}\}/g, article.htmlBody)
     .replace(/\{\{MORE_ARTICLES\}\}/g, moreArticlesHtml);
 }
@@ -166,6 +238,11 @@ export function syncSitemapWithArticles(sitemapPath, articles) {
   if (!existsSync(sitemapPath)) return;
   let xml = readFileSync(sitemapPath, 'utf-8');
   const today = new Date().toISOString().slice(0, 10);
+  const indexLoc = `${siteOrigin}/articles.html`;
+  if (!xml.includes(indexLoc)) {
+    const entry = `  <url>\n    <loc>${indexLoc}</loc>\n    <lastmod>${today}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
+    xml = xml.replace('</urlset>', `${entry}\n</urlset>`);
+  }
   for (const article of articles) {
     const loc = `${siteOrigin}/article/${article.slug}.html`;
     if (!xml.includes(loc)) {
@@ -193,22 +270,32 @@ export function serveWebpageDev(url, res, defaults = {}) {
   const allArticles = getAllArticles(defaults);
   const current = allArticles.find((a) => a.slug === slug) || parseArticleData(mdPath, slug, defaults);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.end(renderArticleHtml(current, allArticles));
+  res.end(renderArticleHtml(current, allArticles, { appVersion: defaults.appVersion }));
   return true;
 }
 
 export function buildWebpages(defaults = {}) {
-  copyFileSync(p('dist/web/index.html'), p('dist/index.html'));
+  if (existsSync(p('dist/web/index.html'))) {
+    renameSync(p('dist/web/index.html'), p('dist/index.html'));
+  }
+  if (existsSync(p('dist/web/articles.html'))) {
+    renameSync(p('dist/web/articles.html'), p('dist/articles.html'));
+  }
+  rmSync(p('dist/web'), { recursive: true, force: true });
   writeFileSync(p('dist/terms_of_use_and_license.html'), renderTermsHtml(defaults), 'utf-8');
-  copyFileSync(p('web/article-theme.css'), p('dist/web/article-theme.css'));
 
   const allArticles = getAllArticles(defaults);
   if (allArticles.length === 0) return;
 
+  const articleCssHref = resolveArticleCssHref();
   const outArticleDir = p('dist/article');
   mkdirSync(outArticleDir, { recursive: true });
   for (const article of allArticles) {
-    writeFileSync(join(outArticleDir, `${article.slug}.html`), renderArticleHtml(article, allArticles), 'utf-8');
+    writeFileSync(
+      join(outArticleDir, `${article.slug}.html`),
+      renderArticleHtml(article, allArticles, { articleCssHref, appVersion: defaults.appVersion }),
+      'utf-8'
+    );
   }
   syncSitemapWithArticles(p('dist/sitemap.xml'), allArticles);
 }

@@ -28,7 +28,7 @@
   <meta name="twitter:description" content="{{DESCRIPTION}}" />
   <meta name="twitter:image" content="{{OG_IMAGE}}" />
 
-  <link rel="stylesheet" type="text/css" href="/web/article-theme.css">
+  <link rel="stylesheet" type="text/css" href="{{ARTICLE_CSS_HREF}}">
 
   <script type="application/ld+json">
   {
@@ -57,18 +57,7 @@
   </script>
 </head>
 <body>
-  <nav class="site-nav" aria-label="Article Navigation">
-    <a class="nav-brand" href="/">
-      <img src="/logo.svg" alt="NanoCell CSV Editor Logo" width="32" height="32" />
-      <span>NanoCell</span>
-      <span class="brand-tag">CSV Editor</span>
-    </a>
-    <div class="nav-actions">
-      <a class="nav-link" href="/">&larr; Home</a>
-      <a class="nav-link hide-mobile" href="#more-articles">Articles</a>
-      <a class="btn" href="/app/" target="_blank" rel="noopener">Launch Editor &rarr;</a>
-    </div>
-  </nav>
+  {{SECONDARY_NAV}}
 
   <main class="page-wrap">
     <article class="article-card">
@@ -97,17 +86,6 @@
     </section>
   </main>
 
-  <footer class="article-footer">
-    <div class="article-footer-inner">
-      <div>&copy; NanoCell CSV &bull; Offline Verbatim CSV Editor</div>
-      <div class="article-footer-links">
-        <a href="/">Home</a>
-        <a href="/app/" target="_blank" rel="noopener">Launch Web App</a>
-        <a href="https://youtu.be/nidD1WhSHqI" target="_blank" rel="noopener">YouTube</a>
-        <a href="/terms_of_use_and_license.html">Terms &amp; License</a>
-        <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a>
-      </div>
-    </div>
-  </footer>
+  {{SECONDARY_FOOTER}}
 </body>
 </html>

@@ -7,22 +7,27 @@
 import { dom, getSheet, getCsvHandle, settings, env, formatShortcut } from './state.js';
 import { defineEl, bindOverlayKeys, getFocusableElements, escapeHtml, clamp } from './utils.js';
 import './Glyph.js';
+import { renderRuleCardsHtml as buildRuleCardsHtml } from './Menus.js';
 import { BoolInput, ListInput, NumInput } from './Control.js';
 import { Notification } from './Notification.js';
 import {
-  ENCODING_OPTIONS,
-  DELIMITER_OPTIONS,
-  EOL_OPTIONS,
   formatDelimiterOption,
   formatLineTerminatorOption,
   formatEncodingLabel,
   supportsBom,
 } from '../core/Csv.js';
 import {
+  ENCODING_OPTIONS,
+  DELIMITER_OPTIONS,
+  EOL_OPTIONS,
+  DEFAULT_MACROS,
+  formatDelimiterDisplay,
+  formatRuleLabel,
+} from '../core/catalog.js';
+import {
   DataValidator,
   VALIDATION_RULES,
   VALIDATION_RULE_MAP,
-  DEFAULT_MACROS,
   NON_VISUAL_ONLY_RE,
   summarizePrecisionLoss,
 } from '../core/DataValidator.js';
@@ -47,22 +52,21 @@ function promptPrecisionLoss(summary, onConfirm, onCancel) {
   }).show();
 }
 
+function getValidationOptions(extra) {
+  const base = {
+    commaReplacement: settings.commaReplacement,
+    booleanFormat: settings.booleanFormat,
+    preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+  };
+  return extra ? { ...base, ...extra } : base;
+}
+
 function renderRuleCardsHtml() {
-  const pinnedSet = new Set(Array.isArray(settings.pinnedValidations) ? settings.pinnedValidations : []);
-  const orderedRules = [
-    ...VALIDATION_RULES.filter(r => pinnedSet.has(r.id)),
-    ...VALIDATION_RULES.filter(r => !pinnedSet.has(r.id)),
-  ];
-  return orderedRules.map(rule => `
-    <div class="validation-rule-card${pinnedSet.has(rule.id) ? ' pinned' : ''}" data-rule-id="${rule.id}">
-      <ui-glyph icon="${rule.icon}" variant="static"></ui-glyph>
-      <div class="validation-rule-body">
-        <div class="validation-rule-title truncate">${escapeHtml(rule.label)}</div>
-        <div class="validation-rule-desc">${escapeHtml(rule.description)}</div>
-      </div>
-      <ui-glyph icon="arrow_right" variant="static" size="xs" class="glyph-dim"></ui-glyph>
-    </div>
-  `).join('');
+  return buildRuleCardsHtml(VALIDATION_RULES, {
+    pinnedIds: settings.pinnedValidations,
+    ruleOptions: getValidationOptions(),
+    showArrow: true,
+  });
 }
 
 class SideDrawerPane extends HTMLElement {
@@ -323,7 +327,7 @@ export class ValidationPane extends SideDrawerPane {
     const sheet = getSheet();
     const prevCol = this.currentCol;
     const prevView = this.view;
-    const { proposals } = DataValidator.runRule(sheet.df, this.currentRule.id);
+    const { proposals } = DataValidator.runRule(sheet.df, this.currentRule.id, getValidationOptions());
     this.items = proposals || [];
     this._currencySplitColMap.clear();
     if (prevView === 'detail' && (this.currentRule.skipColumns || (prevCol !== null && prevCol < sheet.df.width))) {
@@ -342,7 +346,7 @@ export class ValidationPane extends SideDrawerPane {
     if (!rule) return;
 
     this._dismissPendingConfirm();
-    const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId);
+    const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId, getValidationOptions());
     if (ruleId === 'headers' && !sheet.hasHeader) {
       this.emptyMessage = `Header row is disabled for this file (press ${formatShortcut({ key: 'B', ctrl: true })} to enable).`;
     } else if (reason === 'coexistence') {
@@ -374,14 +378,16 @@ export class ValidationPane extends SideDrawerPane {
     if (!rule || !Array.isArray(cols) || cols.length === 0) return 0;
 
     this._dismissPendingConfirm();
-    const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId, { cols });
+    const opts = getValidationOptions({ cols });
+    const ruleLabel = formatRuleLabel(rule, opts);
+    const { proposals, reason } = DataValidator.runRule(sheet.df, ruleId, opts);
 
     if (reason === 'coexistence') {
-      Notification.warning("Both 'dd-mm-YYYY' and 'mm-dd-YYYY' formats coexist in this column.", rule.label, 4500);
+      Notification.warning("Both 'dd-mm-YYYY' and 'mm-dd-YYYY' formats coexist in this column.", ruleLabel, 4500);
       return 0;
     }
     if (reason === 'ambiguous') {
-      Notification.warning('Cannot determine date format with certainty: no date has a digit over 12.', rule.label, 4500);
+      Notification.warning('Cannot determine date format with certainty: no date has a digit over 12.', ruleLabel, 4500);
       return 0;
     }
     if (!proposals || proposals.length === 0) {
@@ -398,7 +404,7 @@ export class ValidationPane extends SideDrawerPane {
       targetSheet.clampSelection(false);
       targetSheet.syncToolbarColumns?.();
       this.syncWithSheet();
-      Notification.quick(`${rule.label}: updated ${items.length} cell${items.length === 1 ? '' : 's'}`);
+      Notification.quick(`${ruleLabel}: updated ${items.length} cell${items.length === 1 ? '' : 's'}`);
       return items.length;
     };
 
@@ -410,12 +416,12 @@ export class ValidationPane extends SideDrawerPane {
           this._pendingConfirmNotice = null;
           const liveSheet = getSheet();
           if (!liveSheet || liveSheet.warnIfLocked('Format')) return;
-          const fresh = DataValidator.runRule(liveSheet.df, ruleId, { cols }).proposals;
+          const fresh = DataValidator.runRule(liveSheet.df, ruleId, getValidationOptions({ cols })).proposals;
           applyDirect(liveSheet, fresh);
         },
         () => {
           this._pendingConfirmNotice = null;
-          Notification.quick(`${rule.label}: cancelled`);
+          Notification.quick(`${ruleLabel}: cancelled`);
         }
       );
       return 0;
@@ -495,7 +501,7 @@ export class ValidationPane extends SideDrawerPane {
   showColumns() {
     this.init();
     this.currentCol = this.selectedItem = null;
-    this.setView('columns', this.currentRule ? this.currentRule.label : 'Columns', 'across all columns');
+    this.setView('columns', this.currentRule ? formatRuleLabel(this.currentRule, getValidationOptions()) : 'Columns', 'across all columns');
     this.renderColumns();
   }
 
@@ -516,7 +522,7 @@ export class ValidationPane extends SideDrawerPane {
     this.init();
     this.currentCol = colIndex;
     const title = colIndex === null
-      ? (this.currentRule ? this.currentRule.label : 'Validation')
+      ? (this.currentRule ? formatRuleLabel(this.currentRule, getValidationOptions()) : 'Validation')
       : `Col ${colIndex + 1}: ${this.getColHeader(colIndex)}`;
     const scopeLabel = colIndex === null
       ? (this.currentRule?.id === 'duplicate_rows'
@@ -1014,9 +1020,10 @@ export class MacroPane extends SideDrawerPane {
       return;
     }
 
+    const ruleOpts = getValidationOptions();
     this.stepsList.innerHTML = steps.map((stepId, stepIdx) => {
       const rule = VALIDATION_RULE_MAP.get(stepId);
-      const label = rule ? rule.label : stepId;
+      const label = rule ? formatRuleLabel(rule, ruleOpts) : stepId;
       const icon = rule ? rule.icon : 'replace';
       return `
         <div class="validation-col-card macro-step-card" draggable="true" data-step-idx="${stepIdx}">
@@ -1107,7 +1114,7 @@ export class MacroPane extends SideDrawerPane {
       }
     };
 
-    const res = DataValidator.executeMacro(sheet.df, steps, { abortOnPrecisionLoss: true });
+    const res = DataValidator.executeMacro(sheet.df, steps, getValidationOptions({ abortOnPrecisionLoss: true }));
     if (res.precisionLoss) {
       this._pendingConfirmNotice = promptPrecisionLoss(
         res.precisionLoss,
@@ -1115,7 +1122,7 @@ export class MacroPane extends SideDrawerPane {
           this._pendingConfirmNotice = null;
           const liveSheet = getSheet();
           if (!liveSheet || liveSheet.warnIfLocked('Macros')) return;
-          const confirmed = DataValidator.executeMacro(liveSheet.df, steps);
+          const confirmed = DataValidator.executeMacro(liveSheet.df, steps, getValidationOptions());
           finish(liveSheet, confirmed.totalChanges);
         },
         () => {
@@ -1150,18 +1157,6 @@ function formatTimestamp(ts) {
   if (Number.isNaN(d.getTime())) return '—';
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function formatDelimiterDisplay(sep) {
-  if (!sep) return ', (Comma)';
-  const names = {
-    ',': ', (Comma)',
-    ';': '; (Semicolon)',
-    '\t': 'TAB (\\t)',
-    TAB: 'TAB (\\t)',
-    '|': '| (Pipe)',
-  };
-  return names[sep] || `'${sep}'`;
 }
 
 function buildToggleableInfoRow(labelText, controlEl, isEditableFn) {

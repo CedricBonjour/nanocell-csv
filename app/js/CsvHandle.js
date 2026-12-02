@@ -34,7 +34,6 @@ export class CsvHandle {
   constructor(options = {}) {
     this.win = options.window !== undefined ? options.window : (globalThis.window ?? null);
     this.doc = options.document !== undefined ? options.document : (globalThis.document ?? null);
-    this.createSheet = options.createSheet;
     this.handle = null;
     this.file = null;
     this.isFirstChunkLoaded = false;
@@ -308,18 +307,12 @@ export class CsvHandle {
         isStrict: kept?.isStrict ?? defaults.isStrict,
       }, Boolean(kept?.lineTerminator !== undefined || kept?.fixedWidth !== undefined || kept?.isStrict !== undefined));
       const df = new Dataframe(initialRows, { hasHeader });
-      df.lock = this.viewOnly;
-      sheet = this.createSheet(df);
-      if (!this.viewOnly && settings.readOnlyOnOpen) {
-        sheet.readOnly = true;
-        sheet.df.lock = true;
-      }
-      if (!isComplete) {
-        sheet.isLoading = true;
-        if (typeof sheet.syncLock === 'function') sheet.syncLock();
-        else sheet.df.lock = true;
-        sheet.df.isSaved = true;
-      }
+      sheet = getSheet();
+      sheet?.loadDataframe(df, {
+        viewOnly: this.viewOnly,
+        readOnly: !this.viewOnly && Boolean(settings.readOnlyOnOpen),
+        isLoading: !isComplete,
+      });
     } else {
       if ((data.encoding && data.encoding !== this.dialect.encoding) || (data.eol && !this._eolSeen)) {
         if (data.eol) this._eolSeen = true;
@@ -356,26 +349,13 @@ export class CsvHandle {
 
   onReadComplete(sheet = getSheet()) {
     if (!sheet) return;
-    sheet.isLoading = false;
-    if (typeof sheet.syncLock === 'function') sheet.syncLock();
-    else sheet.df.lock = Boolean(this.viewOnly || sheet.readOnly);
-    if (settings.trim && !this.viewOnly) {
-      const wasLocked = sheet.df.lock;
-      if (wasLocked) sheet.df.lock = false;
-      sheet.df.trimAll();
-      sheet.df.clearHistory();
-      if (wasLocked) sheet.df.lock = true;
-      if (!this._hasHeaderModified) {
-        const detected = HeaderDetector.detect(sheet.df.data);
-        if (detected !== Boolean(sheet.df.hasHeader)) {
-          this.setHasHeader(detected, { userInitiated: false });
-        }
+    const trimmed = sheet.finishLoading({ trim: Boolean(settings.trim) });
+    if (trimmed && !this._hasHeaderModified) {
+      const detected = HeaderDetector.detect(sheet.df.data);
+      if (detected !== Boolean(sheet.df.hasHeader)) {
+        this.setHasHeader(detected, { userInitiated: false });
       }
     }
-    sheet.df.isSaved = true;
-    sheet.updateViewportLayout?.();
-    sheet.refreshScrollbars();
-    sheet.refresh();
   }
 
   read(file, overrides = {}) {

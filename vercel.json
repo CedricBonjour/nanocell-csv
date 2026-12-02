@@ -34,12 +34,42 @@
     },
     {
       "source": "/nanocell-landingpage-screenshot.webp",
-      "destination": "/nanocell-app-screenshot.webp",
+      "destination": "/screenshot/nanocell-website-screenshot.webp",
       "permanent": true
     },
     {
       "source": "/mobile-slash-screenshot.webp",
-      "destination": "/nanocell-app-smartphone-screenshot.webp",
+      "destination": "/screenshot/nanocell-app-smartphone-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/nanocell-app-screenshot.webp",
+      "destination": "/screenshot/nanocell-app-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/nanocell-app-smartphone-screenshot.webp",
+      "destination": "/screenshot/nanocell-app-smartphone-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/nanocell-filter-validation-screenshot.webp",
+      "destination": "/screenshot/nanocell-filter-validation-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/nanocell-fuzzy-command-screenshot.webp",
+      "destination": "/screenshot/nanocell-fuzzy-command-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/nanocell-large-file-sampling-screenshot.webp",
+      "destination": "/screenshot/nanocell-large-file-sampling-screenshot.webp",
+      "permanent": true
+    },
+    {
+      "source": "/nanocell-macro-finder-screenshot.webp",
+      "destination": "/screenshot/nanocell-macro-finder-screenshot.webp",
       "permanent": true
     }
   ]

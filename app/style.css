@@ -2218,7 +2218,8 @@ ui-about {
 
 .about-logo {
   height: auto;
-  width: 140px;
+  width: min(260px, 72vw);
+  margin-bottom: 12px;
 }
 
 .about-footer {

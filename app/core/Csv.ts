@@ -6,6 +6,8 @@
  */
 
 import { CellValue, normalizeCellValue, displayCellValue, detectHasHeader, QUOTED_EMPTY_CELL } from './Dataframe.js';
+import { ENCODING_OPTIONS, DELIMITER_OPTIONS, EOL_OPTIONS } from './catalog.js';
+export { ENCODING_OPTIONS, DELIMITER_OPTIONS, EOL_OPTIONS };
 
 export interface CsvDialect {
   readonly delimiter: string;
@@ -37,20 +39,6 @@ export const DEFAULT_CSV_DIALECT: CsvDialect = {
   hasBom: false,
   preserveQuotedEmpty: false
 };
-
-export const ENCODING_OPTIONS: readonly { readonly value: string; readonly label: string }[] = [
-  { value: 'utf-8', label: 'UTF-8' },
-  { value: 'utf-16le', label: 'UTF-16LE' },
-  { value: 'utf-16be', label: 'UTF-16BE' },
-  { value: 'windows-1252', label: 'Windows-1252' },
-  { value: 'iso-8859-15', label: 'ISO-8859-15' },
-  { value: 'windows-1251', label: 'Windows-1251' },
-  { value: 'shift_jis', label: 'Shift-JIS' },
-  { value: 'gb18030', label: 'GB18030' },
-];
-
-export const DELIMITER_OPTIONS = [',', ';', 'TAB', '|'] as const;
-export const EOL_OPTIONS = ['CRLF', 'LF'] as const;
 
 export function normalizeDelimiter(sep?: string | null): string {
   if (!sep) return ',';
@@ -499,6 +487,13 @@ export interface EncodeResult {
   readonly unrepresentableSample?: string;
 }
 
+export interface StreamingTextDecoder {
+  readonly encoding: string;
+  readonly hasBom: boolean;
+  decode(bytes: Uint8Array, isFinal: boolean): string;
+  decodeSlice(bytes: Uint8Array, isFinal?: boolean): string;
+}
+
 function makeUtf8EncodeResult(
   fullText: string,
   hasBom: boolean,
@@ -663,14 +658,79 @@ export class TextCodec {
       fallbackUsed: false,
     };
   }
+
+  static createDecoder(options?: {
+    readonly encoding?: string | null;
+    readonly fatalExplicit?: boolean;
+  }): StreamingTextDecoder {
+    const explicit = Boolean(options?.encoding);
+    const fatalExplicit = Boolean(options?.fatalExplicit);
+    let encoding = explicit ? String(options!.encoding).toLowerCase() : 'utf-8';
+    let hasBom = false;
+    let initialized = false;
+    let decoder: TextDecoder | null = null;
+    let utf8Tail: Uint8Array | null = null;
+
+    const ensureInit = (bytes: Uint8Array) => {
+      if (initialized || bytes.length === 0) return;
+      initialized = true;
+      const bomEnc = EncodingDetector.detectBOM(bytes);
+      if (explicit) {
+        hasBom = bomEnc === encoding;
+      } else {
+        encoding = EncodingDetector.detect(bytes);
+        hasBom = bomEnc !== null;
+      }
+    };
+
+    const isFatalUtf8 = () => (!explicit || fatalExplicit) && encoding === 'utf-8';
+
+    return {
+      get encoding() { return encoding; },
+      get hasBom() { return hasBom; },
+      decode(bytes: Uint8Array, isFinal: boolean): string {
+        if (bytes.length === 0 && !initialized) return '';
+        ensureInit(bytes);
+        decoder ||= new TextDecoder(encoding, { fatal: isFatalUtf8() });
+        try {
+          const text = decoder.decode(bytes, { stream: !isFinal });
+          utf8Tail = (isFatalUtf8() && !isFinal)
+            ? EncodingDetector.getIncompleteUtf8Tail(bytes)
+            : null;
+          return text;
+        } catch {
+          let fullBytes = bytes;
+          if (utf8Tail) {
+            fullBytes = new Uint8Array(utf8Tail.length + bytes.length);
+            fullBytes.set(utf8Tail, 0);
+            fullBytes.set(bytes, utf8Tail.length);
+            utf8Tail = null;
+          }
+          hasBom = false;
+          encoding = EncodingDetector.detectFallback(fullBytes);
+          decoder = new TextDecoder(encoding, { fatal: false });
+          return decoder.decode(fullBytes, { stream: !isFinal });
+        }
+      },
+      decodeSlice(bytes: Uint8Array, isFinal = true): string {
+        if (bytes.length === 0) return '';
+        ensureInit(bytes);
+        try {
+          return new TextDecoder(encoding, { fatal: isFatalUtf8() }).decode(bytes, { stream: !isFinal });
+        } catch {
+          hasBom = false;
+          encoding = EncodingDetector.detectFallback(bytes);
+          return new TextDecoder(encoding, { fatal: false }).decode(bytes);
+        }
+      },
+    };
+  }
 }
 
 export class CsvParser {
   private dialect: CsvDialect;
   private buffer = '';
-  private textDecoder: TextDecoder | null = null;
-  private activeEncoding = '';
-  private utf8Tail: Uint8Array | null = null;
+  private streamDecoder: StreamingTextDecoder | null = null;
 
   constructor(dialect?: Partial<CsvDialect>) {
     this.dialect = resolveDialect(DEFAULT_CSV_DIALECT, dialect);
@@ -678,9 +738,7 @@ export class CsvParser {
 
   reset(): void {
     this.buffer = '';
-    this.textDecoder = null;
-    this.activeEncoding = '';
-    this.utf8Tail = null;
+    this.streamDecoder = null;
   }
 
   parseChunk(chunk: string | Uint8Array, isLastChunk: boolean): string[][] {
@@ -689,27 +747,11 @@ export class CsvParser {
       const bytes = chunk instanceof Uint8Array
         ? chunk
         : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-      if (!this.textDecoder) {
-        this.activeEncoding = this.dialect.encoding || EncodingDetector.detect(bytes);
-        this.textDecoder = new TextDecoder(this.activeEncoding, { fatal: this.activeEncoding === 'utf-8' });
-      }
-      try {
-        textChunk = this.textDecoder.decode(bytes, { stream: !isLastChunk });
-        this.utf8Tail = (this.activeEncoding === 'utf-8' && !isLastChunk)
-          ? EncodingDetector.getIncompleteUtf8Tail(bytes)
-          : null;
-      } catch {
-        let fullBytes = bytes;
-        if (this.utf8Tail) {
-          fullBytes = new Uint8Array(this.utf8Tail.length + bytes.length);
-          fullBytes.set(this.utf8Tail, 0);
-          fullBytes.set(bytes, this.utf8Tail.length);
-          this.utf8Tail = null;
-        }
-        this.activeEncoding = EncodingDetector.detectFallback(fullBytes);
-        this.textDecoder = new TextDecoder(this.activeEncoding, { fatal: false });
-        textChunk = this.textDecoder.decode(fullBytes, { stream: !isLastChunk });
-      }
+      this.streamDecoder ||= TextCodec.createDecoder({
+        encoding: this.dialect.encoding,
+        fatalExplicit: true,
+      });
+      textChunk = this.streamDecoder.decode(bytes, isLastChunk);
     } else if (typeof chunk === 'string') {
       textChunk = chunk;
     }

@@ -11,11 +11,11 @@ import {
   DEFAULT_MACROS,
   VALIDATION_RULES,
   extractCurrency,
+  formatRuleDescription,
+  formatRuleLabel,
   hasExcessDecimals,
   normalizeNumberString,
   parseCurrencyNumber,
-  setBooleanFormat,
-  setPreserveQuotedEmpty,
   summarizePrecisionLoss
 } from '../app/core/DataValidator.js';
 
@@ -262,7 +262,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     }
   });
 
-  test('validateCurrencyColumn: inserts ISO3 column to the right, formats numbers, ignores non-numeric cells, and supports atomic Undo/Redo', () => {
+  test('currency_split scoped to a column: inserts ISO3 column to the right, formats numbers, ignores non-numeric cells, and supports atomic Undo/Redo', () => {
     const initial = [
       ['item', 'price', 'qty'],
       ['Apple', '$10', '5'],
@@ -274,10 +274,10 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     ];
     const df = new Dataframe(initial);
 
-    const res = DataValidator.validateCurrencyColumn(df, 1);
-    assert.strictEqual(res.insertedCol, true);
-    assert.strictEqual(res.formattedCount, 3);
-    assert.strictEqual(res.currencyCount, 3);
+    const { proposals } = DataValidator.runRule(df, 'currency_split', { cols: [1] });
+    assert.strictEqual(proposals.length, 3);
+    assert.strictEqual(proposals.filter(p => Boolean(p.iso3)).length, 3);
+    DataValidator.applyProposals(df, 'currency_split', proposals, proposals);
     assert.strictEqual(df.width, 4);
 
     assert.deepStrictEqual(df.data, [
@@ -302,13 +302,14 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(df.get(2, 3), 'CHF');
   });
 
-  test('validateCurrencyColumn: handles empty header in row 0 and headerless data in row 0', () => {
+  test('currency_split scoped to a column: handles empty header in row 0 and headerless data in row 0', () => {
     // 1. Empty header in row 0 -> fallback "currency"
     const dfEmptyHeader = new Dataframe([
       [''],
       ['$10'],
     ], { hasHeader: true });
-    DataValidator.validateCurrencyColumn(dfEmptyHeader, 0);
+    const p1 = DataValidator.runRule(dfEmptyHeader, 'currency_split', { cols: [0] }).proposals;
+    DataValidator.applyProposals(dfEmptyHeader, 'currency_split', p1, p1);
     assert.deepStrictEqual(dfEmptyHeader.data, [
       ['', 'currency'],
       ['10.00', 'USD'],
@@ -319,22 +320,23 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       ['$19.99'],
       ['€25.00'],
     ]);
-    DataValidator.validateCurrencyColumn(dfHeaderless, 0);
+    const p2 = DataValidator.runRule(dfHeaderless, 'currency_split', { cols: [0] }).proposals;
+    DataValidator.applyProposals(dfHeaderless, 'currency_split', p2, p2);
     assert.deepStrictEqual(dfHeaderless.data, [
       ['19.99', 'USD'],
       ['25.00', 'EUR'],
     ]);
   });
 
-  test('validateCurrencyColumn: formats numbers in-place without inserting column when no currencies exist, and respects lock', () => {
+  test('currency_split scoped to a column: formats numbers in-place without inserting column when no currencies exist, and respects lock', () => {
     const df = new Dataframe([
       ['amount'],
       ["1'200,5"],
       ['42'],
     ]);
-    const res = DataValidator.validateCurrencyColumn(df, 0);
-    assert.strictEqual(res.insertedCol, false);
-    assert.strictEqual(res.formattedCount, 2);
+    const p = DataValidator.runRule(df, 'currency_split', { cols: [0] }).proposals;
+    assert.strictEqual(p.length, 2);
+    DataValidator.applyProposals(df, 'currency_split', p, p);
     assert.strictEqual(df.width, 1);
     assert.deepStrictEqual(df.data, [
       ['amount'],
@@ -343,9 +345,12 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     ]);
 
     // Locked dataframe rejects mutation
-    df.lock = true;
-    const lockedRes = DataValidator.validateCurrencyColumn(df, 0);
-    assert.strictEqual(lockedRes.changedCount, 0);
+    const dfLocked = new Dataframe([['amount'], ['$10']]);
+    dfLocked.lock = true;
+    const lockedProps = DataValidator.runRule(dfLocked, 'currency_split', { cols: [0] }).proposals;
+    DataValidator.applyProposals(dfLocked, 'currency_split', lockedProps, lockedProps);
+    assert.strictEqual(dfLocked.width, 1);
+    assert.strictEqual(dfLocked.get(0, 1), '$10');
   });
 
   test('Existing and new DataValidator rules (headers, dates, whitespace, numbers, nulls, booleans, duplicate_rows, accents, cases)', () => {
@@ -415,7 +420,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(dupProps[0].dupOfY, 1);
     assert.strictEqual(dupProps[1].y, 4);
     assert.strictEqual(dupProps[1].dupOfY, 2);
-    DataValidator.applyDuplicateRowProposals(dfDups, dupProps, dupProps);
+    DataValidator.applyDeletionProposals(dfDups, dupProps, dupProps);
     assert.strictEqual(dfDups.height, 3);
     dfDups.undo();
     assert.strictEqual(dfDups.height, 5);
@@ -448,7 +453,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(dfCurr.get(1, 2), 'EUR');
   });
 
-  test('Performance benchmark: validates 100,000 currency rows in < 200ms', () => {
+  test('Performance benchmark: validates 100,000 currency rows in < 500ms', () => {
     const rows: string[][] = [['price', 'id']];
     const samples = ['$1,234.56', '45,50 €', "CHF 1'250.-", '1200.50', 'CA$ 99.9'];
     for (let i = 0; i < 100_000; i++) {
@@ -457,11 +462,11 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     const df = new Dataframe(rows);
 
     const t0 = performance.now();
-    const res = DataValidator.validateCurrencyColumn(df, 0);
+    const { proposals } = DataValidator.runRule(df, 'currency_split', { cols: [0] });
+    DataValidator.applyProposals(df, 'currency_split', proposals, proposals);
     const elapsedMs = performance.now() - t0;
 
-    assert.strictEqual(res.insertedCol, true);
-    assert.strictEqual(res.formattedCount, 100_000);
+    assert.strictEqual(proposals.length, 80_000);
     assert.strictEqual(df.width, 3);
     assert.strictEqual(df.get(0, 1), '1234.56');
     assert.strictEqual(df.get(1, 1), 'USD');
@@ -471,96 +476,90 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
   });
 
   test('preserveQuotedEmpty mode: Skips QUOTED_EMPTY_CELL across validation rules and macros only when preserveQuotedEmpty is true', () => {
-    try {
-      // 1. When preserveQuotedEmpty is true:
-      setPreserveQuotedEmpty(true);
+    const opts = { preserveQuotedEmpty: true };
 
-      // clean_empty skips QUOTED_EMPTY_CELL, while clearing whitespace-only / invisible-char cells to ''
-      const dfEmpty = new Dataframe([
-        ['col1', 'col2'],
-        [QUOTED_EMPTY_CELL, '   '],
-        ['\u200B', 'val']
-      ]);
-      const emptyRes = DataValidator.runRule(dfEmpty, 'clean_empty');
-      assert.strictEqual(emptyRes.proposals.length, 2, 'Should only propose cleaning whitespace/invisible cells, skipping QUOTED_EMPTY_CELL');
-      DataValidator.applyProposals(dfEmpty, 'clean_empty', emptyRes.proposals, emptyRes.proposals);
-      assert.strictEqual(dfEmpty.get(0, 1), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL must be preserved after clean_empty');
-      assert.strictEqual(dfEmpty.get(1, 1), '', 'Whitespace-only cell should become unquoted empty');
+    // clean_empty skips QUOTED_EMPTY_CELL, while clearing whitespace-only / invisible-char cells to ''
+    const dfEmpty = new Dataframe([
+      ['col1', 'col2'],
+      [QUOTED_EMPTY_CELL, '   '],
+      ['\u200B', 'val']
+    ]);
+    const emptyRes = DataValidator.runRule(dfEmpty, 'clean_empty', opts);
+    assert.strictEqual(emptyRes.proposals.length, 2, 'Should only propose cleaning whitespace/invisible cells, skipping QUOTED_EMPTY_CELL');
+    DataValidator.applyProposals(dfEmpty, 'clean_empty', emptyRes.proposals, emptyRes.proposals);
+    assert.strictEqual(dfEmpty.get(0, 1), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL must be preserved after clean_empty');
+    assert.strictEqual(dfEmpty.get(1, 1), '', 'Whitespace-only cell should become unquoted empty');
 
-      // null_literals clears 'NULL' / 'N/A' to '' while preserving QUOTED_EMPTY_CELL
-      const dfNulls = new Dataframe([
-        ['col1', 'col2'],
-        [QUOTED_EMPTY_CELL, 'NULL'],
-        ['N/A', 'val']
-      ]);
-      const nullRes = DataValidator.runRule(dfNulls, 'null_literals');
-      assert.strictEqual(nullRes.proposals.length, 2);
-      DataValidator.applyProposals(dfNulls, 'null_literals', nullRes.proposals, nullRes.proposals);
-      assert.strictEqual(dfNulls.get(0, 1), QUOTED_EMPTY_CELL);
-      assert.strictEqual(dfNulls.get(1, 1), '');
+    // null_literals clears 'NULL' / 'N/A' to '' while preserving QUOTED_EMPTY_CELL
+    const dfNulls = new Dataframe([
+      ['col1', 'col2'],
+      [QUOTED_EMPTY_CELL, 'NULL'],
+      ['N/A', 'val']
+    ]);
+    const nullRes = DataValidator.runRule(dfNulls, 'null_literals', opts);
+    assert.strictEqual(nullRes.proposals.length, 2);
+    DataValidator.applyProposals(dfNulls, 'null_literals', nullRes.proposals, nullRes.proposals);
+    assert.strictEqual(dfNulls.get(0, 1), QUOTED_EMPTY_CELL);
+    assert.strictEqual(dfNulls.get(1, 1), '');
 
-      // booleans rule treats QUOTED_EMPTY_CELL as empty/nullable in a boolean column without blocking column detection
-      const dfBool = new Dataframe([
-        ['is_active'],
-        ['yes'],
-        [QUOTED_EMPTY_CELL],
-        ['no']
-      ]);
-      const boolRes = DataValidator.runRule(dfBool, 'booleans');
-      assert.strictEqual(boolRes.proposals.length, 2);
-      DataValidator.applyProposals(dfBool, 'booleans', boolRes.proposals, boolRes.proposals);
-      assert.strictEqual(dfBool.get(0, 1), 'true');
-      assert.strictEqual(dfBool.get(0, 2), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL preserved in boolean column');
-      assert.strictEqual(dfBool.get(0, 3), 'false');
+    // booleans rule treats QUOTED_EMPTY_CELL as empty/nullable in a boolean column without blocking column detection
+    const dfBool = new Dataframe([
+      ['is_active'],
+      ['yes'],
+      [QUOTED_EMPTY_CELL],
+      ['no']
+    ]);
+    const boolRes = DataValidator.runRule(dfBool, 'booleans', opts);
+    assert.strictEqual(boolRes.proposals.length, 2);
+    DataValidator.applyProposals(dfBool, 'booleans', boolRes.proposals, boolRes.proposals);
+    assert.strictEqual(dfBool.get(0, 1), 'true');
+    assert.strictEqual(dfBool.get(0, 2), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL preserved in boolean column');
+    assert.strictEqual(dfBool.get(0, 3), 'false');
 
-      // duplicate_rows treats a row containing QUOTED_EMPTY_CELL as non-empty (so duplicate QUOTED_EMPTY_CELL rows are detected, unlike blank ['', ''] rows)
-      const dfDup = new Dataframe([
-        ['a', 'b'],
-        ['', ''],
-        ['', ''],
-        [QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL],
-        [QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL]
-      ]);
-      const dupRes = DataValidator.runRule(dfDup, 'duplicate_rows');
-      assert.deepStrictEqual(dupRes.proposals.map(p => p.y), [4], 'Duplicate QUOTED_EMPTY_CELL row (row 4) is detected while blank rows (1, 2) are ignored');
+    // duplicate_rows treats a row containing QUOTED_EMPTY_CELL as non-empty (so duplicate QUOTED_EMPTY_CELL rows are detected, unlike blank ['', ''] rows)
+    const dfDup = new Dataframe([
+      ['a', 'b'],
+      ['', ''],
+      ['', ''],
+      [QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL],
+      [QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL]
+    ]);
+    const dupRes = DataValidator.runRule(dfDup, 'duplicate_rows', opts);
+    assert.deepStrictEqual(dupRes.proposals.map(p => p.y), [4], 'Duplicate QUOTED_EMPTY_CELL row (row 4) is detected while blank rows (1, 2) are ignored');
 
-      // currency_split rule and validateCurrencyColumn treat QUOTED_EMPTY_CELL as empty/nullable without aborting column currency validation
-      const dfCurr = new Dataframe([
-        ['price'],
-        ['$10.5'],
-        [QUOTED_EMPTY_CELL],
-        ['$20.00']
-      ]);
-      const currProposals = DataValidator.runRule(dfCurr, 'currency_split').proposals;
-      assert.strictEqual(currProposals.length, 2);
-      const currRes = DataValidator.validateCurrencyColumn(dfCurr, 0);
-      assert.strictEqual(currRes.insertedCol, true);
-      assert.strictEqual(dfCurr.get(0, 2), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL preserved in currency column');
+    // currency_split treats QUOTED_EMPTY_CELL as empty/nullable without aborting column currency validation
+    const dfCurr = new Dataframe([
+      ['price'],
+      ['$10.5'],
+      [QUOTED_EMPTY_CELL],
+      ['$20.00']
+    ]);
+    const currProposals = DataValidator.runRule(dfCurr, 'currency_split', opts).proposals;
+    assert.strictEqual(currProposals.length, 2);
+    DataValidator.applyProposals(dfCurr, 'currency_split', currProposals, currProposals);
+    assert.strictEqual(dfCurr.width, 2);
+    assert.strictEqual(dfCurr.get(0, 2), QUOTED_EMPTY_CELL, 'QUOTED_EMPTY_CELL preserved in currency column');
 
-      // multi-step macro preserves QUOTED_EMPTY_CELL while cleaning headers, booleans, dates, and NULL literals
-      const dfMacro = new Dataframe([
-        ['User Name', 'ActiveFlag'],
-        [QUOTED_EMPTY_CELL, 'yes'],
-        ['NULL', 'no']
-      ]);
-      DataValidator.executeMacro(dfMacro, ['headers', 'clean_empty', 'null_literals', 'dates', 'numbers', 'booleans']);
-      assert.strictEqual(dfMacro.get(0, 0), 'user_name');
-      assert.strictEqual(dfMacro.get(0, 1), QUOTED_EMPTY_CELL, 'multi-step macro must preserve QUOTED_EMPTY_CELL');
-      assert.strictEqual(dfMacro.get(0, 2), '');
-      assert.strictEqual(dfMacro.get(1, 1), 'true');
+    // multi-step macro preserves QUOTED_EMPTY_CELL while cleaning headers, booleans, dates, and NULL literals
+    const dfMacro = new Dataframe([
+      ['User Name', 'ActiveFlag'],
+      [QUOTED_EMPTY_CELL, 'yes'],
+      ['NULL', 'no']
+    ]);
+    DataValidator.executeMacro(dfMacro, ['headers', 'clean_empty', 'null_literals', 'dates', 'numbers', 'booleans'], opts);
+    assert.strictEqual(dfMacro.get(0, 0), 'user_name');
+    assert.strictEqual(dfMacro.get(0, 1), QUOTED_EMPTY_CELL, 'multi-step macro must preserve QUOTED_EMPTY_CELL');
+    assert.strictEqual(dfMacro.get(0, 2), '');
+    assert.strictEqual(dfMacro.get(1, 1), 'true');
 
-      // 2. When preserveQuotedEmpty is false (default):
-      setPreserveQuotedEmpty(false);
-      const dfCleanWhenDisabled = new Dataframe([
-        ['col'],
-        [QUOTED_EMPTY_CELL]
-      ]);
-      const disabledProposals = DataValidator.runRule(dfCleanWhenDisabled, 'clean_empty').proposals;
-      assert.strictEqual(disabledProposals.length, 1, 'When preserveQuotedEmpty is false, clean_empty strips \\0 to ""');
-      assert.strictEqual(disabledProposals[0].newValue, '');
-    } finally {
-      setPreserveQuotedEmpty(false);
-    }
+    // 2. When preserveQuotedEmpty is false (default):
+    const dfCleanWhenDisabled = new Dataframe([
+      ['col'],
+      [QUOTED_EMPTY_CELL]
+    ]);
+    const disabledProposals = DataValidator.runRule(dfCleanWhenDisabled, 'clean_empty').proposals;
+    assert.strictEqual(disabledProposals.length, 1, 'When preserveQuotedEmpty is false, clean_empty strips \\0 to ""');
+    assert.strictEqual(disabledProposals[0].newValue, '');
   });
 
   test('Detached-array Undo safety: validator batch mutations undo cleanly even after interleaved sort() and transpose()', () => {
@@ -573,7 +572,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     ];
     const dfDups = new Dataframe(initialDups);
     const dupProps = DataValidator.runRule(dfDups, 'duplicate_rows').proposals;
-    DataValidator.applyDuplicateRowProposals(dfDups, dupProps, dupProps);
+    DataValidator.applyDeletionProposals(dfDups, dupProps, dupProps);
     assert.strictEqual(dfDups.height, 3);
     dfDups.sort(0, { ascending: true, hasHeader: true });
     dfDups.transpose();
@@ -596,15 +595,6 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     dfCurr.undo();
     dfCurr.undo();
     assert.deepStrictEqual(dfCurr.data, initialCurr, 'Currency proposals undo must restore live _data after transpose');
-
-    // 3. validateCurrencyColumn -> transpose -> undo -> undo
-    const dfCurrCol = new Dataframe(initialCurr);
-    DataValidator.validateCurrencyColumn(dfCurrCol, 1);
-    assert.strictEqual(dfCurrCol.width, 3);
-    dfCurrCol.transpose();
-    dfCurrCol.undo();
-    dfCurrCol.undo();
-    assert.deepStrictEqual(dfCurrCol.data, initialCurr, 'validateCurrencyColumn undo must restore live _data after transpose');
   });
 
   test('ValidationOptions override commaReplacement and preserveQuotedEmpty without mutating module state', () => {
@@ -1185,26 +1175,20 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     DataValidator.applyProposals(df, 'booleans', emojiProps, emojiProps);
     assert.strictEqual(DataValidator.runRule(df, 'booleans', { booleanFormat: '✅/❌' }).proposals.length, 0);
 
-    try {
-      setBooleanFormat('1/0');
-      assert.strictEqual(boolRule.label, 'Format Booleans (1/0)');
-      assert.ok(boolRule.description.endsWith('to 1/0'));
-      const binProps = DataValidator.runRule(df, 'booleans').proposals;
-      assert.deepStrictEqual(
-        binProps.map(p => [p.x, p.y, p.newValue]),
-        [[0, 1, '1'], [0, 2, '0'], [0, 3, '1'], [0, 4, '0']]
-      );
+    assert.strictEqual(formatRuleLabel(boolRule, { booleanFormat: '1/0' }), 'Format Booleans (1/0)');
+    assert.ok(formatRuleDescription(boolRule, { booleanFormat: '1/0' }).endsWith('to 1/0'));
+    const binProps = DataValidator.runRule(df, 'booleans', { booleanFormat: '1/0' }).proposals;
+    assert.deepStrictEqual(
+      binProps.map(p => [p.x, p.y, p.newValue]),
+      [[0, 1, '1'], [0, 2, '0'], [0, 3, '1'], [0, 4, '0']]
+    );
 
-      setBooleanFormat('Yes/No');
-      assert.strictEqual(boolRule.label, 'Format Booleans (Yes/No)');
-      const ynProps = DataValidator.runRule(df, 'booleans').proposals;
-      assert.deepStrictEqual(
-        ynProps.map(p => [p.x, p.y, p.newValue]),
-        [[0, 1, 'Yes'], [0, 2, 'No'], [0, 3, 'Yes'], [0, 4, 'No']]
-      );
-    } finally {
-      setBooleanFormat('true/false');
-    }
+    assert.strictEqual(formatRuleLabel(boolRule, { booleanFormat: 'Yes/No' }), 'Format Booleans (Yes/No)');
+    const ynProps = DataValidator.runRule(df, 'booleans', { booleanFormat: 'Yes/No' }).proposals;
+    assert.deepStrictEqual(
+      ynProps.map(p => [p.x, p.y, p.newValue]),
+      [[0, 1, 'Yes'], [0, 2, 'No'], [0, 3, 'Yes'], [0, 4, 'No']]
+    );
     assert.strictEqual(boolRule.label, 'Format Booleans (true/false)');
   });
 

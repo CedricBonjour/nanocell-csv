@@ -4,11 +4,12 @@
  * viewport & range selection, inline cell editing, clipboard operations, and mouse/key routing.
  */
 
-import { Dataframe, orderRange, isUrl, isIsoDate, QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
+import { Dataframe, orderRange, QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
+import { classifyCell } from '../core/catalog.js';
 import { CsvParser, CsvSerializer, SeparatorDetector, HeaderDetector } from '../core/Csv.js';
-import { dom, getSheet, setSheet, getCsvHandle, Setting, settings, env } from './state.js';
+import { dom, getCsvHandle, Setting, settings, env } from './state.js';
 import { defineEl, formatCellHtml, getTodayIsoDate, clamp, isInputElement } from './utils.js';
-import { updateFooter } from './AppLayout.js';
+import { updateFooter, openContextMenuAt } from './AppLayout.js';
 import { FinderDialog, FilterDialog } from './SheetOverlays.js';
 import { Notification } from './Notification.js';
 
@@ -78,15 +79,6 @@ class Scroller extends HTMLElement {
 
 defineEl('ui-scroller', Scroller);
 
-let dragTarget = null;
-let isCtrlDrag = false;
-let didDrag = false;
-let mousedownCell = null;
-let dragBaseRange = null;
-let mouseX = 0, mouseY = 0;
-let scrollIntervalId = null;
-let globalMouseBound = false;
-
 const LOCK_MESSAGES = {
   'view-only': 'File is in View-Only mode. Edits are disabled.',
   loading: 'File is still loading. Edits are disabled until loading finishes.',
@@ -112,278 +104,65 @@ function maxCellLineChars(raw) {
   return lineLen > max ? lineLen : max;
 }
 
-function startOutOfBoundsScroll() {
-  if (scrollIntervalId !== null) clearInterval(scrollIntervalId);
-  scrollIntervalId = setInterval(() => {
-    const sheet = getSheet();
-    if (!dragTarget || !sheet) {
-      clearInterval(scrollIntervalId);
-      scrollIntervalId = null;
-      return;
-    }
-    let changed = false;
-    const rect = sheet.getBoundingClientRect();
-    if (mouseY <= rect.top) {
-      if (sheet.rangeEnd) sheet.rangeEnd.y = sheet.baseY;
-      sheet.baseY--;
-      changed = true;
-    }
-    if (mouseX >= rect.right - 5) {
-      if (sheet.rangeEnd) sheet.rangeEnd.x = Math.min(sheet.baseX + sheet.width - 1, sheet.maxCol);
-      sheet.baseX++;
-      changed = true;
-    }
-    if (mouseY >= rect.bottom) {
-      if (sheet.rangeEnd) {
-        const maxRow = sheet.maxRow;
-        sheet.rangeEnd.y = Math.min(sheet.baseY + sheet.height - 1, maxRow);
-      }
-      sheet.baseY++;
-      changed = true;
-    }
-    if (mouseX <= rect.left + 5) {
-      if (sheet.rangeEnd) sheet.rangeEnd.x = sheet.baseX;
-      sheet.baseX--;
-      changed = true;
-    }
-    if (changed) {
-      didDrag = true;
-      sheet.refreshSelection(false);
-    }
-  }, 100);
-}
-
-function bindGlobalMouse() {
-  if (globalMouseBound) return;
-  globalMouseBound = true;
-  const isPrimaryMouseMod = (event) => (env.isMac ? event.metaKey : event.ctrlKey);
-
-  document.addEventListener('contextmenu', (event) => {
-    const bypassCustomMenu = env.isMac ? event.metaKey : event.ctrlKey;
-    if (!bypassCustomMenu && !isInputElement(event.target)) {
-      event.preventDefault();
-      dom.contextMenu.openAt(event);
-    }
-  });
-
-  document.addEventListener('mouseup', (event) => {
-    if (event.buttons < 1) {
-      const sheet = getSheet();
-      if (dragTarget instanceof Scroller) dragTarget.endDrag();
-      else if (dragTarget && sheet) {
-        const ctrlHeld = isCtrlDrag || isPrimaryMouseMod(event);
-        if (didDrag && ctrlHeld && sheet.rangeEnd) {
-          sheet.expand();
-        } else if (!didDrag && ctrlHeld && mousedownCell) {
-          sheet.selectRange(
-            mousedownCell.colOffset + sheet.baseX,
-            mousedownCell.rowOffset + sheet.baseY
-          );
-          if (mousedownCell.firstElementChild?.classList.contains('url')) {
-            window.open(mousedownCell.innerText, '_blank');
-          }
-        }
-      }
-      dragTarget = null;
-      isCtrlDrag = false;
-      didDrag = false;
-      mousedownCell = null;
-      dragBaseRange = null;
-      if (scrollIntervalId !== null) {
-        clearInterval(scrollIntervalId);
-        scrollIntervalId = null;
-      }
-    }
-  });
-
-  document.addEventListener('mousedown', (event) => {
-    if (dom.contextMenu?.isOpen && !dom.contextMenu.contains(event.target)) {
-      dom.contextMenu.hide();
-    }
-    const tag = event.target.tagName;
-    const sheet = getSheet();
-    const isEditingTarget = Boolean(sheet?.isEditing && event.target === sheet.inputField);
-    if (isEditingTarget) {
-      dragTarget = null;
-      return;
-    }
-    const isSheetInteraction = sheet.contains(event.target) || event.target instanceof Scroller;
-    if (
-      !isInputElement(event.target) && tag !== 'BUTTON' && tag !== 'SELECT' && tag !== 'UI-GLYPH' &&
-      isSheetInteraction
-    ) {
-      event.preventDefault();
-      if (
-        document.activeElement &&
-        document.activeElement !== document.body &&
-        (document.activeElement !== sheet.inputField || sheet.isEditing)
-      ) {
-        document.activeElement.blur();
-      }
-    }
-    if (event.button !== 0 || (env.isMac && event.ctrlKey)) return;
-
-    if (event.target instanceof Scroller) {
-      dragTarget = event.target;
-      dragTarget.startDrag(sheet);
-      return;
-    }
-
-    const cell = event.target.closest('td, th');
-    if (!cell || !sheet.contains(cell) || sheet._suppressNextMouseUntil > performance.now()) {
-      dragTarget = null;
-      return;
-    }
-
-    isCtrlDrag = Boolean(isPrimaryMouseMod(event));
-    didDrag = false;
-    mousedownCell = null;
-    dragBaseRange = null;
-
-    if (cell.colOffset < 0 && cell.rowOffset < 0) {
-      dragTarget = 'cornerHeader';
-      sheet.selectAll();
-    } else if (cell.rowOffset < 0) {
-      const col = cell.colOffset + sheet.baseX;
-      if (sheet.df.lock && col >= sheet.df.width) return;
-      dragTarget = 'colHeader';
-      sheet.selectCol(event.shiftKey ? sheet.x : col, col);
-      startOutOfBoundsScroll();
-    } else if (cell.colOffset < 0) {
-      const row = cell.rowOffset + sheet.baseY;
-      if (sheet.df.lock && row >= sheet.rowCount) return;
-      dragTarget = 'rowHeader';
-      sheet.selectRow(event.shiftKey ? sheet.y : row, row);
-      startOutOfBoundsScroll();
-    } else {
-      const col = cell.colOffset + sheet.baseX;
-      const row = cell.rowOffset + sheet.baseY;
-      if (sheet.df.lock && (col >= sheet.df.width || row >= sheet.rowCount)) return;
-      dragTarget = 'cell';
-      mousedownCell = cell;
-      const existing = (isCtrlDrag && sheet.rangeEnd) ? sheet.getOrderedRange() : null;
-      if (existing && col >= existing.xmin && col <= existing.xmax && row >= existing.ymin && row <= existing.ymax) {
-        dragBaseRange = existing;
-        sheet._x = existing.xmin;
-        sheet._y = existing.ymin;
-        sheet.rangeEnd = { x: existing.xmax, y: existing.ymax };
-        sheet.refreshSelection(false);
-      } else {
-        sheet.moveCursor(col, row, { extend: Boolean(event.shiftKey), scroll: false });
-      }
-      startOutOfBoundsScroll();
-    }
-  });
-
-  document.addEventListener('mousemove', (event) => {
-    mouseX = event.clientX;
-    mouseY = event.clientY;
-    if (event.buttons < 1) {
-      if (dragTarget instanceof Scroller) dragTarget.endDrag();
-      dragTarget = null;
-      return;
-    }
-    if (dragTarget instanceof Scroller) {
-      dragTarget.dragTo(event, getSheet());
-    }
-  });
-
-  document.addEventListener('touchstart', (event) => {
-    if (dom.contextMenu?.isOpen && !dom.contextMenu.contains(event.target)) {
-      dom.contextMenu.hide();
-    }
-    if (event.target instanceof Scroller) {
-      event.preventDefault();
-      const sheet = getSheet();
-      sheet?.stopInertia?.();
-      dragTarget = event.target;
-      dragTarget.startDrag(sheet);
-    }
-  }, { passive: false });
-
-  document.addEventListener('touchmove', (event) => {
-    if (dragTarget instanceof Scroller) {
-      event.preventDefault();
-      dragTarget.dragTo(event, getSheet());
-    }
-  }, { passive: false });
-
-  const endTouchScroller = () => {
-    if (dragTarget instanceof Scroller) {
-      dragTarget.endDrag();
-      dragTarget = null;
-    }
-  };
-  document.addEventListener('touchend', endTouchScroller);
-  document.addEventListener('touchcancel', endTouchScroller);
-}
-
 export class Sheet extends HTMLElement {
-  static _finder = null;
-  static _filter = null;
-  static _scrollerY = null;
-  static _scrollerX = null;
-
-  constructor(df = new Dataframe()) {
+  constructor() {
     super();
-    bindGlobalMouse();
-    // The filter dialog is shared across sheets: close it on the outgoing sheet before taking over.
-    if (Sheet._filter?.isOpen) Sheet._filter.close();
-    this.df = df;
-    // A dataframe handed over locked (large-file preview) stays read-only for the sheet's lifetime.
-    this.viewOnly = df.lock;
+    this._initialized = false;
+    this.df = new Dataframe();
+    this.viewOnly = false;
     this.readOnly = false;
     this.isLoading = false;
-    setSheet(this);
+    this._syncingGridSettings = false;
+    this._rowHeaderColEl = null;
+    this._colEls = [];
+    this._lastObservedSize = '';
+    this._selectedCells = [];
+    this._inertiaRafId = null;
+    this._globalEventsController = null;
+    this._drag = {
+      target: null,
+      isCtrl: false,
+      didDrag: false,
+      mousedownCell: null,
+      baseRange: null,
+      mouseX: 0,
+      mouseY: 0,
+      scrollIntervalId: null,
+    };
+    this._resetDocumentState();
+  }
+
+  connectedCallback() {
+    if (!this._initialized) return;
+    if (!this._globalEventsController) this._bindGlobalPointerEvents();
+    this._resizeObserver?.observe(this);
+  }
+
+  init() {
+    if (this._initialized) return;
+    this._initialized = true;
+
+    this.id = 'sheet';
+    this.classList.add('sheet');
 
     this.table = document.createElement('table');
-    this.finder = (Sheet._finder ||= new FinderDialog(this));
-    this.finder.sheet = this;
-    this.filter = (Sheet._filter ||= new FilterDialog(this));
-    this.filter.sheet = this;
-    this.scrollerY = (Sheet._scrollerY ||= new Scroller(true));
-    this.scrollerX = (Sheet._scrollerX ||= new Scroller(false));
+    this.finder = new FinderDialog(this);
+    this.filter = new FilterDialog(this);
+    this.scrollerY = new Scroller(true);
+    this.scrollerX = new Scroller(false);
 
-    this.filterRows = null;
     this.inputField = document.createElement('textarea');
     this.inputField.rows = 1;
     this.inputField.spellcheck = false;
     this.inputField.setAttribute('aria-label', 'Cell editor');
     this.inputField.classList.add('cell-editor-dormant');
-    this.isEditing = false;
-    this._pendingViewportUpdate = false;
-    this.viewCols = settings.cols;
-    this.viewRows = settings.rows;
-    this.cancelEditOnBlur = false;
-    this.rangeEnd = undefined;
-    this.expandedCol = null;
-    this._syncingGridSettings = false;
-    this._rowHeaderColEl = null;
-    this._colEls = [];
-    this._colWidthKey = '';
-    this._lastObservedSize = '';
-    this._x = 0;
-    this._y = 0;
-    this._baseX = 0;
-    this._baseY = 0;
-    this._selectedCells = [];
-    this._touchState = null;
-    this._inertiaRafId = null;
-    this._suppressNextMouseUntil = 0;
-    this._wheelRemX = 0;
-    this._wheelRemY = 0;
-    this._zoomRem = 0;
-    this._wheelLastTs = 0;
 
-    this.id = 'sheet';
-    this.classList.add('sheet');
     this.appendChild(this.table);
+    dom.mainContainer.append(this.scrollerY, this.scrollerX);
 
     this.bindEvents();
+    this._bindGlobalPointerEvents();
 
-    const container = dom.mainContainer;
-    container.querySelectorAll('ui-sheet').forEach(el => el.remove());
-    container.append(this, this.scrollerY, this.scrollerX);
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => {
         cancelAnimationFrame(this._resizeRafId);
@@ -411,9 +190,286 @@ export class Sheet extends HTMLElement {
       });
       this._resizeObserver.observe(this);
     }
+  }
 
-    dom.validationPane.reset();
+  _clearDrag() {
+    const d = this._drag;
+    if (d.target instanceof Scroller) d.target.endDrag();
+    d.target = null;
+    d.isCtrl = false;
+    d.didDrag = false;
+    d.mousedownCell = null;
+    d.baseRange = null;
+    if (d.scrollIntervalId !== null) {
+      clearInterval(d.scrollIntervalId);
+      d.scrollIntervalId = null;
+    }
+  }
+
+  _startOutOfBoundsScroll() {
+    const d = this._drag;
+    if (d.scrollIntervalId !== null) clearInterval(d.scrollIntervalId);
+    d.scrollIntervalId = setInterval(() => {
+      if (!d.target) {
+        clearInterval(d.scrollIntervalId);
+        d.scrollIntervalId = null;
+        return;
+      }
+      let changed = false;
+      const rect = this.getBoundingClientRect();
+      if (d.mouseY <= rect.top) {
+        if (this.rangeEnd) this.rangeEnd.y = this.baseY;
+        this.baseY--;
+        changed = true;
+      }
+      if (d.mouseX >= rect.right - 5) {
+        if (this.rangeEnd) this.rangeEnd.x = Math.min(this.baseX + this.width - 1, this.maxCol);
+        this.baseX++;
+        changed = true;
+      }
+      if (d.mouseY >= rect.bottom) {
+        if (this.rangeEnd) {
+          this.rangeEnd.y = Math.min(this.baseY + this.height - 1, this.maxRow);
+        }
+        this.baseY++;
+        changed = true;
+      }
+      if (d.mouseX <= rect.left + 5) {
+        if (this.rangeEnd) this.rangeEnd.x = this.baseX;
+        this.baseX--;
+        changed = true;
+      }
+      if (changed) {
+        d.didDrag = true;
+        this.refreshSelection(false);
+      }
+    }, 100);
+  }
+
+  _bindGlobalPointerEvents() {
+    this._globalEventsController?.abort();
+    this._globalEventsController = new AbortController();
+    const { signal } = this._globalEventsController;
+    const d = this._drag;
+    const isPrimaryMouseMod = (event) => (env.isMac ? event.metaKey : event.ctrlKey);
+
+    document.addEventListener('contextmenu', (event) => {
+      const bypassCustomMenu = env.isMac ? event.metaKey : event.ctrlKey;
+      if (!bypassCustomMenu && !isInputElement(event.target)) {
+        event.preventDefault();
+        openContextMenuAt(event);
+      }
+    }, { signal });
+
+    document.addEventListener('mouseup', (event) => {
+      if (event.buttons < 1) {
+        if (d.target && !(d.target instanceof Scroller)) {
+          const ctrlHeld = d.isCtrl || isPrimaryMouseMod(event);
+          if (d.didDrag && ctrlHeld && this.rangeEnd) {
+            this.expand();
+          } else if (!d.didDrag && ctrlHeld && d.mousedownCell) {
+            this.selectRange(
+              d.mousedownCell.colOffset + this.baseX,
+              d.mousedownCell.rowOffset + this.baseY
+            );
+            if (d.mousedownCell.firstElementChild?.classList.contains('url')) {
+              window.open(d.mousedownCell.innerText, '_blank');
+            }
+          }
+        }
+        this._clearDrag();
+      }
+    }, { signal });
+
+    document.addEventListener('mousedown', (event) => {
+      if (dom.contextMenu?.isOpen && !dom.contextMenu.contains(event.target)) {
+        dom.contextMenu.hide();
+      }
+      const tag = event.target.tagName;
+      if (this.isEditing && event.target === this.inputField) {
+        d.target = null;
+        return;
+      }
+      const isSheetInteraction = this.contains(event.target) || event.target instanceof Scroller;
+      if (
+        !isInputElement(event.target) && tag !== 'BUTTON' && tag !== 'SELECT' && tag !== 'UI-GLYPH' &&
+        isSheetInteraction
+      ) {
+        event.preventDefault();
+        if (
+          document.activeElement &&
+          document.activeElement !== document.body &&
+          (document.activeElement !== this.inputField || this.isEditing)
+        ) {
+          document.activeElement.blur();
+        }
+      }
+      if (event.button !== 0 || (env.isMac && event.ctrlKey)) return;
+
+      if (event.target instanceof Scroller) {
+        d.target = event.target;
+        d.target.startDrag(this);
+        return;
+      }
+
+      const cell = event.target.closest('td, th');
+      if (!cell || !this.contains(cell) || this._suppressNextMouseUntil > performance.now()) {
+        d.target = null;
+        return;
+      }
+
+      d.isCtrl = Boolean(isPrimaryMouseMod(event));
+      d.didDrag = false;
+      d.mousedownCell = null;
+      d.baseRange = null;
+
+      if (cell.colOffset < 0 && cell.rowOffset < 0) {
+        d.target = 'cornerHeader';
+        this.selectAll();
+      } else if (cell.rowOffset < 0) {
+        const col = cell.colOffset + this.baseX;
+        if (this.df.lock && col >= this.df.width) return;
+        d.target = 'colHeader';
+        this.selectCol(event.shiftKey ? this.x : col, col);
+        this._startOutOfBoundsScroll();
+      } else if (cell.colOffset < 0) {
+        const row = cell.rowOffset + this.baseY;
+        if (this.df.lock && row >= this.rowCount) return;
+        d.target = 'rowHeader';
+        this.selectRow(event.shiftKey ? this.y : row, row);
+        this._startOutOfBoundsScroll();
+      } else {
+        const col = cell.colOffset + this.baseX;
+        const row = cell.rowOffset + this.baseY;
+        if (this.df.lock && (col >= this.df.width || row >= this.rowCount)) return;
+        d.target = 'cell';
+        d.mousedownCell = cell;
+        const existing = (d.isCtrl && this.rangeEnd) ? this.getOrderedRange() : null;
+        if (existing && col >= existing.xmin && col <= existing.xmax && row >= existing.ymin && row <= existing.ymax) {
+          d.baseRange = existing;
+          this._x = existing.xmin;
+          this._y = existing.ymin;
+          this.rangeEnd = { x: existing.xmax, y: existing.ymax };
+          this.refreshSelection(false);
+        } else {
+          this.moveCursor(col, row, { extend: Boolean(event.shiftKey), scroll: false });
+        }
+        this._startOutOfBoundsScroll();
+      }
+    }, { signal });
+
+    document.addEventListener('mousemove', (event) => {
+      d.mouseX = event.clientX;
+      d.mouseY = event.clientY;
+      if (event.buttons < 1) {
+        if (d.target instanceof Scroller) d.target.endDrag();
+        d.target = null;
+        return;
+      }
+      if (d.target instanceof Scroller) {
+        d.target.dragTo(event, this);
+      }
+    }, { signal });
+
+    document.addEventListener('touchstart', (event) => {
+      if (dom.contextMenu?.isOpen && !dom.contextMenu.contains(event.target)) {
+        dom.contextMenu.hide();
+      }
+      if (event.target instanceof Scroller) {
+        event.preventDefault();
+        this.stopInertia();
+        d.target = event.target;
+        d.target.startDrag(this);
+      }
+    }, { passive: false, signal });
+
+    document.addEventListener('touchmove', (event) => {
+      if (d.target instanceof Scroller) {
+        event.preventDefault();
+        d.target.dragTo(event, this);
+      }
+    }, { passive: false, signal });
+
+    const endTouchScroller = () => {
+      if (d.target instanceof Scroller) {
+        d.target.endDrag();
+        d.target = null;
+      }
+    };
+    document.addEventListener('touchend', endTouchScroller, { signal });
+    document.addEventListener('touchcancel', endTouchScroller, { signal });
+  }
+
+  _resetEditorElement() {
+    const field = this.inputField;
+    if (!field) return;
+    field.parentNode?.classList?.remove('editing');
+    field.classList.remove('expand-up');
+    field.style.height = '';
+    field.style.padding = '';
+    field.style.lineHeight = '';
+    field.style.overflowY = '';
+    field.value = '';
+    field.classList.add('cell-editor-dormant');
+  }
+
+  _resetDocumentState() {
+    if (this.isEditing) this._resetEditorElement();
+    this.isEditing = false;
+    this.cancelEditOnBlur = false;
+    this.stopInertia();
+    this._clearDrag();
+    this._touchState = null;
+    this._suppressNextMouseUntil = 0;
+    this._wheelRemX = this._wheelRemY = this._zoomRem = this._wheelLastTs = 0;
+    this._pendingViewportUpdate = false;
+
+    if (this.filter?.isOpen) this.filter.close({ silent: true });
+    this.filterRows = null;
+    this.finder?.reset();
+    dom.contextMenu?.hide?.();
+    dom.cellDialog?.close?.();
+
+    this._x = this._y = this._baseX = this._baseY = 0;
+    this.rangeEnd = undefined;
+    this.expandedCol = null;
+    this._colWidthKey = '';
+    if (this._initialized) this.clearSelectionHighlight();
+    this.viewCols = settings.cols || 7;
+    this.viewRows = settings.rows || 25;
+    dom.validationPane?.reset?.();
+  }
+
+  loadDataframe(df = new Dataframe(), { viewOnly = false, readOnly = false, isLoading = false } = {}) {
+    this.init();
+    this._resetDocumentState();
+    this.df = df;
+    this.viewOnly = Boolean(viewOnly || df.lock);
+    this.readOnly = !this.viewOnly && Boolean(readOnly);
+    this.isLoading = Boolean(isLoading);
+    this.syncLock({ silent: true });
+    if (this.isLoading) this.df.isSaved = true;
     this.updateViewportLayout(true);
+    return this;
+  }
+
+  finishLoading({ trim = false } = {}) {
+    this.isLoading = false;
+    this.syncLock();
+    let trimmed = false;
+    if (trim && !this.viewOnly) {
+      const wasLocked = this.df.lock;
+      if (wasLocked) this.df.lock = false;
+      this.df.trimAll();
+      this.df.clearHistory();
+      if (wasLocked) this.df.lock = true;
+      trimmed = true;
+    }
+    this.df.isSaved = true;
+    this.updateViewportLayout();
+    this.refreshScrollbars();
+    this.refresh();
+    return trimmed;
   }
 
   get rows() { return this.table.rows; }
@@ -754,16 +810,10 @@ export class Sheet extends HTMLElement {
       return;
     }
 
-    let cls = '';
-    if (value[0] === '!') cls += ' error';
-    if (value.trim() !== '' && !isNaN(value)) cls += ' num';
-    if (isIsoDate(value)) cls += ' date';
-    if (isUrl(value)) cls += ' url';
-    if (settings.highlightNonCompliant && (value.includes(activeSep) || value.includes('"') || value.includes('\n'))) {
-      cls += ' non-compliant';
-    }
-
-    contentDiv.className = cls.trimStart();
+    contentDiv.className = classifyCell(value, {
+      activeSep,
+      highlightNonCompliant: Boolean(settings.highlightNonCompliant),
+    });
     if (!value.includes('&') && !value.includes('<') && !value.includes('\n')) {
       contentDiv.textContent = value;
     } else {
@@ -908,32 +958,33 @@ export class Sheet extends HTMLElement {
     });
 
     this.addEventListener('mouseover', (event) => {
-      if (!dragTarget) return;
+      const d = this._drag;
+      if (!d.target) return;
       const td = event.target.closest('td');
       if (!td || td.colOffset === undefined || td.rowOffset === undefined) return;
 
-      if (dragTarget === 'cell') {
+      if (d.target === 'cell') {
         const endX = Math.min(td.colOffset + this.baseX, this.maxCol);
         const rawEndY = td.rowOffset + this.baseY;
         const endY = Math.min(rawEndY, this.maxRow);
-        if (td !== mousedownCell) didDrag = true;
-        if (dragBaseRange) {
+        if (td !== d.mousedownCell) d.didDrag = true;
+        if (d.baseRange) {
           this.rangeEnd = {
-            x: endX < dragBaseRange.xmin ? endX : Math.max(endX, dragBaseRange.xmax),
-            y: endY < dragBaseRange.ymin ? endY : Math.max(endY, dragBaseRange.ymax),
+            x: endX < d.baseRange.xmin ? endX : Math.max(endX, d.baseRange.xmax),
+            y: endY < d.baseRange.ymin ? endY : Math.max(endY, d.baseRange.ymax),
           };
         } else {
           this.rangeEnd = (endX === this._x && endY === this._y) ? undefined : { x: endX, y: endY };
         }
         this.refreshSelection(false);
-      } else if (dragTarget === 'colHeader' && td.colOffset >= 0) {
-        didDrag = true;
+      } else if (d.target === 'colHeader' && td.colOffset >= 0) {
+        d.didDrag = true;
         this.selectCol(this.x, Math.min(td.colOffset + this.baseX, this.maxCol));
-      } else if (dragTarget === 'rowHeader' && td.rowOffset >= 0) {
+      } else if (d.target === 'rowHeader' && td.rowOffset >= 0) {
         const endY = this.filterRows
           ? Math.min(td.rowOffset + this.baseY, Math.max(0, this.filterRows.length - 1))
           : td.rowOffset + this.baseY;
-        didDrag = true;
+        d.didDrag = true;
         this.selectRow(this.y, endY);
       }
     });
@@ -1049,11 +1100,7 @@ export class Sheet extends HTMLElement {
       if (Math.hypot(totalDx, totalDy) < 8) return;
       state.isPanning = true;
       this._suppressNextMouseUntil = now + 500;
-      dragTarget = null;
-      if (scrollIntervalId !== null) {
-        clearInterval(scrollIntervalId);
-        scrollIntervalId = null;
-      }
+      this._clearDrag();
       state.lastX = t.clientX;
       state.lastY = t.clientY;
       state.lastTime = now;
@@ -1263,13 +1310,14 @@ export class Sheet extends HTMLElement {
     return null;
   }
 
-  syncLock() {
+  syncLock({ silent = false } = {}) {
     const wasLocked = Boolean(this.df.lock);
     const isLocked = this.lockReason !== null;
     this.df.lock = isLocked;
     if (isLocked && !this.isEditing && this.inputField.parentNode) {
       this.inputField.remove();
     }
+    if (silent) return;
     if (isLocked && !wasLocked) {
       this._baseX = Math.min(this._baseX, this.maxBaseX);
       this._baseY = Math.min(this._baseY, this.maxBaseY);
@@ -1452,6 +1500,18 @@ export class Sheet extends HTMLElement {
     });
   }
 
+  _setManualGrid(nextRows, nextCols) {
+    this._syncingGridSettings = true;
+    try {
+      settings.rows = nextRows;
+      settings.cols = nextCols;
+      if (settings.gridMode !== 'manual') settings.gridMode = 'manual';
+    } finally {
+      this._syncingGridSettings = false;
+    }
+    this.updateViewportLayout(true);
+  }
+
   scroll(event) {
     event.preventDefault();
     dom.contextMenu?.hide();
@@ -1488,15 +1548,7 @@ export class Sheet extends HTMLElement {
         return;
       }
 
-      this._syncingGridSettings = true;
-      try {
-        settings.rows = nextRows;
-        settings.cols = nextCols;
-        if (settings.gridMode !== 'manual') settings.gridMode = 'manual';
-      } finally {
-        this._syncingGridSettings = false;
-      }
-      this.updateViewportLayout(true);
+      this._setManualGrid(nextRows, nextCols);
       return;
     }
 
@@ -1639,18 +1691,10 @@ export class Sheet extends HTMLElement {
   commitEdit() {
     if (!this.isEditing) return;
     this.isEditing = false;
-    const parentCell = this.inputField.parentNode;
-    if (parentCell?.classList) parentCell.classList.remove('editing');
     const value = this.inputField.value;
     const cancelled = this.cancelEditOnBlur;
     this.cancelEditOnBlur = false;
-    this.inputField.classList.remove('expand-up');
-    this.inputField.style.height = '';
-    this.inputField.style.padding = '';
-    this.inputField.style.lineHeight = '';
-    this.inputField.style.overflowY = '';
-    this.inputField.value = '';
-    this.inputField.classList.add('cell-editor-dormant');
+    this._resetEditorElement();
     if (!cancelled) {
       this.editSelection(value);
       const activeCell = this.getActiveCellElement();
@@ -1867,17 +1911,7 @@ export class Sheet extends HTMLElement {
     }
 
     this._baseX = 0;
-    const nextRows = clamp(this.viewRows, minRows, maxRows);
-    this._syncingGridSettings = true;
-    try {
-      settings.rows = nextRows;
-      settings.cols = targetCols;
-      if (settings.gridMode !== 'manual') settings.gridMode = 'manual';
-    } finally {
-      this._syncingGridSettings = false;
-    }
-
-    this.updateViewportLayout(true);
+    this._setManualGrid(clamp(this.viewRows, minRows, maxRows), targetCols);
     if (rawCols > maxCols) {
       Notification.quick(`Showing ${maxCols} of ${rawCols} columns (max)`, 1800);
     }
@@ -2014,7 +2048,10 @@ export class Sheet extends HTMLElement {
 
   disconnectedCallback() {
     this._resizeObserver?.disconnect();
+    this._globalEventsController?.abort();
+    this._globalEventsController = null;
     this.stopInertia();
+    this._clearDrag();
     cancelAnimationFrame(this._resizeRafId);
     cancelAnimationFrame(this._refreshRafId);
     cancelAnimationFrame(this._selectionRafId);

@@ -16,7 +16,7 @@ You are responsible for ensuring that your use of the Software complies with app
 
 ### III - Contributions & Feedback
 
-Forking the public GitHub repository (`https://github.com/CedricBonjour/nanocell-csv`) solely to test bug fixes and submit pull requests back to that repository is expressly permitted. If you submit any code, pull requests, documentation, bug reports, or feature suggestions ("Contributions"), you grant Cedric Bonjour a perpetual, worldwide, irrevocable, non-exclusive, royalty-free, transferable, and sublicensable license to use, reproduce, modify, distribute, and relicense those Contributions under any license terms, including commercial licenses.
+Forking the public [GitHub repository](https://github.com/CedricBonjour/nanocell-csv) solely to test bug fixes and submit pull requests back to that repository is expressly permitted. If you submit any code, pull requests, documentation, bug reports, or feature suggestions ("Contributions"), you grant Cedric Bonjour a perpetual, worldwide, irrevocable, non-exclusive, royalty-free, transferable, and sublicensable license to use, reproduce, modify, distribute, and relicense those Contributions under any license terms, including commercial licenses.
 
 ### IV - Disclaimer of Warranties
 
@@ -36,10 +36,20 @@ SAVE FOR ANY CLAIM THAT CANNOT BE LIMITED OR EXCLUDED BY APPLICABLE LAW, DEATH O
 
 Should a clause be deemed invalid, such clause shall be deemed modified to the minimum extent necessary to make it valid whilst keeping its intended meaning.
 
-### VI - Privacy & Data Processing
+<h3 id="privacy">VI - Privacy &amp; Data Processing</h3>
 
-- **CSV Editor & Desktop PWA:** All CSV and TSV files opened or edited in the Software are processed 100% locally in your device's memory. We do not upload your files, set tracking cookies, or collect usage telemetry.
-- **Website Hosting & Public Star Badge:** When you access `nanocell-csv.com`, our hosting provider (**Vercel Inc.**) processes standard HTTP request metadata (such as your IP address and user-agent) in transient server logs strictly for content delivery, network security, and abuse prevention. On the marketing homepage (`/`), your browser also makes a read-only request to the public GitHub API (`api.github.com`) solely to display the repository's live star count, governed by [GitHub's Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+NanoCell separates the **Editor Application** from the **Marketing Website** so you know exactly what network activity occurs in each:
+
+#### 1. The Application (`/app/` & Installed Desktop / Store PWA)
+- **100% Local File Processing:** Every CSV and TSV file you open, inspect, validate, or save is processed exclusively in your device's memory. Your file contents are never uploaded to any server.
+- **Zero Telemetry & Zero Third-Party APIs:** The application sets no tracking cookies, collects no analytics or usage telemetry, and makes no calls to third-party APIs (including GitHub).
+- **Local Device Storage:** Your display preferences, default CSV dialect, and custom validation macros are stored locally in your browser's `localStorage`, and static application files are cached via a Service Worker for offline use (plus temporary local Cache Storage when receiving a file via OS Web Share Target). This data never leaves your device and can be cleared at any time via **About → Clear cache & reload** or your browser settings.
+- **Static Asset Delivery & Updates:** When first loading `/app/` or checking for an application update while online, your browser requests static application files from our hosting provider (**Vercel Inc.**), which processes standard HTTP request metadata (IP address, user-agent) in transient server logs strictly for content delivery and network security. When running offline, the installed PWA makes zero network requests.
+
+#### 2. The Website (`nanocell-csv.com`, `/articles`, `/brand/`)
+- **Hosting & Delivery Logs:** When you visit `nanocell-csv.com`, our hosting provider (**Vercel Inc.**) processes standard HTTP request metadata (such as your IP address and user-agent) in transient server logs strictly for content delivery, network security, and abuse prevention.
+- **Public GitHub Star Counter (Homepage `/` only):** On the marketing homepage (`/`), your browser makes one read-only request to the public GitHub API (`api.github.com`) solely to display the repository's live star count, governed by [GitHub's Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+- **No Tracking Cookies or Ads:** The website sets no advertising or analytics cookies and loads no third-party tracking scripts.
 
 ### VII - Modifications and Updates
 

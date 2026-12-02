@@ -5,6 +5,9 @@
  * sort/filter, and undo/redo stacks with zero browser/DOM dependencies.
  */
 
+import { isUrl, isIsoDate } from './catalog.js';
+export { isUrl, isIsoDate };
+
 export interface CellCoordinate {
   readonly x: number;
   readonly y: number;
@@ -78,16 +81,6 @@ export function isNumeric(val: unknown): boolean {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();
   return trimmed !== '' && Number.isFinite(Number(trimmed));
-}
-
-export function isUrl(val: unknown): boolean {
-  if (typeof val !== 'string' || val.length < 8) return false;
-  const lower = val.toLowerCase();
-  return lower.startsWith('https://') || lower.startsWith('http://');
-}
-
-export function isIsoDate(val: unknown): boolean {
-  return typeof val === 'string' && val.length === 10 && /^\d{4}-[01]\d-[0123]\d$/.test(val);
 }
 
 export const QUOTED_EMPTY_CELL = '\0';
@@ -249,7 +242,7 @@ function isLeapYear(y: number): boolean {
   return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 }
 
-function daysInMonthUtc(y: number, m: number): number {
+export function daysInMonthUtc(y: number, m: number): number {
   if (m === 2) return isLeapYear(y) ? 29 : 28;
   return m === 4 || m === 6 || m === 9 || m === 11 ? 30 : 31;
 }
@@ -265,7 +258,7 @@ function parseIsoDate(val: string): ParsedIsoDate | null {
   return { y, m, d, epochDays: Math.round(dt.getTime() / MS_PER_DAY) };
 }
 
-function formatYmd(y: number, m: number, d: number): string {
+export function formatYmd(y: number, m: number, d: number): string {
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 

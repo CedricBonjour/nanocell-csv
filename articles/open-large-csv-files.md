@@ -54,6 +54,6 @@ Editing multi-gigabyte tables manually in a spreadsheet is error-prone and belon
 > Millisecond `O(1)` interval preview
 > Safe View-Only lock prevents accidental overwrites
 
-![screenshot of big data view](/nanocell-large-file-sampling-screenshot.webp)
+![screenshot of big data view](/screenshot/nanocell-large-file-sampling-screenshot.webp)
 
 [Launch NanoCell CSV](https://www.nanocell-csv.com/)

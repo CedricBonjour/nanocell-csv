@@ -4,7 +4,37 @@
  * ZERO browser/DOM imports.
  */
 
-import { Dataframe, isNumeric, isIsoDate, isUrl, roundNumericString, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.js';
+import {
+  Dataframe,
+  isNumeric,
+  isIsoDate,
+  isUrl,
+  roundNumericString,
+  displayCellValue,
+  daysInMonthUtc,
+  formatYmd,
+  QUOTED_EMPTY_CELL,
+} from './Dataframe.js';
+import {
+  COMMA_REPLACEMENTS,
+  BOOLEAN_FORMATS,
+  BOOLEAN_FORMAT_PAIRS,
+  DEFAULT_MACROS,
+  MacroDefinition,
+  VALIDATION_RULE_DEFS,
+  ValidationRuleMeta,
+  formatRuleLabel,
+  formatRuleDescription,
+} from './catalog.js';
+
+export {
+  COMMA_REPLACEMENTS,
+  BOOLEAN_FORMATS,
+  DEFAULT_MACROS,
+  formatRuleLabel,
+  formatRuleDescription,
+};
+export type { MacroDefinition };
 
 export interface ValidationProposal {
   x: number;
@@ -29,13 +59,6 @@ export interface ValidationRunResult {
   readonly reason?: 'coexistence' | 'ambiguous' | 'no_dates';
 }
 
-export interface CurrencyValidationResult {
-  readonly changedCount: number;
-  readonly formattedCount: number;
-  readonly currencyCount: number;
-  readonly insertedCol: boolean;
-}
-
 export interface ValidationOptions {
   readonly commaReplacement?: string;
   readonly booleanFormat?: string;
@@ -53,81 +76,18 @@ export interface MacroExecutionResult {
   readonly precisionLoss?: PrecisionLossSummary;
 }
 
-export interface ValidationRule {
-  readonly id: string;
-  readonly cmdId: string;
-  readonly label: string;
-  readonly description: string;
-  readonly icon: string;
-  readonly skipColumns?: boolean;
-  readonly key?: string;
-  readonly ctrl?: boolean;
-  readonly shift?: boolean;
-  readonly alt?: boolean;
+export interface ValidationRule extends ValidationRuleMeta {
   readonly transform?: (val: string) => string;
 }
 
-export const COMMA_REPLACEMENTS = ['-', ';', '|', '/', '_', ':'] as const;
-
-const COMMA_REPLACEMENT_META: Record<string, { name: string; desc: string }> = {
-  '-': { name: 'Dash', desc: 'hyphens (-)' },
-  ';': { name: 'Semicolon', desc: 'semicolons (;)' },
-  '|': { name: 'Pipe', desc: 'pipe character (|)' },
-  '/': { name: 'Slash', desc: 'slashes (/)' },
-  '_': { name: 'Underscore', desc: 'underscores (_)' },
-  ':': { name: 'Colon', desc: 'colons (:)' },
-};
-
-export const BOOLEAN_FORMATS = [
-  'true/false',
-  'TRUE/FALSE',
-  'True/False',
-  '1/0',
-  'Yes/No',
-  'Y/N',
-  'T/F',
-  'On/Off',
-  '✓/✕',
-  '✅/❌',
-] as const;
-
-const BOOLEAN_FORMAT_PAIRS: Record<string, readonly [string, string]> = {
-  'true/false': ['true', 'false'],
-  'TRUE/FALSE': ['TRUE', 'FALSE'],
-  'True/False': ['True', 'False'],
-  '1/0': ['1', '0'],
-  'Yes/No': ['Yes', 'No'],
-  'Y/N': ['Y', 'N'],
-  'T/F': ['T', 'F'],
-  'On/Off': ['On', 'Off'],
-  '✓/✕': ['✓', '✕'],
-  '✅/❌': ['✅', '❌'],
-};
-
-let commaReplacement = '-';
-let booleanFormat = 'true/false';
-let preserveQuotedEmpty = false;
-
-export function setCommaReplacement(char: string): void {
-  commaReplacement = char || '-';
-}
-
-export function setBooleanFormat(format: string): void {
-  booleanFormat = BOOLEAN_FORMAT_PAIRS[format] ? format : 'true/false';
-}
-
 function resolveBooleanPair(format?: string): readonly [string, string] {
-  const key = format ?? booleanFormat;
+  const key = format ?? 'true/false';
   return BOOLEAN_FORMAT_PAIRS[key] ?? BOOLEAN_FORMAT_PAIRS['true/false'];
-}
-
-export function setPreserveQuotedEmpty(val: boolean): void {
-  preserveQuotedEmpty = Boolean(val);
 }
 
 const TEXT_COMMA_RE = /([^\S\r\n]*),([^\S\r\n]*)/g;
 
-function replaceTextCommas(val: string, rep: string = commaReplacement): string {
+function replaceTextCommas(val: string, rep = '-'): string {
   if (!val || isNumeric(val) || !val.includes(',')) return val;
   return val.replace(TEXT_COMMA_RE, (match, before: string, after: string, offset: number, str: string) => {
     if (before.length > 0 || after.length > 0) {
@@ -140,76 +100,28 @@ function replaceTextCommas(val: string, rep: string = commaReplacement): string 
   });
 }
 
-export const VALIDATION_RULES: readonly ValidationRule[] = [
-  { id: 'headers', cmdId: 'validateHeaders', label: 'Headers & SQL Compliance', description: 'Sanitize column headers for SQL identifier standards and duplicates', icon: 'validate_headers', skipColumns: true, key: 'H', ctrl: true, shift: true },
-  { id: 'dates', cmdId: 'validateDates', label: 'Format Dates', description: 'Standardize date formats across columns to YYYY-mm-dd', icon: 'date_checker' },
-  { id: 'currency_split', cmdId: 'validateCurrencySplit', label: 'Format & Split Currency', description: 'Extract currency symbols/ISO codes to a new column and format numbers', icon: 'decimal' },
-  { id: 'currency_inline', cmdId: 'validateCurrencyInline', label: 'Format Currency (No Split)', description: 'Format currency amounts and normalize symbols/ISO codes in-place (e.g. 1234.56 EUR)', icon: 'decimal' },
-  { id: 'numbers', cmdId: 'validateNumbers', label: 'Format Numbers', description: 'Normalize locale thousand separators, decimal commas, and accounting negatives', icon: '123', transform: val => formatNumberCell(val) },
-  { id: 'integers', cmdId: 'validateIntegers', label: 'Format Integers', description: 'Normalize numbers and round decimal values to whole integers', icon: 'integer', transform: val => formatIntegerCell(val) },
-  {
-    id: 'booleans',
-    cmdId: 'validateBooleans',
-    get label() {
-      return `Format Booleans (${booleanFormat})`;
-    },
-    get description() {
-      return `Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off, ✓/✕, ✅/❌) to ${booleanFormat}`;
-    },
-    icon: 'true',
-  },
-  { id: 'null_literals', cmdId: 'validateNulls', label: 'Standardize Null Values', description: 'Clear placeholder tokens (NULL, N/A, #N/A, NaN, None, undefined) to empty cells', icon: 'remove', transform: val => normalizeNullLiteral(val) },
-  { id: 'clean_empty', cmdId: 'validateCleanEmpty', label: 'Clean Empty Cells', description: 'Clear cells containing only non-visual characters (spaces, line returns, tabs, zero-width spaces) to empty', icon: 'remove', transform: val => cleanEmptyCell(val) },
-  { id: 'empty_rows_cols', cmdId: 'validateEmptyRowsCols', label: 'Trim Empty Rows & Columns', description: 'Detect and remove completely empty rows and columns across the sheet', icon: 'trim', skipColumns: true, key: 'T', ctrl: true, alt: true },
-  { id: 'duplicate_rows', cmdId: 'validateDuplicates', label: 'Remove Duplicate Rows', description: 'Detect and remove exact duplicate rows across the sheet', icon: 'dup_rows', skipColumns: true },
-  { id: 'trim_whitespace', cmdId: 'validateWhitespace', label: 'Trim Whitespace', description: 'Remove edge whitespace, non-breaking spaces, and multiple internal spaces', icon: 'trim', transform: val => cleanWhitespace(val) },
-  { id: 'strip_accents', cmdId: 'validateAccents', label: 'Strip Accents / Diacritics', description: 'Replace accented and diacritic characters with ASCII equivalents', icon: 'replace', transform: val => stripAccents(val) },
-  { id: 'line_returns', cmdId: 'validateLineReturns', label: 'Replace Line Returns by Pipe', description: 'Replace embedded newline line breaks with pipe character (|)', icon: 'replace', transform: val => (!isNumeric(val) && val.includes('\n')) ? val.replaceAll('\n', '|') : val },
-  { id: 'double_quotes', cmdId: 'validateQuotes', label: 'Replace Double Quotes by Single', description: 'Replace double quotation marks (") with single quotes (\')', icon: 'replace', transform: val => (!isNumeric(val) && val.includes('"')) ? val.replaceAll('"', "'") : val },
-  {
-    id: 'text_commas',
-    cmdId: 'validateTextCommas',
-    get label() {
-      const meta = COMMA_REPLACEMENT_META[commaReplacement];
-      return `Replace Text Commas by ${meta ? meta.name : `'${commaReplacement}'`}`;
-    },
-    get description() {
-      const meta = COMMA_REPLACEMENT_META[commaReplacement];
-      return `Replace commas inside text cells with ${meta ? meta.desc : `'${commaReplacement}'`}`;
-    },
-    icon: 'replace',
-    transform: val => replaceTextCommas(val),
-  },
-  { id: 'lowercase', cmdId: 'validateLowercase', label: 'Force Lowercase', description: 'Convert all text cells to lowercase', icon: 'match_case', transform: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toLowerCase() : val },
-  { id: 'uppercase', cmdId: 'validateUppercase', label: 'Force Uppercase', description: 'Convert all text cells to UPPERCASE', icon: 'match_case', transform: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toUpperCase() : val },
-  { id: 'titlecase', cmdId: 'validateTitleCase', label: 'Format Title Case', description: 'Capitalize the first letter of each word in text cells', icon: 'match_case', transform: val => toTitleCase(val) },
-];
+const RULE_TRANSFORMS: Readonly<Record<string, (val: string) => string>> = {
+  numbers: val => formatNumberCell(val),
+  integers: val => formatIntegerCell(val),
+  null_literals: val => normalizeNullLiteral(val),
+  clean_empty: val => cleanEmptyCell(val),
+  trim_whitespace: val => cleanWhitespace(val),
+  strip_accents: val => stripAccents(val),
+  line_returns: val => (!isNumeric(val) && val.includes('\n')) ? val.replaceAll('\n', '|') : val,
+  double_quotes: val => (!isNumeric(val) && val.includes('"')) ? val.replaceAll('"', "'") : val,
+  text_commas: val => replaceTextCommas(val),
+  lowercase: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toLowerCase() : val,
+  uppercase: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toUpperCase() : val,
+  titlecase: val => toTitleCase(val),
+};
+
+export const VALIDATION_RULES: readonly ValidationRule[] = VALIDATION_RULE_DEFS.map(def =>
+  RULE_TRANSFORMS[def.id] ? { ...def, transform: RULE_TRANSFORMS[def.id] } : { ...def }
+);
 
 export const VALIDATION_RULE_MAP: ReadonlyMap<string, ValidationRule> = new Map(
   VALIDATION_RULES.map(r => [r.id, r])
 );
-
-export interface MacroDefinition {
-  id: string;
-  title: string;
-  description: string;
-  steps: string[];
-}
-
-export const DEFAULT_MACROS: readonly MacroDefinition[] = [
-  {
-    id: 'clean_import',
-    title: 'Clean Imported CSV',
-    description: 'Clean invisible empty cells, trim whitespace, standardize null tokens, remove duplicate rows, and trim empty rows and columns',
-    steps: ['clean_empty', 'trim_whitespace', 'null_literals', 'duplicate_rows', 'empty_rows_cols'],
-  },
-  {
-    id: 'strict_csv',
-    title: 'Strict RFC-4180 Safe Text',
-    description: 'Trim whitespace and replace embedded line returns, double quotes, and text commas',
-    steps: ['trim_whitespace', 'line_returns', 'double_quotes', 'text_commas'],
-  },
-];
 
 // --- High-Performance Currency Token Registry & Compiled Matchers ---
 
@@ -642,7 +554,7 @@ function normalizeNullLiteral(val: string): string {
 
 export const NON_VISUAL_ONLY_RE = /^[\s\u0000-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+$/;
 
-function cleanEmptyCell(val: string, preserveEmpty: boolean = preserveQuotedEmpty): string {
+function cleanEmptyCell(val: string, preserveEmpty = false): string {
   if (preserveEmpty && val === QUOTED_EMPTY_CELL) return val;
   return val && NON_VISUAL_ONLY_RE.test(val) ? '' : val;
 }
@@ -672,10 +584,7 @@ const ALPHA_BOOL_TOKENS = new Set([
 ]);
 
 export function isValidCalendarDate(year: number, month: number, day: number): boolean {
-  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1) return false;
-  const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return day <= daysInMonth[month - 1];
+  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonthUtc(year, month);
 }
 
 function parseDateCandidate(rawVal: unknown): { p1: number; p2: number; year: number; raw: string } | null {
@@ -700,14 +609,11 @@ function parseYearFirstDate(rawVal: unknown): { year: number; month: number; day
   return isValidCalendarDate(year, month, day) ? { year, month, day, raw } : null;
 }
 
-const fmtIsoDate = (y: number, m: number, d: number) =>
-  `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-
 export class DataValidator {
   private static forEachCell(
     dataframe: Dataframe,
     fn: (val: string, x: number, y: number) => void,
-    preserveEmpty: boolean = preserveQuotedEmpty,
+    preserveEmpty = false,
     cols?: readonly number[]
   ): void {
     const rows = dataframe.data;
@@ -743,11 +649,11 @@ export class DataValidator {
     if (ruleId === 'duplicate_rows') return { proposals: this.validateDuplicateRows(dataframe, options) };
     if (ruleId === 'empty_rows_cols') return { proposals: this.validateEmptyRowsCols(dataframe, options) };
     if (ruleId === 'text_commas') {
-      const rep = options?.commaReplacement ?? commaReplacement;
+      const rep = options?.commaReplacement || '-';
       return { proposals: this.scanCells(dataframe, val => replaceTextCommas(val, rep), options) };
     }
     if (ruleId === 'clean_empty') {
-      const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+      const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
       return { proposals: this.scanCells(dataframe, val => cleanEmptyCell(val, preserveEmpty), options) };
     }
     const rule = VALIDATION_RULE_MAP.get(ruleId);
@@ -764,10 +670,8 @@ export class DataValidator {
     if (dataframe.lock || !itemsList?.length) return;
     if (ruleId === 'currency_split') {
       this.applyCurrencySplitProposals(dataframe, itemsList, allItems, currencySplitColMap);
-    } else if (ruleId === 'duplicate_rows') {
-      this.applyDuplicateRowProposals(dataframe, itemsList, allItems);
-    } else if (ruleId === 'empty_rows_cols') {
-      this.applyEmptyRowColProposals(dataframe, itemsList, allItems);
+    } else if (ruleId === 'duplicate_rows' || ruleId === 'empty_rows_cols') {
+      this.applyDeletionProposals(dataframe, itemsList, allItems);
     } else {
       dataframe.applyChanges(itemsList.map(({ x, y, oldValue, newValue }) => ({ x, y, oldValue, newValue })));
     }
@@ -808,7 +712,7 @@ export class DataValidator {
   }
 
   static validateBooleans(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const [trueVal, falseVal] = resolveBooleanPair(options?.booleanFormat);
     const proposals: ValidationProposal[] = [];
     const rows = dataframe.data;
@@ -860,7 +764,7 @@ export class DataValidator {
   }
 
   static validateDuplicateRows(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const proposals: ValidationProposal[] = [];
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
@@ -899,81 +803,8 @@ export class DataValidator {
     return proposals;
   }
 
-  static applyDuplicateRowProposals(
-    dataframe: Dataframe,
-    items: ValidationProposal[],
-    allItems: ValidationProposal[] = []
-  ): void {
-    if (dataframe.lock || !items?.length) return;
-    const initialRows = dataframe.data;
-    let uniqueYs = Array.from(new Set(items.map(it => it.y)))
-      .filter(y => y >= 0 && y < dataframe.height)
-      .sort((a, b) => a - b);
-
-    if (uniqueYs.length >= dataframe.height) {
-      uniqueYs = uniqueYs.slice(1);
-    }
-    if (uniqueYs.length === 0) return;
-
-    const countLessThan = (target: number): number => {
-      let lo = 0, hi = uniqueYs.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (uniqueYs[mid] < target) lo = mid + 1;
-        else hi = mid;
-      }
-      return lo;
-    };
-
-    const snapshots = uniqueYs.map(y => ({ y, row: [...(initialRows[y] || [])] }));
-    const savedCoords = allItems.map(it => ({
-      item: it,
-      oldY: it.y,
-      oldDupOfY: it.dupOfY,
-      newY: it.y - countLessThan(it.y),
-      newDupOfY: it.dupOfY !== undefined ? it.dupOfY - countLessThan(it.dupOfY!) : undefined,
-    }));
-
-    const deletedSet = new Set(uniqueYs);
-
-    const doFn = () => {
-      const liveRows = dataframe.data;
-      let writeIdx = 0;
-      for (let readIdx = 0; readIdx < liveRows.length; readIdx++) {
-        if (!deletedSet.has(readIdx)) liveRows[writeIdx++] = liveRows[readIdx];
-      }
-      liveRows.length = writeIdx;
-      for (const c of savedCoords) {
-        c.item.y = c.newY;
-        if (c.newDupOfY !== undefined) c.item.dupOfY = c.newDupOfY;
-      }
-    };
-
-    const undoFn = () => {
-      const liveRows = dataframe.data;
-      const oldLen = liveRows.length;
-      const newLen = oldLen + snapshots.length;
-      let readIdx = oldLen - 1;
-      let snapIdx = snapshots.length - 1;
-      liveRows.length = newLen;
-      for (let writeIdx = newLen - 1; writeIdx >= 0; writeIdx--) {
-        if (snapIdx >= 0 && snapshots[snapIdx].y === writeIdx) {
-          liveRows[writeIdx] = [...snapshots[snapIdx--].row];
-        } else {
-          liveRows[writeIdx] = liveRows[readIdx--];
-        }
-      }
-      for (const c of savedCoords) {
-        c.item.y = c.oldY;
-        if (c.oldDupOfY !== undefined) c.item.dupOfY = c.oldDupOfY;
-      }
-    };
-
-    dataframe.record(doFn, undoFn);
-  }
-
   static validateEmptyRowsCols(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
@@ -1038,7 +869,7 @@ export class DataValidator {
     return proposals;
   }
 
-  static applyEmptyRowColProposals(
+  static applyDeletionProposals(
     dataframe: Dataframe,
     items: ValidationProposal[],
     allItems: ValidationProposal[] = []
@@ -1086,8 +917,10 @@ export class DataValidator {
       item: it,
       oldX: it.x,
       oldY: it.y,
+      oldDupOfY: it.dupOfY,
       newX: it.isColDeletion ? it.x - countLessThan(uniqueXs, it.x) : it.x,
       newY: it.isRowDeletion ? it.y - countLessThan(uniqueYs, it.y) : it.y,
+      newDupOfY: it.dupOfY !== undefined ? it.dupOfY - countLessThan(uniqueYs, it.dupOfY) : undefined,
     }));
 
     const doFn = () => {
@@ -1112,6 +945,7 @@ export class DataValidator {
       for (const c of savedCoords) {
         c.item.x = c.newX;
         c.item.y = c.newY;
+        if (c.newDupOfY !== undefined) c.item.dupOfY = c.newDupOfY;
       }
     };
 
@@ -1151,6 +985,7 @@ export class DataValidator {
       for (const c of savedCoords) {
         c.item.x = c.oldX;
         c.item.y = c.oldY;
+        if (c.oldDupOfY !== undefined) c.item.dupOfY = c.oldDupOfY;
       }
     };
 
@@ -1158,7 +993,7 @@ export class DataValidator {
   }
 
   static validateCurrencySplit(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (raw, x, y) => {
       const parsed = evaluateCurrencyCell(raw);
@@ -1178,7 +1013,7 @@ export class DataValidator {
   }
 
   static validateCurrencyInline(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (raw, x, y) => {
       const parsed = evaluateCurrencyCell(raw);
@@ -1320,98 +1155,12 @@ export class DataValidator {
     dataframe.record(doFn, undoFn);
   }
 
-  static validateCurrencyColumn(
-    dataframe: Dataframe,
-    colIndex: number,
-    options?: ValidationOptions
-  ): CurrencyValidationResult {
-    if (dataframe.lock || colIndex < 0 || colIndex >= dataframe.width || dataframe.height === 0) {
-      return { changedCount: 0, formattedCount: 0, currencyCount: 0, insertedCol: false };
-    }
-
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
-    const initialRows = dataframe.data;
-    const height = dataframe.height;
-    const hasHeader = dataframe.hasHeader;
-    const startY = hasHeader ? 1 : 0;
-    const swapCol = new Array<string>(height);
-    const isoCol = new Array<string>(height);
-
-    let changedCount = 0;
-    let formattedCount = 0;
-    let currencyCount = 0;
-
-    if (hasHeader) {
-      swapCol[0] = initialRows[0]?.[colIndex] ?? '';
-      isoCol[0] = '';
-    }
-
-    for (let y = startY; y < height; y++) {
-      const raw = initialRows[y]?.[colIndex] ?? '';
-      if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) {
-        swapCol[y] = raw;
-        isoCol[y] = '';
-        continue;
-      }
-
-      const { iso3, remaining } = extractCurrency(raw);
-      const formattedNum = parseCurrencyNumber(remaining);
-
-      if (formattedNum !== null) {
-        swapCol[y] = formattedNum;
-        formattedCount++;
-        if (iso3) {
-          isoCol[y] = iso3;
-          currencyCount++;
-        } else {
-          isoCol[y] = '';
-        }
-      } else {
-        swapCol[y] = raw;
-        isoCol[y] = '';
-      }
-
-      if (swapCol[y] !== raw) changedCount++;
-    }
-
-    const insertedCol = currencyCount > 0;
-    if (!insertedCol && changedCount === 0) {
-      return { changedCount: 0, formattedCount: 0, currencyCount: 0, insertedCol: false };
-    }
-
-    if (insertedCol && hasHeader) {
-      const headerBase = displayCellValue(swapCol[0]).trim();
-      isoCol[0] = headerBase ? `${headerBase}_currency` : 'currency';
-    }
-
-    let applied = false;
-    const toggle = () => {
-      const liveRows = dataframe.data;
-      const rowCount = Math.min(height, liveRows.length);
-      const insertNow = !applied;
-      applied = insertNow;
-      for (let y = 0; y < rowCount; y++) {
-        const row = liveRows[y];
-        const tmp = row[colIndex];
-        row[colIndex] = swapCol[y];
-        swapCol[y] = tmp;
-        if (insertedCol) {
-          if (insertNow) row.splice(colIndex + 1, 0, isoCol[y]);
-          else row.splice(colIndex + 1, 1);
-        }
-      }
-    };
-
-    dataframe.record(toggle, toggle);
-    return { changedCount, formattedCount, currencyCount, insertedCol };
-  }
-
   static scanCells(
     dataframe: Dataframe,
     transform: (val: string) => string,
     options?: ValidationOptions
   ): ValidationProposal[] {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (oldValue, x, y) => {
       const newValue = transform(oldValue);
@@ -1446,7 +1195,7 @@ export class DataValidator {
   }
 
   static validateDates(dataframe: Dataframe, options?: ValidationOptions): ValidationRunResult {
-    const preserveEmpty = options?.preserveQuotedEmpty ?? preserveQuotedEmpty;
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const yfList: { x: number; y: number; year: number; month: number; day: number; raw: string }[] = [];
     const ylList: { x: number; y: number; p1: number; p2: number; year: number; raw: string }[] = [];
     let dayFirst = 0, monthFirst = 0;
@@ -1469,7 +1218,7 @@ export class DataValidator {
 
     const proposals: ValidationProposal[] = [];
     for (const c of yfList) {
-      const newValue = fmtIsoDate(c.year, c.month, c.day);
+      const newValue = formatYmd(c.year, c.month, c.day);
       if (c.raw !== newValue) proposals.push({ x: c.x, y: c.y, oldValue: c.raw, newValue, status: 'pending' });
     }
 
@@ -1482,7 +1231,7 @@ export class DataValidator {
       } else {
         const isDayFirst = dayFirst > 0;
         for (const c of ylList) {
-          const newValue = fmtIsoDate(c.year, isDayFirst ? c.p2 : c.p1, isDayFirst ? c.p1 : c.p2);
+          const newValue = formatYmd(c.year, isDayFirst ? c.p2 : c.p1, isDayFirst ? c.p1 : c.p2);
           if (c.raw !== newValue) proposals.push({ x: c.x, y: c.y, oldValue: c.raw, newValue, status: 'pending' });
         }
       }

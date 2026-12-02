@@ -362,6 +362,15 @@ export class FinderDialog extends FloatingToolbar {
     this.find(true);
   }
 
+  reset() {
+    this.close();
+    this.matches = [];
+    this.lastQuery = '';
+    this.currentIndex = 0;
+    this.regexError = null;
+    this._syncMatchView();
+  }
+
   open(prefill = '', isAdvanced = false) {
     if (!this.isOpen) {
       this.setColEnabled(false, false);
@@ -461,8 +470,10 @@ export class FilterDialog extends FloatingToolbar {
     this.filterInput.select();
   }
 
-  close() {
+  close({ silent = false } = {}) {
     super.close();
+    this.filterBox.badge = '';
+    if (silent) return;
     const activeSheet = this.sheet;
     if (activeSheet) {
       activeSheet.clearFilter();
@@ -470,7 +481,6 @@ export class FilterDialog extends FloatingToolbar {
       activeSheet.refresh();
       activeSheet.refreshSelection(true);
     }
-    this.filterBox.badge = '';
   }
 
   applyFilter() {

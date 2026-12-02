@@ -1,10 +1,17 @@
 {
   "name": "NanoCell CSV",
   "short_name": "NanoCell CSV",
-  "title": "NanoCell CSV",
-  "seo_title": "NanoCell — Free CSV Editor & Viewer That Never Corrupts Data",
-  "description": "Open, edit, and clean CSV/TSV files keeping leading zeros, + signs, and dates intact. Preview multi-GB files instantly—100% offline, local, and telemetry-free.",
-  "meta_image": "https://www.nanocell-csv.com/nanocell_meta_image_banner.webp",
+  "description": "Open, edit, and clean CSV/TSV files with leading zeros, + signs, and dates intact. Preview multi-GB files instantly—100% offline and telemetry-free.",
+  "text-title": "NanoCell CSV",
+  "text-sub-header": "Data Accurate CSV Editing",
+  "text-seo-title": "NanoCell — Free CSV Editor & Viewer That Never Corrupts Data",
+  "text-meta-image": "https://www.nanocell-csv.com/nanocell_meta_image_banner.webp",
+  "text-ethos":" Simple, Reliable, Universal. Everything that makes CSV great — finally matched by the editor you open it in.",
+  "text-60": "Free offline CSV & TSV editor that never corrupts your data.",
+  "text-100": "Free offline CSV & TSV editor. Keep leading zeros, dates & IDs intact. Preview multi-GB files fast.",
+  "text-250": "NanoCell CSV is a free, offline CSV & TSV editor built for data accuracy. Every cell stays verbatim text—preserving leading zeros, + phone numbers, ISO dates, and 64-bit IDs—with instant multi-GB previews, 19 one-click cleaners, and zero telemetry.",
+  "text-500": "NanoCell CSV is a free, privacy-first CSV and TSV editor built for database import/export workflows. Unlike spreadsheets that silently strip leading zeros, mangle phone numbers, or reformat dates, NanoCell treats every cell as 100% verbatim text under strict RFC 4180 parsing. Preview 5 GB+ files in milliseconds via background O(1) sampling, run 19 one-click data cleaners and SQL prep rules with full diff previews, and work completely offline in your browser or as an installable Desktop PWA.",
+  "text-1000": "NanoCell CSV is a free, open, client-side CSV and TSV editor designed for engineers, analysts, and operations teams tired of spreadsheets silently corrupting tabular data. Every cell is handled as 100% verbatim text by default—so postal codes (02138), international phone numbers (+41 79 123 45 67), ISO dates (2026-03-04), alphanumeric SKUs (84E02), and 64-bit IDs remain untouched on open and save. Powered by a strict RFC 4180 parser with automatic delimiter and encoding detection (UTF-8, UTF-16, Shift-JIS, GB18030, Windows-1251/1252), NanoCell previews multi-gigabyte files in milliseconds using O(1) interval sampling in a Web Worker. Clean messy exports with 19 one-click validators (SQL header sanitizer, ISO-4217 currency splitter, locale decimal normalizer, duplicate finder), reusable cleanup macros, distinct NULL vs \"\" empty-string round-tripping, and JSON/Markdown/TSV export—100% locally with zero uploads, zero telemetry, and no admin rights required.",
   "nc-color": "#48a741",
   "theme_color": "#242933",
   "background_color": "#242933",
@@ -21,35 +28,42 @@
   ],
   "screenshots": [
     {
-      "src": "/nanocell-app-screenshot.webp",
+      "src": "/nanocell_meta_image_banner.webp",
+      "sizes": "1200x675",
+      "type": "image/webp",
+      "form_factor": "wide",
+      "label": "NanoCell CSV Editor — For Data Heavy Workflows"
+    },
+    {
+      "src": "/screenshot/nanocell-app-screenshot.webp",
       "sizes": "2400x1350",
       "type": "image/webp",
       "form_factor": "wide",
       "label": "NanoCell CSV Editor"
     },
     {
-      "src": "/nanocell-filter-validation-screenshot.webp",
+      "src": "/screenshot/nanocell-filter-validation-screenshot.webp",
       "sizes": "2400x1350",
       "type": "image/webp",
       "form_factor": "wide",
       "label": "Column Filtering and Data Validation"
     },
     {
-      "src": "/nanocell-fuzzy-command-screenshot.webp",
+      "src": "/screenshot/nanocell-fuzzy-command-screenshot.webp",
       "sizes": "2400x1350",
       "type": "image/webp",
       "form_factor": "wide",
       "label": "Fuzzy Command Palette"
     },
     {
-      "src": "/nanocell-macro-finder-screenshot.webp",
+      "src": "/screenshot/nanocell-macro-finder-screenshot.webp",
       "sizes": "2400x1350",
       "type": "image/webp",
       "form_factor": "wide",
       "label": "Find & Replace and Cleanup Macros"
     },
     {
-      "src": "/nanocell-app-smartphone-screenshot.webp",
+      "src": "/screenshot/nanocell-app-smartphone-screenshot.webp",
       "sizes": "1080x1920",
       "type": "image/webp",
       "form_factor": "narrow",
@@ -63,6 +77,7 @@
     "utilities",
     "business"
   ],
+  "iarc_rating_id": "bfaa159a-a587-8a5a-8940-3fcda31952b9",
   "prefer_related_applications": false,
   "related_applications": [
     {

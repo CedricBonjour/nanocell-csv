@@ -163,9 +163,14 @@ export class AboutDialog extends HTMLElement {
   }
 
   renderMain() {
+    const theme = document.documentElement.getAttribute('data-theme') || 'nord';
+    const isLightTheme = theme === 'light' || theme === 'solarized' || theme === 'slate';
+    const logoSrc = isLightTheme
+      ? '/brand/nanocell-logo-light-vertical.svg'
+      : '/brand/nanocell-logo-dark-vertical.svg';
+
     this.innerHTML = `
-      <img src="/logo.svg" class="about-logo" alt="Logo" />
-      <h1>Nanocell CSV Editor</h1>
+      <img src="${logoSrc}" class="about-logo" alt="NanoCell CSV Editor" width="260" height="184" />
       <div class="about-version-container">
         <h3>${this.version}</h3>
         ${this.isStandalone ? '<span class="about-mode-badge">(Desktop App)</span>' : ''}

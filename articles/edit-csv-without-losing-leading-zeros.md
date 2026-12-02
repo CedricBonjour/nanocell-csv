@@ -1,6 +1,6 @@
 # Edit CSV Files Without Losing Leading Zeros or Dates
 
-![csv file in nanocell screenshot](/nanocell-app-screenshot.webp)
+![csv file in nanocell screenshot](/screenshot/nanocell-app-screenshot.webp)
 
 > Traditional spreadsheets silently strip leading zeros from ZIP codes, convert long IDs into scientific notation, and rewrite ISO dates the moment you open a CSV. Here is why it happens—and how to edit CSV files with 100% verbatim text accuracy in NanoCell CSV.
 

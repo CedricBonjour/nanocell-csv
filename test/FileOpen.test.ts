@@ -226,14 +226,46 @@ function createMockTestHarness(options: {
   }
 
   // Initialize with default "Hello World" sheet just like initApp()
-  const createMockSheet = (df: Dataframe) => {
+  const createMockSheet = (initialDf: Dataframe) => {
     const sheet: any = {
-      df,
+      df: initialDf,
+      viewOnly: false,
+      readOnly: false,
+      isLoading: false,
       get hasHeader() {
         return Boolean(this.df?.hasHeader);
       },
       setHasHeader(val: boolean) {
         if (this.df) this.df.hasHeader = Boolean(val);
+      },
+      syncLock() {
+        if (this.df) this.df.lock = Boolean(this.viewOnly || this.isLoading || this.readOnly);
+      },
+      loadDataframe(df: Dataframe, { viewOnly = false, readOnly = false, isLoading = false } = {}) {
+        this.df = df;
+        this.viewOnly = Boolean(viewOnly || df.lock);
+        this.readOnly = !this.viewOnly && Boolean(readOnly);
+        this.isLoading = Boolean(isLoading);
+        this.syncLock();
+        if (this.isLoading) this.df.isSaved = true;
+        return this;
+      },
+      finishLoading({ trim = false } = {}) {
+        this.isLoading = false;
+        this.syncLock();
+        let trimmed = false;
+        if (trim && !this.viewOnly) {
+          const wasLocked = this.df.lock;
+          if (wasLocked) this.df.lock = false;
+          this.df.trimAll();
+          this.df.clearHistory();
+          if (wasLocked) this.df.lock = true;
+          trimmed = true;
+        }
+        this.df.isSaved = true;
+        this.refreshScrollbars();
+        this.refresh();
+        return trimmed;
       },
       refreshCount: 0,
       refreshScrollbarsCount: 0,
@@ -258,8 +290,7 @@ function createMockTestHarness(options: {
   const csvHandle = new CsvHandle({
     window: mockWindow,
     document: mockDocument,
-    worker,
-    createSheet: createMockSheet
+    worker
   });
 
   return {
@@ -1244,25 +1275,11 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
       postMessage() {},
       emit(msg: any) { for (const fn of listeners) fn({ data: msg }); }
     };
-    const createMockSheet = (df: Dataframe) => {
-      const sheet: any = {
-        df,
-        isLoading: false,
-        readOnly: false,
-        get hasHeader() { return Boolean(this.df?.hasHeader); },
-        setHasHeader(val: boolean) { if (this.df) this.df.hasHeader = Boolean(val); },
-        refresh() {},
-        refreshScrollbars() {},
-      };
-      setSheet(sheet);
-      return sheet;
-    };
     const handle = createMockFileHandle('a,b,\n1,2,\n3,4,\n', 'streamed.csv');
     const csvHandle = new CsvHandle({
       window: mockWindow,
       document: mockDocument,
       worker: manualWorker,
-      createSheet: createMockSheet,
     });
 
     const prevTrim = settings.trim;

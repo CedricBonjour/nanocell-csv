@@ -1,7 +1,7 @@
 # Clean and Prepare Messy CSV Files for SQL Database Imports
 
 
-![csv file in nanocell screenshot](/nanocell-macro-finder-screenshot.webp)
+![csv file in nanocell screenshot](/screenshot/nanocell-macro-finder-screenshot.webp)
 
 > Database `COPY` and CSV import pipelines fail constantly due to dirty column headers, European decimal commas, currency symbols, `NULL` strings, and unescaped quotes. Learn how to sanitize messy CSV exports for SQL in seconds with NanoCell CSV.
 

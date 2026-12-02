@@ -13,6 +13,12 @@
     <priority>0.5</priority>
   </url>
   <url>
+    <loc>https://www.nanocell-csv.com/articles.html</loc>
+    <lastmod>2026-12-01</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://www.nanocell-csv.com/article/edit-csv-without-losing-leading-zeros.html</loc>
     <lastmod>2026-10-29</lastmod>
     <changefreq>monthly</changefreq>

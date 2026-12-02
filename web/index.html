@@ -44,9 +44,8 @@
   <meta name="twitter:image" content="__APP_META_IMAGE__" />
   <meta name="twitter:image:alt" content="NanoCell CSV Editor &amp; Viewer — 100% verbatim CSV editing without corrupting leading zeros, dates, or phone numbers" />
 
-  <!-- Stylesheet & LCP Hero Image Preload -->
+  <!-- Stylesheet -->
   <link rel="stylesheet" type="text/css" href="/web/theme.css">
-  <link rel="preload" as="image" href="/nanocell-app-screenshot.webp" type="image/webp" fetchpriority="high">
 
   <!-- Structured Data: JSON-LD Schema.org -->
   <script type="application/ld+json">
@@ -81,7 +80,7 @@
         "license": "https://www.nanocell-csv.com/terms_of_use_and_license.html",
         "description": "__APP_DESCRIPTION__",
         "image": "__APP_META_IMAGE__",
-        "screenshot": "https://www.nanocell-csv.com/nanocell-app-screenshot.webp",
+        "screenshot": "https://www.nanocell-csv.com/screenshot/nanocell-app-screenshot.webp",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -133,10 +132,34 @@
           },
           {
             "@type": "Question",
-            "name": "How do I install NanoCell on a corporate laptop without admin rights?",
+            "name": "NanoCell is a PWA? What is that?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "On Windows, install NanoCell CSV directly from the Microsoft Store (or via winget install 9NCS78MC780R). Across Windows, macOS, and Linux, you can also open NanoCell in Chrome, Edge, or Brave and click Install in the top navigation bar for a standalone desktop app with native .csv and .tsv file associations—or pin it via Add tab to taskbar in Firefox (Windows) or File -> Add to Dock in Safari (macOS) with no administrator permissions needed."
+              "text": "A Progressive Web App (PWA) is a lightweight application built with standard web technologies that installs directly from your browser and runs like a native desktop or mobile app. Once installed, NanoCell opens in its own standalone window, works 100% offline, supports native .csv and .tsv file associations, stays sandboxed by your browser's security model, and updates automatically without bulky installers or admin permissions."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I install NanoCell?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Click Install in the top bar from Chrome, Edge, or Brave on Windows, macOS, or Linux (or use Add tab to taskbar in Firefox on Windows and File -> Add to Dock in Safari on macOS). On Windows, you can also install from the Microsoft Store or run winget install 9NCS78MC780R—or skip installing altogether and launch it straight in your browser."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I use NanoCell on a corporate laptop without admin rights?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Browser PWA installation requires no administrator privileges and runs no .exe or .msi installer—it lives cleanly inside your browser's security sandbox. Even on strictly locked-down machines, the full editor works directly in a browser tab with zero installation."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "My colleagues keep messing up company CSV files — how can NanoCell help?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Set NanoCell as the default app for .csv and .tsv files across your company (via Microsoft Store, winget install 9NCS78MC780R, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell protects files with verbatim plain-text editing (preserving leading zeros, dates, IDs, and original encoding/delimiter/EOL), optional Open in read-only mode to prevent accidental edits, visual warnings on non-compliant delimiters/quotes/newlines, Save-Strict mode to block malformed saves, Always force save with defaults to standardize team exports, and 100% local offline execution so sensitive data never leaves the machine."
             }
           },
           {
@@ -154,6 +177,14 @@
               "@type": "Answer",
               "text": "By default, NanoCell follows strict RFC 4180 and treats both ,, and ,\"\", as empty cells. To keep them distinct during round-trips, enable Preserve quoted empty strings (\"\") under Settings -> Csv Open. Quoted empty strings are displayed with an empty string badge, saved back as \"\", and can be inserted anytime via the right-click context menu or Command Palette."
             }
+          },
+          {
+            "@type": "Question",
+            "name": "Is NanoCell open source? I don't understand the license.",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "NanoCell is source-available rather than OSI open source—its full source code is public on GitHub under the PolyForm Strict License 1.0.0. In plain English: it is free for personal, academic, nonprofit, research, and public-sector use; you can audit the code and submit bug fixes or pull requests on GitHub, but you cannot redistribute copies or publish modified derivatives; and for-profit businesses using NanoCell for commercial operations require a commercial license (contact nanocell.csv@gmail.com for team licensing or a 30-day workplace evaluation)."
+            }
           }
         ]
       }
@@ -164,17 +195,15 @@
 
 <body>
   <nav aria-label="Main Navigation">
-    <a class="nav_element navTitleBlock" href="#header">
-      <img id="navLogo" src="/logo.svg" alt="NanoCell CSV Editor Logo" />
+    <a class="nav_element navTitleBlock" href="#header" aria-label="NanoCell CSV Editor">
+      <img id="navLogo" src="/logo.svg" alt="NanoCell CSV Editor Logo" width="29" height="29" />
       <span id="navTitle">NanoCell</span>
-      <span class="brand-tag">CSV Editor</span>
+      <span class="nav-brand-sub">CSV Editor</span>
     </a>
     <div class="grow"></div>
-    <a class="nav_element hide_tablet" href="#why-nanocell">Why NanoCell</a>
     <a class="nav_element hide_tablet" href="#features">Features</a>
-    <a class="nav_element hide_tablet" href="#about">About</a>
     <a class="nav_element hide_tablet" href="#faq">FAQ</a>
-    <a class="nav_element hide_tablet" href="#compare">Compare</a>
+    <a class="nav_element hide_tablet" href="#contribute">Community</a>
     <div class="nav_element" id="gh-star-nav">
       <a class="gh-star-badge" href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener" aria-label="Star NanoCell CSV on GitHub">
         <span class="gh-star-btn">
@@ -185,10 +214,10 @@
       </a>
     </div>
     <div class="nav_element hide_phone" id="test-browser-nav">
-      <a class="btn btn-secondary" href="/app/" target="_blank" rel="noopener">Open in Browser</a>
+      <a class="btn btn-secondary" href="/app/?sample=base-sample.csv" target="_blank" rel="noopener">Test in Browser</a>
     </div>
     <div class="nav_element" id="install">
-      <a id="install-btn" class="btn btn-outline-green" href="/app/" target="_blank" rel="noopener" role="button">Install</a>
+      <a id="install-btn" class="btn btn-primary" href="/app/" target="_blank" rel="noopener" role="button">Install</a>
     </div>
   </nav>
   <main id="container">
@@ -197,7 +226,7 @@
         <div class="eyebrow-bar">
           <span class="eyebrow-pill">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            <span class="eyebrow-text">Free CSV &amp; TSV Editor &bull; Instant Multi-GB File Viewer &bull; For Database Import/Export Workflows</span>
+            <span class="eyebrow-text">Built For Large Datasets &amp; Import / Export Workflows</span>
           </span>
         </div>
 
@@ -206,7 +235,7 @@
         </h1>
 
         <p class="hero-sub">
-          Edit cells with <strong>100% plain-text accuracy</strong>: phone numbers, postal codes, dates, and IDs stay intact—no unwanted type conversions, no surprises. Preview multi-gigabyte files in milliseconds and cleanup data in a single click for your workflow.
+          <strong>100% plain-text accuracy</strong>: phone numbers, postal codes, dates, and IDs stay intact—no unwanted type conversions, no surprises. Preview multi-GB files in milliseconds and cleanup data in a single click.
         </p>
 
         <div class="hero-cta-group">
@@ -214,20 +243,21 @@
             Launch Editor in Browser &rarr;
           </a>
           <a class="btn btn-secondary btn-lg" href="/app/?sample=base-sample.csv" target="_blank" rel="noopener">
-            Test NanoCell with Sample Data
+            Try With Sample Data
           </a>
-          <a class="ms-store-badge" href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener" aria-label="Download NanoCell CSV from the Microsoft Store">
-            <img src="/microsoft-store-badge.svg" alt="Get it from Microsoft" width="183" height="50" />
+          <a class="btn btn-dark btn-lg btn-badge" href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener" aria-label="Download NanoCell CSV from the Microsoft Store">
+            <img src="/microsoft-store-badge.svg" alt="Download from the Microsoft Store" width="196" height="52" />
           </a>
         </div>
 
         <div class="hero-micro-note">
-          No sign-up &bull; No server uploads &bull; Available on the Microsoft Store &amp; as an offline Desktop PWA with zero admin rights
+          Free &bull; No sign-up &bull; Offline &bull; RFC 4180 &bull; PWA &bull;
+          <button type="button" class="copy-cmd-btn" data-copy-cmd="winget install 9NCS78MC780R" title="Click to copy command" aria-label="Copy winget install 9NCS78MC780R"><code>winget install 9NCS78MC780R</code></button>
         </div>
       </div>
 
       <div id="screenshots">
-        <a class="hero-window-frame" href="/app/?sample=base-sample.csv" target="_blank" rel="noopener" aria-label="Launch NanoCell CSV Editor with Sample Data">
+        <div class="hero-window-frame" id="hero-window-frame">
           <div class="hero-window-bar">
             <div class="window-dots" aria-hidden="true">
               <span></span><span></span><span></span>
@@ -235,129 +265,10 @@
             <div class="window-title">sample.csv &mdash; NanoCell CSV</div>
             <div class="window-meta">UTF-8 &bull; RFC 4180 &bull; 100% Local</div>
           </div>
-          <div class="hero-shot-viewport">
-            <img
-              id="heroShot"
-              src="/nanocell-app-screenshot.webp"
-              width="1200"
-              height="675"
-              alt="NanoCell CSV Editor showing verbatim leading-zero ZIP codes (02111), international phone numbers (+4413149601), alphanumeric codes (77E03), purple RFC 4180 quote and comma highlights, centered teal ISO dates, and clickable URLs"
-              fetchpriority="high"
-              decoding="async"
-            />
-            <span class="hero-shot-cta-pill">
-              Launch Live Editor in Browser &rarr;
-            </span>
-          </div>
-        </a>
-      </div>
-      <div class="metrics-strip">
-        <div class="metric-card">
-          <div class="metric-val"><span>50ms</span> 5GB File</div>
-          <div class="metric-label">Instant multi-GB file preview via Web Worker interval sampling</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-val"><span>100%</span> Verbatim</div>
-          <div class="metric-label"><code>"02138"</code> stays <code>"02138"</code>. Zero silent type-casting accidents</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-val"><span>0 B</span> Uploaded</div>
-          <div class="metric-label">Runs entirely in local memory. Works offline in airplane mode</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-val"><span>19+</span> Cleaners</div>
-          <div class="metric-label">One-click sanitizers for headers, numbers, dates, and ISO formats</div>
+          <div id="hero-app-preview" aria-label="Interactive NanoCell CSV preview — click to open with sample data">__HERO_SAMPLE_TABLE__</div>
         </div>
       </div>
     </header>
-
-    <!-- ================= THE SPREADSHEET TRAP ================= -->
-    <section class="section" id="why-nanocell">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">The Spreadsheet Trap</span>
-          <h2>Stop Letting Spreadsheets Silently Destroy Your CSVs</h2>
-          <p>
-            Traditional spreadsheets guess data types the moment you open a file—destroying database keys, postal codes, dates, and phone numbers before you even press save. NanoCell treats CSV for what it is: <strong>structured verbatim text</strong>.
-          </p>
-        </div>
-
-        <div class="corruption-board">
-          <table class="corruption-table">
-            <thead>
-              <tr>
-                <th>Data Type</th>
-                <th>Raw CSV Value</th>
-                <th class="col-bad-head">❌ Standard Spreadsheets (On Open &amp; Save)</th>
-                <th class="col-good-head">✅ NanoCell Verbatim Engine</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Postal / ZIP Codes</strong></td>
-                <td class="cell-raw">"02138"</td>
-                <td class="cell-bad">
-                  2138
-                  <span class="why-note">Strips leading zero as integer; breaks address validation</span>
-                </td>
-                <td class="cell-good">
-                  02138
-                  <span class="why-note">Preserved character-for-character</span>
-                </td>
-              </tr>
-              <tr>
-                <td><strong>International Phones</strong></td>
-                <td class="cell-raw">"+41 79 123 45 67"</td>
-                <td class="cell-bad">
-                  #NAME? or 41791234567
-                  <span class="why-note">Interprets leading '+' as a broken formula or number</span>
-                </td>
-                <td class="cell-good">
-                  +41 79 123 45 67
-                  <span class="why-note">Never evaluates '+' or '-' as formulas</span>
-                </td>
-              </tr>
-              <tr>
-                <td><strong>ISO &amp; Regional Dates</strong></td>
-                <td class="cell-raw">"2026-03-04"</td>
-                <td class="cell-bad">
-                  3/4/26 or 04/03/2026
-                  <span class="why-note">Rewrites ISO dates to OS locale or flips DD/MM and MM/DD</span>
-                </td>
-                <td class="cell-good">
-                  2026-03-04
-                  <span class="why-note">Exact date format preserved without locale roulette</span>
-                </td>
-              </tr>
-              <tr>
-                <td><strong>SKU &amp; Part IDs</strong></td>
-                <td class="cell-raw">"84E02" / "10-12"</td>
-                <td class="cell-bad">
-                  8.40E+03 / 12-Oct
-                  <span class="why-note">Converts alphanumeric IDs into floats or calendar dates</span>
-                </td>
-                <td class="cell-good">
-                  84E02 / 10-12
-                  <span class="why-note">Zero unwanted scientific or date casting</span>
-                </td>
-              </tr>
-              <tr>
-                <td><strong>64-bit / Stripe / Snowflake IDs</strong></td>
-                <td class="cell-raw">"9007199254740993"</td>
-                <td class="cell-bad">
-                  9007199254740990
-                  <span class="why-note">IEEE-754 float precision truncates last digits permanently</span>
-                </td>
-                <td class="cell-good">
-                  9007199254740993
-                  <span class="why-note">Unlimited precision string handling</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
 
     <section class="section" id="features">
       <div class="container">
@@ -367,257 +278,103 @@
         </div>
         <div class="essentials-grid">
           <div class="essential-card">
-            <strong>Instant O(1) Large File View</strong>
-            <p>Inspect multi-gigabyte CSV dumps in milliseconds before spinning up Pandas, PySpark, or DuckDB. Samples header, intervals, and footer in a background Web Worker with safe View-Only lock.</p>
+            <strong>Instant Multi-GB File Preview</strong>
+            <p>Double-click a 5GB file to preview it instantly using regular interval sampling of the data. Includes header and footer rows. Runs in <code>O(1)</code>. Know your data before spinning up Pandas, PySpark, or DuckDB.</p>
           </div>
           <div class="essential-card">
-            <strong>100% Client-Side Privacy</strong>
-            <p>Sensitive financial records, healthcare exports, and customer PII never leave your machine. Zero backend servers, zero telemetry, verifiable source code on GitHub, and 100% offline capable.</p>
+            <strong>Privacy First, Community Backed</strong>
+            <p>No server side logic. Zero tracking. Zero telemetry. Everything runs offline in your device's memory, backed by publicly auditable source code on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a>.</p>
           </div>
           <div class="essential-card">
             <strong>Verbatim Text Accuracy</strong>
-            <p>Every cell is handled as pure text. Leading zeros, <code>+</code> signs, and exact string literals stay intact. Multi-line clipboard paste maps cleanly without broken wizard dialogs.</p>
+            <p>Every cell is handled as raw text. Leading zeros, <code>+</code> signs, dates, SKUs and 64-bit IDs are never auto-converted, rounded, or silently rewritten.</p>
           </div>
           <div class="essential-card">
-            <strong>RFC 4180 Compliance</strong>
-            <p>Built on a strict RFC 4180 state-machine parser with auto-detected encodings (<code>UTF-8</code>, <code>UTF-16</code>, <code>Latin-1</code>) and delimiters (<code>,</code>, <code>;</code>, <code>TAB</code>, <code>|</code>). Optionally enforces strict delimiter-safe saves.</p>
+            <strong>Open Anything, Save To Your Standard</strong>
+            <p>Auto-detected encodings, delimiters and header row. Defaults to RFC 4180 standard while letting you customize read and write settings to your liking.</p>
           </div>
           <div class="essential-card">
-            <strong>Import-Ready in One Click</strong>
-            <p>Turn messy vendor exports into clean database tables instantly. Fix dirty headers, locale numbers, and dates individually—or run your own multi-step cleanup macro in a single keystroke.</p>
+            <strong>File Clean-Up For Database Import</strong>
+            <p>Turn messy spreadsheets into SQL-ready tables in seconds. Fix dirty headers, locale numbers, and dates individually—or chain rules into reusable one-click macros.</p>
           </div>
           <div class="essential-card">
-            <strong>Install Anywhere</strong>
-            <p>Locked corporate laptop where <code>.exe</code> and <code>.dmg</code> installers are blocked by IT? Install NanoCell as a standalone desktop PWA in one click with native OS file associations.</p>
+            <strong>Runs Anywhere</strong>
+            <p>Install straight from any modern browser on Windows, macOS, or Linux—or grab it from the Microsoft Store. As a sandboxed desktop PWA, NanoCell is lightweight, fast, offline-ready, and requires zero admin permissions. </p>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="about">
+    <section class="section" id="interactive-components">
       <div class="container">
         <div class="section-header">
-          <span class="section-kicker">Philosophy</span>
-          <h2>Simple, Reliable, and Universal<br>—By Design—</h2>
-          <p>
-            CSV has endured for decades because of three core values: <strong>simple, reliable, and universal</strong>. To this day, it remains the undisputed common interface for data tools. Above all, it guarantees your data stays readable forever without proprietary software or vendor lock-in.
-          </p>
-          <p>
-            Designed by and for data practitioners, <strong>NanoCell CSV</strong> brings those same values to your everyday workflow—a lightweight, dependable editor that stays out of your way and aims to be the go-to CSV tool for software engineers and data experts worldwide.
-          </p>
-        </div>
-      </div>
-    </section>
+          <span class="section-kicker">Showcase</span>
+          <h2>Power-Tools For Your Workflow</h2>
+          <p>Interactive</p>
 
-    <!-- ================= FAQ & ARTICLES ================= -->
-    <section class="section" id="faq">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">FAQ &amp; Guides</span>
-          <h2>Frequently Asked Questions</h2>
-          <p>
-            Common questions about verbatim CSV editing, large-file previews, and data cleanup workflows.
-          </p>
         </div>
 
-        <div class="faq-list">
-          <div class="faq-item">
-            <div class="faq-question">How do I open and edit a CSV file without losing leading zeros, <code>+</code> signs, or date formats?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>NanoCell CSV treats every cell as 100% verbatim text by default. Postal codes like <code>02138</code>, international phone numbers like <code>+41 79 123 45 67</code>, ISO dates like <code>2026-03-04</code>, and 64-bit IDs are never auto-converted or truncated on open or save.</p>
-              </div>
-            </div>
+        <div class="live-split">
+          <div class="live-split-copy">
+            <h3>One-Click Data Cleaning Transformations</h3>
+            <ul>
+              <li>Preview exact <code>old &rarr; new</code> diffs before validation</li>
+              <li>Favorit most used transformations</li>
+              <li>Combine items to build your custom, multi-step cleanup macros</li>
+            </ul>
           </div>
-
-          <div class="faq-item">
-            <div class="faq-question">How can I preview a multi-gigabyte CSV file without freezing my computer?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>NanoCell uses <code>O(1)</code> interval sampling in a background Web Worker to preview 5 GB+ CSV and TSV files in milliseconds, displaying the header, evenly spaced sample chunks, and the footer without loading the entire file into RAM.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">Is NanoCell CSV private and does it work offline?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>Yes. NanoCell runs 100% locally in your browser or as an installable offline Desktop PWA with zero server uploads, zero telemetry, and no network connection required after loading.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">How do I install NanoCell on a corporate laptop without admin rights?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>On Windows, install NanoCell CSV directly from the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener"><strong>Microsoft Store</strong></a> (or run <code>winget install 9NCS78MC780R</code>). Across Windows, macOS, and Linux, you can also open NanoCell in Chrome, Edge, or Brave and click <strong>Install</strong> in the top navigation bar for a standalone desktop app with native <code>.csv</code> and <code>.tsv</code> file associations—or pin it via <strong>Add tab to taskbar</strong> in Firefox (Windows) or <strong>File &rarr; Add to Dock</strong> in Safari (macOS)—no administrator permissions needed.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">What delimiters and character encodings are supported?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>NanoCell automatically detects comma (<code>,</code>), semicolon (<code>;</code>), <code>TAB</code>, and pipe (<code>|</code>) delimiters alongside <code>UTF-8</code>, <code>UTF-16LE/BE</code>, <code>Shift-JIS</code>, <code>GB18030</code>, and <code>Windows-1251/1252</code> encodings when opening a file.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">How do I preserve <code>NULL</code> vs <code>""</code> (empty strings) in CSV files for PostgreSQL and SQL imports?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>By default, NanoCell follows strict RFC 4180 and treats both <code>,,</code> and <code>,"",</code> as empty cells. To keep them distinct during round-trips, enable <strong>Preserve quoted empty strings ("")</strong> under <strong>Settings &rarr; Csv Open</strong>. Quoted empty strings are displayed with an <code>empty string</code> badge, saved back as <code>""</code>, and can be inserted anytime via the right-click context menu or Command Palette.</p>
-              </div>
-            </div>
+          <div class="live-split-widget">
+            <nc-live-validation-pane theme="nord" height="340"></nc-live-validation-pane>
           </div>
         </div>
 
-        <div class="faq-articles">
-          <div class="articles-carousel-viewport">
-            <div class="more-articles-grid" id="articles-track">
-              __ARTICLE_GRID__
-            </div>
+        <div class="live-split live-split-reverse">
+          <div class="live-split-copy">
+            <h3>Keyboard-First Fuzzy Command Palette</h3>
+            <p>Press <kbd class="key">Ctrl</kbd>+<kbd class="key">P</kbd> inside NanoCell to search and run anything</p>
+            <p class="live-try-hint">Try typing <button type="button" class="live-try-chip" data-palette-query="sql"><code>sql</code></button>, <button type="button" class="live-try-chip" data-palette-query="currency"><code>currency</code></button>, <button type="button" class="live-try-chip" data-palette-query="utf"><code>utf</code></button>, or <button type="button" class="live-try-chip" data-palette-query="transpose"><code>transpose</code></button> right inside the palette.</p>
           </div>
-          <div class="articles-carousel-nav" id="articles-nav" aria-label="Article slides">
-            <button type="button" class="carousel-btn" id="articles-prev" aria-label="Previous articles">&lsaquo;</button>
-            <div class="carousel-dots" id="articles-dots"></div>
-            <button type="button" class="carousel-btn" id="articles-next" aria-label="Next articles">&rsaquo;</button>
+          <div class="live-split-widget">
+            <nc-live-command-palette theme="nord" height="340"></nc-live-command-palette>
           </div>
         </div>
-      </div>
-    </section>
 
-    <!-- THE STANDARD ESSENTIALS & POWER TOOLS -->
-    <section class="section" id="essentials">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">Complete Feature Arsenal</span>
-          <h2>The Standard Essentials &amp; Power Tools</h2>
+        <div class="live-split">
+          <div class="live-split-copy">
+            <h3>Smart Context Menu </h3>
+            <p>Right-click anywhere and see only the actions relevant to your selection:</p>
+            <ul>
+              <li>Fast sorting, filtering, and rounding</li>
+              <li>Multi-format copy (<code>CSV</code>, <code>TSV</code>, <code>Markdown</code>, <code>HTML</code>)</li>
+              <li>Instant column formatting</li>
+            </ul>
+            <p class="live-try-hint">Switch contexts above the menu or open the <strong>Format</strong> submenu live.</p>
+          </div>
+          <div class="live-split-widget">
+            <nc-live-context-menu theme="nord" mode="col" switcher="true" height="340"></nc-live-context-menu>
+          </div>
         </div>
 
-        <div class="essentials-grid">
-          <!-- TIER 1: Top Selling Points (Desktop, Tablet & Phone) -->
-          <div class="essential-item tier-1">SQL Header Sanitizer</div>
-          <div class="essential-item tier-1">Currency &amp; ISO-4217 Splitter</div>
-          <div class="essential-item tier-1">Locale &amp; Accounting Numbers</div>
-          <div class="essential-item tier-1">RFC 4180 Field Sanitizers</div>
-          <div class="essential-item tier-1">Duplicate Row Detector</div>
-          <div class="essential-item tier-1">Null &amp; Error Cleaner</div>
-          <div class="essential-item tier-1">Smart Cell Highlighting</div>
-          <div class="essential-item tier-1">Auto Encoding Detection</div>
-          <div class="essential-item tier-1">JSON, Markdown &amp; TSV Export</div>
-
-          <!-- TIER 2: Strong Power Tools (Desktop & Tablet) -->
-          <div class="essential-item tier-2">Strict RFC 4180 Save Guard</div>
-          <div class="essential-item tier-2">Matrix Transposition</div>
-          <div class="essential-item tier-2">Fuzzy Command Palette</div>
-          <div class="essential-item tier-2">Auto Delimiter Detection</div>
-          <div class="essential-item tier-2">Series Auto-Expansion</div>
-          <div class="essential-item tier-2">Column Filter</div>
-          <div class="essential-item tier-2">In-Place Number Rounding</div>
-          <div class="essential-item tier-2">Row/Col Shift &amp; 4-Way Insert</div>
-          <div class="essential-item tier-2">Empty Row &amp; Col Trimmer</div>
-
-          <!-- TIER 3: Standard Essentials (Desktop Only) -->
-          <div class="essential-item tier-3">Find &amp; Bulk Replace</div>
-          <div class="essential-item tier-3">Occurrence Jump</div>
-          <div class="essential-item tier-3">Fast Column Sorting</div>
-          <div class="essential-item tier-3">Freeze Header Row</div>
-          <div class="essential-item tier-3">Coordinate Jumper</div>
-          <div class="essential-item tier-3">Instant Date Stamp</div>
-          <div class="essential-item tier-3">Multi-Step Undo &amp; Redo</div>
-          <div class="essential-item tier-3">7 Built-In Themes</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ================= HOW NANOCELL COMPARES ================= -->
-    <section class="section" id="compare">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-kicker">Side-by-Side Comparison</span>
-          <h2>Why Teams Switch to NanoCell for CSV Workflows</h2>
-          <p>Purpose-built for raw delimited data where spreadsheets over-format and text editors under-structure.</p>
-        </div>
-
-        <div class="matrix-wrap">
-          <table class="matrix-table">
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th class="nanocell-col">NanoCell CSV</th>
-                <th>Excel / LibreOffice Calc</th>
-                <th>Online Cloud CSV Editors</th>
-                <th>Raw Text Editors (VS Code)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Preserves leading zeros &amp; <code>+</code> signs verbatim</strong></td>
-                <td class="nanocell-col">✅ Always (100% Verbatim)</td>
-                <td>❌ Silently strips / casts</td>
-                <td>⚠️ Varies</td>
-                <td>✅ Yes</td>
-              </tr>
-              <tr>
-                <td><strong>RFC 4180 Compliance &amp; Delimiter Guard</strong></td>
-                <td class="nanocell-col">✅ Visual warnings + Strict Save</td>
-                <td>⚠️ Locale-dependent quirks</td>
-                <td>⚠️ Varies</td>
-                <td>❌ Easy to break column alignment</td>
-              </tr>
-              <tr>
-                <td><strong>Opens 5 GB+ CSVs in milliseconds</strong></td>
-                <td class="nanocell-col">✅ O(1) Interval Sampling</td>
-                <td>❌ Freezes / Truncates at 1M rows</td>
-                <td>❌ Browser upload crashes</td>
-                <td>⚠️ Slow / High RAM</td>
-              </tr>
-              <tr>
-                <td><strong>100% Offline &amp; Zero Server Uploads</strong></td>
-                <td class="nanocell-col">✅ 100% Client-Side PWA</td>
-                <td>✅ Local Desktop</td>
-                <td>❌ Uploads data to cloud</td>
-                <td>✅ Local Desktop</td>
-              </tr>
-              <tr>
-                <td><strong>1-Click SQL Header, Currency &amp; Locale Cleaners</strong></td>
-                <td class="nanocell-col">✅ Built-in Validation Pane</td>
-                <td>❌ Manual formulas required</td>
-                <td>❌ Rare / Paid tiers</td>
-                <td>❌ Manual regex required</td>
-              </tr>
-              <tr>
-                <td><strong>Reusable Cleanup Macros</strong></td>
-                <td class="nanocell-col">✅ Built-in (<kbd class="key">Ctrl</kbd>+<kbd class="key">Shift</kbd>+<kbd class="key">M</kbd>)</td>
-                <td>⚠️ Complex VBA / Scripts</td>
-                <td>❌ No</td>
-                <td>❌ External scripts</td>
-              </tr>
-              <tr>
-                <td><strong>Installs on Locked Corporate Laptops (No Admin)</strong></td>
-                <td class="nanocell-col">✅ 1-Click Browser/PWA</td>
-                <td>❌ Requires IT license/install</td>
-                <td>✅ Browser-based</td>
-                <td>❌ Requires <code>.exe</code> installer</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="live-split live-split-reverse">
+          <div class="live-split-copy">
+            <h3>Format &amp; Split Multi-Locale Currencies</h3>
+            <p>Normalize messy European, Swiss, US, and Indian currency strings into clean SQL-ready decimals while extracting ISO-4217 codes into an adjacent column—with full atomic undo.</p>
+            <p class="live-try-hint">Switch between <strong>Raw</strong> and <strong>Format &amp; Split</strong> above the sheet to preview the transformation.</p>
+          </div>
+          <div class="live-split-widget">
+            <nc-live-currency-split theme="nord" height="340"></nc-live-currency-split>
+          </div>
         </div>
       </div>
     </section>
 
     <!-- ================= CONTRIBUTE & LAUNCH CTA ================= -->
-    <section class="section section-alt" id="contribute">
+    <section class="section" id="contribute">
       <div class="container">
         <div class="section-header">
           <span class="section-kicker">Community Driven</span>
-          <h2>Built in the Open for Data Experts Everywhere</h2>
-          <p>NanoCell's source code is available on GitHub and actively shaped by real-world CSV use cases.</p>
+          <h2>Built in the Open</h2>
+          <p>NanoCell's source code is available on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> and is actively shaped by its users.</p>
           <div class="section-header-actions">
             <a class="gh-star-badge" href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener" aria-label="Star NanoCell CSV on GitHub">
               <span class="gh-star-btn">
@@ -628,35 +385,179 @@
             </a>
           </div>
         </div>
+      </div>
+    </section>
 
-        <div class="essentials-grid">
-          <div class="essential-card">
-            <strong>Star &amp; Share with Your Team</strong>
-            <p>Star the repository on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> and share NanoCell with teammates tired of Excel corrupting their CSV exports.</p>
-          </div>
-          <div class="essential-card">
-            <strong>Submit Tricky CSV Edge Cases</strong>
-            <p>Have a malformed CSV with wild escaping, odd encodings, or unusual delimiters? Open an issue on the <a href="https://github.com/CedricBonjour/nanocell-csv/issues/new" target="_blank" rel="noopener">GitHub issue tracker</a>.</p>
-          </div>
-          <div class="essential-card">
-            <strong>Request Validation Rules &amp; Macros</strong>
-            <p>Need a new domain-specific sanitizer or export target? Suggest new transforms on <a href="https://github.com/CedricBonjour/nanocell-csv/issues" target="_blank" rel="noopener">GitHub Discussions &amp; Issues</a>.</p>
-          </div>
+    <!-- ================= SPREADSHEET COMPARISON (SEO) ================= -->
+    <section class="section" id="compare" aria-labelledby="compare-heading">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">Comparison</span>
+          <h2 id="compare-heading">NanoCell vs. The Big 3</h2>
+          <p>Microsoft Excel — Google Sheets — LibreOffice Calc</p>
         </div>
 
-        <div class="cta-banner">
-          <h2>Ready to Edit CSVs Without Fear?</h2>
-          <p>Launch NanoCell directly in your browser right now. Zero sign-up, zero telemetry, 100% local execution.</p>
-          <div class="cta-actions">
-            <a class="btn btn-primary btn-lg" href="/app/" target="_blank" rel="noopener">
-              Launch NanoCell CSV Editor &rarr;
-            </a>
-            <a class="ms-store-badge" href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener" aria-label="Download NanoCell CSV from the Microsoft Store">
-              <img src="/microsoft-store-badge.svg" alt="Get it from Microsoft" width="183" height="50" />
-            </a>
+        <div class="compare-table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col" class="compare-col-nc">NanoCell CSV</th>
+                <th scope="col">Microsoft Excel</th>
+                <th scope="col">Google Sheets</th>
+                <th scope="col">LibreOffice Calc</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Leading zeros, dates &amp; long IDs</th>
+                <td class="compare-col-nc">Preserved verbatim as plain text</td>
+                <td>Auto-converts on open (strips zeros, rewrites dates, rounds &gt;15-digit IDs)</td>
+                <td>Auto-formats types on import</td>
+                <td>Requires manual Text column setup in import wizard</td>
+              </tr>
+              <tr>
+                <th scope="row">Large CSV files (1&nbsp;GB&ndash;5&nbsp;GB+)</th>
+                <td class="compare-col-nc">Instant <code>O(1)</code> preview, no row limit</td>
+                <td>1,048,576 row limit; slow or freezes on large files</td>
+                <td>10M cell / ~100&nbsp;MB upload cap</td>
+                <td>1,048,576 row limit; high memory usage</td>
+              </tr>
+              <tr>
+                <th scope="row">Delimiters &amp; encodings</th>
+                <td class="compare-col-nc">Auto-detects <code>,</code> <code>;</code> <code>TAB</code> <code>|</code> &amp; 8 encodings</td>
+                <td>Locale-dependent delimiter; mangles UTF-8 without BOM</td>
+                <td>UTF-8 focused; limited legacy encodings</td>
+                <td>Import dialog prompt on every file open</td>
+              </tr>
+              <tr>
+                <th scope="row">Privacy &amp; offline mode</th>
+                <td class="compare-col-nc">100% local &amp; offline, zero uploads or telemetry</td>
+                <td>Local desktop app; cloud sync &amp; telemetry defaults</td>
+                <td>Requires uploading files to cloud servers</td>
+                <td>100% local &amp; offline</td>
+              </tr>
+              <tr>
+                <th scope="row">SQL &amp; CSV data cleaning</th>
+                <td class="compare-col-nc">Built-in SQL headers, currency split, <code>NULL</code> vs <code>""</code>, dedupe</td>
+                <td>Manual formulas or Power Query</td>
+                <td>Manual formulas or add-ons</td>
+                <td>Manual formulas</td>
+              </tr>
+              <tr>
+                <th scope="row">Install &amp; license</th>
+                <td class="compare-col-nc">Free, available-source; instant browser or admin-free PWA / Store</td>
+                <td>Paid Microsoft 365 subscription; large installer</td>
+                <td>Free with Google account; browser only</td>
+                <td>Free, open-source; full desktop suite install</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="compare-footnote">
+           Read more about : <a href="/article/why-excel-corrupts-csv-files.html">Why Excel corrupts CSV files</a>.
+        </p>
+      </div>
+    </section>
+
+    <!-- ================= FAQ ================= -->
+    <section class="section" id="faq">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">FAQ</span>
+          <h2>Frequently Asked Questions</h2>
+        </div>
+
+        <div class="faq-list">
+          <div class="faq-item">
+            <div class="faq-question">How do I open and edit a CSV file without losing leading zeros, <code>+</code> signs, or date formats?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>NanoCell CSV treats every cell as 100% verbatim text by default. Postal codes like <code>02138</code>, international phone numbers like <code>+41 79 123 45 67</code>, ISO dates like <code>2026-03-04</code>, and 64-bit IDs are never auto-converted or truncated on open or save. Read our guides on <a href="/article/edit-csv-without-losing-leading-zeros.html">preserving leading zeros</a> and <a href="/article/why-excel-corrupts-csv-files.html">why Excel corrupts CSV files</a>.</p>
+              </div>
+            </div>
           </div>
-          <div class="cta-note">
-            Works across Windows, macOS, Linux, and ChromeOS in Chrome, Edge, Brave, and modern browsers.
+
+          <div class="faq-item">
+            <div class="faq-question">How can I preview a multi-gigabyte CSV file without freezing my computer?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>NanoCell uses <code>O(1)</code> interval sampling in a background Web Worker to preview 5 GB+ CSV and TSV files in milliseconds, displaying the header, evenly spaced sample chunks, and the footer without loading the entire file into RAM. See how to <a href="/article/open-large-csv-files.html">open large CSV files instantly</a>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">Is NanoCell CSV private and does it work offline?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>Yes. NanoCell runs 100% locally in your browser or as an installable offline Desktop PWA with zero server uploads, zero telemetry, and no network connection required after loading. Learn more about our <a href="/article/free-offline-csv-editor-and-validator.html">offline CSV editor and validator</a>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">NanoCell is a PWA? What is that?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>A <strong>Progressive Web App (PWA)</strong> is a lightweight application built with standard web technologies that installs directly from your browser and runs like a native desktop or mobile app. Once installed, NanoCell opens in its own standalone window, works 100% offline, supports native <code>.csv</code> and <code>.tsv</code> file associations, stays sandboxed by your browser's security model, and updates automatically—without bulky installers or admin permissions. Read the <a href="/article/pwa-showcase.html">PWA walkthrough</a>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">How do I install NanoCell?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>Click <strong>Install</strong> in the top bar from Chrome, Edge, or Brave on Windows, macOS, or Linux (or use <strong>Add tab to taskbar</strong> in Firefox on Windows and <strong>File &rarr; Add to Dock</strong> in Safari on macOS). On Windows, you can also install from the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener"><strong>Microsoft Store</strong></a> or run <code>winget install 9NCS78MC780R</code>—or skip installing altogether and launch it straight in your browser.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">Can I use NanoCell on a corporate laptop without admin rights?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>Yes. Browser PWA installation requires no administrator privileges and runs no <code>.exe</code> or <code>.msi</code> installer—it lives cleanly inside your browser's security sandbox. Even on strictly locked-down machines, the full editor works directly in a browser tab with zero installation.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">My colleagues keep messing up company CSV files — how can NanoCell help?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>Set NanoCell as the default app for <code>.csv</code> and <code>.tsv</code> files across your company (via the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>, <code>winget install 9NCS78MC780R</code>, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell adds built-in guardrails: <strong>verbatim plain-text editing</strong> (preserving leading zeros, dates, IDs, and original dialect), <strong>Open in read-only mode</strong> to prevent accidental edits, <strong>visual warnings</strong> on cells with stray delimiters, quotes, or line breaks, <strong>Save-Strict</strong> mode to block malformed saves, <strong>Always force save with defaults</strong> to enforce a standard company encoding/delimiter/EOL, and <strong>100% local offline</strong> execution so sensitive files never leave the machine.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">What delimiters and character encodings are supported?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>NanoCell automatically detects comma (<code>,</code>), semicolon (<code>;</code>), <code>TAB</code>, and pipe (<code>|</code>) delimiters alongside <code>UTF-8</code>, <code>UTF-16LE/BE</code>, <code>Shift-JIS</code>, <code>GB18030</code>, and <code>Windows-1251/1252</code> encodings when opening a file. See our guide to <a href="/article/fix-csv-encoding-and-delimiters.html">fixing CSV encodings and delimiters</a>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">How do I preserve <code>NULL</code> vs <code>""</code> (empty strings) in CSV files for PostgreSQL and SQL imports?</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>By default, NanoCell follows strict RFC 4180 and treats both <code>,,</code> and <code>,"",</code> as empty cells. To keep them distinct during round-trips, enable <strong>Preserve quoted empty strings ("")</strong> under <strong>Settings &rarr; Csv Open</strong>. Quoted empty strings are displayed with an <code>empty string</code> badge, saved back as <code>""</code>, and can be inserted anytime via the right-click context menu or Command Palette. Read the full guide on <a href="/article/clean-csv-for-sql-database-import.html">cleaning CSVs for SQL database imports</a>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <div class="faq-question">Is NanoCell open source? Can I use it for free? I don't understand the license.</div>
+            <div class="faq-body">
+              <div class="faq-body-inner">
+                <p>NanoCell is <strong>source-available</strong> (not OSI open source)—its full source code is public on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> under the <strong>PolyForm Strict License 1.0.0</strong>. In plain English: it is <strong>free</strong> for personal, academic, nonprofit, public research, and government use; you can audit the code and fork on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> solely to submit fixes or pull requests, but you may not redistribute copies or ship modified derivatives; and <strong>for-profit businesses</strong> using NanoCell for commercial operations need a commercial license (contact <a href="mailto:nanocell.csv@gmail.com">nanocell.csv@gmail.com</a> for team seats or a 30-day workplace evaluation). Read the full <a href="/terms_of_use_and_license.html">Terms &amp; License</a>.</p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -667,32 +568,32 @@
       <div class="container">
         <div class="footer-grid">
           <div class="footer-col">
-            <div class="brand">
-              <img src="/logo.svg" alt="NanoCell Logo" width="28" height="28" />
-              <span>NanoCell CSV</span>
-              <div class="footer-version-row">
-                Version: <span id="footer-version">__APP_VERSION__</span>
-              </div>
+            <a class="navTitleBlock" href="#header" aria-label="NanoCell CSV Editor">
+              <img src="/logo.svg" alt="NanoCell CSV Editor Logo" width="29" height="29" />
+              <span class="nav-brand-stack">
+                <span>NanoCell</span>
+                <span class="nav-brand-sub">CSV Editor</span>
+              </span>
+            </a>
+            <div class="footer-version-row">
+              Version: <span id="footer-version">__APP_VERSION__</span>
             </div>
-            <p class="footer-tagline">
-              __APP_DESCRIPTION__
-            </p>
           </div>
 
           <div class="footer-col">
             <strong>Product</strong>
             <a href="/app/" target="_blank" rel="noopener">Launch Web App</a>
+            <a id="footer-install-pwa" href="/article/pwa-showcase.html">Install PWA</a>
             <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>
-            <a href="#why-nanocell">Why NanoCell</a>
-            <a href="#features">Features</a>
-            <a href="#essentials">Power Tools</a>
           </div>
 
           <div class="footer-col">
             <strong>Resources</strong>
-            <a href="/terms_of_use_and_license.html">Terms of Use &amp; License</a>
-            <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub Repository</a>
-            <a href="#faq">FAQ &amp; Articles</a>
+            <a href="/terms_of_use_and_license.html">Terms &amp; License</a>
+            <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a>
+            <a href="#faq">FAQ</a>
+            <a href="/articles.html">Articles</a>
+            <a href="/brand/">Brand Assets</a>
             <a href="https://youtu.be/nidD1WhSHqI" target="_blank" rel="noopener">YouTube Demo</a>
           </div>
 
@@ -712,303 +613,7 @@
     </footer>
   </main>
 
-  <script type="module">
-    import { env, pwa, getNewIssueUrl, getManualInstallHint, cleanupLegacyServiceWorkers } from '../app/js/state.js';
-    import { registerSW } from 'virtual:pwa-register';
-
-    cleanupLegacyServiceWorkers();
-    registerSW({ immediate: true });
-
-    const installContainer = document.getElementById('install');
-    const installButton = document.getElementById('install-btn');
-    const testBrowserNav = document.getElementById('test-browser-nav');
-
-    let hintTimer = null;
-    function showWebInstallHint() {
-      if (!installContainer) return;
-      let hint = document.getElementById('web-install-hint');
-      if (!hint) {
-        hint = document.createElement('div');
-        hint.id = 'web-install-hint';
-        hint.className = 'web-install-hint';
-        hint.setAttribute('role', 'status');
-        installContainer.appendChild(hint);
-      }
-      hint.textContent = getManualInstallHint(env);
-      hint.classList.add('visible');
-      clearTimeout(hintTimer);
-      hintTimer = setTimeout(() => hint.classList.remove('visible'), 5000);
-    }
-
-    pwa.subscribe((state) => {
-      if (state.isStandalone) {
-        window.location.replace('/app/');
-        return;
-      }
-      if (!installButton) return;
-
-      if (state.status === 'installed') {
-        if (testBrowserNav) testBrowserNav.style.display = '';
-        installButton.removeAttribute('aria-disabled');
-        installButton.setAttribute('href', '/app/');
-        installButton.setAttribute('target', '_blank');
-        installButton.setAttribute('rel', 'noopener');
-        installButton.classList.remove('isMobileDnld');
-        installButton.textContent = 'Open';
-        document.getElementById('web-install-hint')?.classList.remove('visible');
-        return;
-      }
-
-      if (state.status === 'unsupported-mobile') {
-        if (testBrowserNav) testBrowserNav.style.display = 'none';
-        installButton.setAttribute('aria-disabled', 'true');
-        installButton.removeAttribute('href');
-        installButton.classList.add('isMobileDnld');
-        installButton.textContent = 'Download available on Desktop only';
-        return;
-      }
-
-      if (state.status === 'unsupported-browser') {
-        if (testBrowserNav) testBrowserNav.style.display = '';
-        installButton.setAttribute('aria-disabled', 'true');
-        installButton.removeAttribute('href');
-        installButton.classList.remove('isMobileDnld');
-        installButton.textContent = env.os === 'macos'
-          ? 'Install on Chrome, Edge or Safari'
-          : env.os === 'windows'
-            ? 'Install on Chrome, Edge or Firefox'
-            : 'Install available on Chrome & Edge';
-        return;
-      }
-
-      if (testBrowserNav) testBrowserNav.style.display = '';
-      installButton.removeAttribute('aria-disabled');
-      installButton.removeAttribute('href');
-      installButton.classList.remove('isMobileDnld');
-      installButton.textContent = 'Install';
-    });
-
-    installButton?.addEventListener('click', async (e) => {
-      const state = pwa.getState();
-      if (state.isInstalled) return;
-      e.preventDefault();
-      if (!state.canInstall) return;
-
-      const outcome = await pwa.promptInstall();
-      if (outcome === 'accepted') {
-        window.location.replace('/app/');
-      } else if (outcome === 'manual') {
-        showWebInstallHint();
-      }
-    });
-
-    if (env.isMac) {
-      document.querySelectorAll('kbd.key').forEach(k => {
-        if (k.textContent.trim() === 'Ctrl') k.textContent = '⌘';
-      });
-    }
-
-    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-      anchor.addEventListener('click', (e) => {
-        const href = anchor.getAttribute('href');
-        if (!href || href.length < 2) return;
-        const targetElement = document.getElementById(href.slice(1));
-        if (targetElement) {
-          e.preventDefault();
-          targetElement.scrollIntoView({ behavior: 'smooth' });
-        }
-      });
-    });
-
-    const emailEl = document.getElementById('email');
-    emailEl?.addEventListener('click', async () => {
-      const toast = document.getElementById('copy_toast');
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(emailEl.innerText.trim());
-          toast.style.transition = 'none';
-          toast.style.opacity = '1';
-          void toast.offsetWidth;
-          setTimeout(() => {
-            toast.style.transition = 'opacity 0.5s ease';
-            toast.style.opacity = '0';
-          }, 1400);
-        }
-      } catch (err) {
-        console.warn('Clipboard copy failed:', err);
-      }
-    });
-
-    const faqItems = Array.from(document.querySelectorAll('#faq .faq-item'));
-    faqItems.forEach(item => {
-      item.addEventListener('click', () => {
-        const willOpen = !item.classList.contains('open');
-        faqItems.forEach(other => {
-          if (other !== item) other.classList.remove('open');
-        });
-        item.classList.toggle('open', willOpen);
-      });
-    });
-
-    const articlesTrack = document.getElementById('articles-track');
-    const articlesDots = document.getElementById('articles-dots');
-    const prevBtn = document.getElementById('articles-prev');
-    const nextBtn = document.getElementById('articles-next');
-    if (articlesTrack && articlesDots) {
-      const cards = Array.from(articlesTrack.querySelectorAll('.article-link-card'));
-      let currentPage = 0;
-      let pageCount = 1;
-
-      const getPerView = () => {
-        const raw = getComputedStyle(articlesTrack).getPropertyValue('--cards-per-view');
-        return Math.max(1, parseInt(raw, 10) || 3);
-      };
-
-      const renderCarousel = () => {
-        const perView = getPerView();
-        pageCount = Math.max(1, Math.ceil(cards.length / perView));
-        if (currentPage >= pageCount) currentPage = pageCount - 1;
-        articlesTrack.style.setProperty('--carousel-page', String(currentPage));
-
-        if (articlesDots.childElementCount !== pageCount) {
-          articlesDots.textContent = '';
-          for (let i = 0; i < pageCount; i++) {
-            const dot = document.createElement('button');
-            dot.type = 'button';
-            dot.className = 'carousel-dot';
-            dot.setAttribute('aria-label', `Page ${i + 1}`);
-            dot.addEventListener('click', () => {
-              currentPage = i;
-              renderCarousel();
-            });
-            articlesDots.appendChild(dot);
-          }
-        }
-
-        Array.from(articlesDots.children).forEach((dot, idx) => {
-          dot.classList.toggle('active', idx === currentPage);
-        });
-      };
-
-      prevBtn?.addEventListener('click', () => {
-        currentPage = (currentPage - 1 + pageCount) % pageCount;
-        renderCarousel();
-      });
-
-      nextBtn?.addEventListener('click', () => {
-        currentPage = (currentPage + 1) % pageCount;
-        renderCarousel();
-      });
-
-      let startX = 0;
-      let startY = 0;
-      let deltaX = 0;
-      let isDragging = false;
-      let isScrolling = null;
-      let didSwipe = false;
-
-      articlesTrack.addEventListener('touchstart', (e) => {
-        if (e.touches.length !== 1) return;
-        startX = e.touches[0].clientX;
-        startY = e.touches[0].clientY;
-        deltaX = 0;
-        isDragging = false;
-        isScrolling = null;
-        didSwipe = false;
-      }, { passive: true });
-
-      articlesTrack.addEventListener('touchmove', (e) => {
-        if (e.touches.length !== 1) return;
-        const dx = e.touches[0].clientX - startX;
-        const dy = e.touches[0].clientY - startY;
-
-        if (isScrolling === null) {
-          if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-          isScrolling = Math.abs(dy) > Math.abs(dx);
-          if (!isScrolling) {
-            isDragging = true;
-            articlesTrack.classList.add('is-dragging');
-          }
-        }
-
-        if (!isDragging) return;
-        if (e.cancelable) e.preventDefault();
-        deltaX = dx;
-        articlesTrack.style.setProperty('--drag-offset', `${deltaX}px`);
-      }, { passive: false });
-
-      const finishSwipe = () => {
-        if (!isDragging) return;
-        isDragging = false;
-        articlesTrack.classList.remove('is-dragging');
-        articlesTrack.style.setProperty('--drag-offset', '0px');
-
-        const threshold = Math.min(50, articlesTrack.clientWidth * 0.15);
-        if (Math.abs(deltaX) > threshold) {
-          didSwipe = true;
-          if (deltaX < 0) {
-            currentPage = (currentPage + 1) % pageCount;
-          } else {
-            currentPage = (currentPage - 1 + pageCount) % pageCount;
-          }
-        }
-        deltaX = 0;
-        renderCarousel();
-      };
-
-      articlesTrack.addEventListener('touchend', finishSwipe);
-      articlesTrack.addEventListener('touchcancel', finishSwipe);
-      articlesTrack.addEventListener('click', (e) => {
-        if (didSwipe) {
-          e.preventDefault();
-          didSwipe = false;
-        }
-      }, true);
-
-      renderCarousel();
-      window.addEventListener('resize', renderCarousel);
-    }
-
-    const versionEl = document.getElementById('footer-version');
-    const version = (versionEl && versionEl.textContent.trim()) || '__APP_VERSION__';
-    const issueUrl = getNewIssueUrl(version, env);
-    document.querySelectorAll('a[href*="github.com/CedricBonjour/nanocell-csv/issues/new"]').forEach(a => {
-      a.href = issueUrl;
-    });
-
-    (async function initGitHubStars() {
-      const countEls = document.querySelectorAll('.gh-star-count');
-      if (!countEls.length) return;
-      const applyCount = (n) => {
-        if (!Number.isFinite(n) || n < 0) return;
-        const formatted = n.toLocaleString('en-US');
-        countEls.forEach(el => {
-          el.textContent = formatted;
-          el.hidden = false;
-        });
-      };
-      const CACHE_KEY = 'nanocell_gh_stars';
-      try {
-        const cached = sessionStorage.getItem(CACHE_KEY);
-        if (cached !== null) {
-          applyCount(Number(cached));
-          return;
-        }
-      } catch {}
-      try {
-        const res = await fetch('https://api.github.com/repos/CedricBonjour/nanocell-csv', {
-          headers: { Accept: 'application/vnd.github+json' }
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (typeof data?.stargazers_count === 'number') {
-          applyCount(data.stargazers_count);
-          try { sessionStorage.setItem(CACHE_KEY, String(data.stargazers_count)); } catch {}
-        }
-      } catch {}
-    })();
-  </script>
-
+  <script type="module" src="/web/main.js"></script>
 </body>
 
 </html>

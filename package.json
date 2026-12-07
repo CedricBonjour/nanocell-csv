@@ -1,6 +1,6 @@
 {
   "name": "nanocell-csv",
-  "version": "1.3.6",
+  "version": "1.4.0",
   "description": "A free csv file viewer and editor.",
   "type": "module",
   "main": "index.js",

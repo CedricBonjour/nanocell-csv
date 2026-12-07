@@ -16,15 +16,12 @@ const FRAME_THEME_TOKENS = ['bg1', 'bg2', 'border', 'txt', 'txt-soft', 'red', 'y
 const COMMAND_CATALOG = buildCommandCatalog({ isMobile: env.isMobile });
 
 const COL_WIDTHS = [42, 108, 148, 124, 86, 118, 178, 94, 134];
-const TABLE_MIN_WIDTH = COL_WIDTHS.reduce((sum, w) => sum + w, 0);
+const TABLE_MIN_WIDTH = COL_WIDTHS.reduce((sum, w) => sum + w, 0) + COL_WIDTHS.length + 1;
 
 const PREVIEW_OVERRIDE_CSS = `
 :host {
   display: block;
   width: 100%;
-  --font-family-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
-  --font-family-mono: "inconsolata", "Courier New", Courier, monospace;
-  --glyph-size: 24px;
 }
 
 .preview-shell {
@@ -66,15 +63,17 @@ const PREVIEW_OVERRIDE_CSS = `
 }
 
 .preview-shell .sheet {
+  width: max(100%, ${TABLE_MIN_WIDTH}px);
   height: auto;
   flex: none;
   touch-action: pan-x pan-y;
 }
 
 .preview-shell .sheet table {
-  width: max(100%, ${TABLE_MIN_WIDTH}px);
+  width: 100%;
   height: auto;
   flex: none;
+  background-color: var(--border);
 }
 
 .preview-shell .sheet th {
@@ -94,7 +93,7 @@ const PREVIEW_OVERRIDE_CSS = `
   cursor: pointer;
 }
 
-.preview-shell footer {
+.preview-shell .footer-status {
   height: 36px;
   min-height: 36px;
   padding: 0 8px;
@@ -152,6 +151,12 @@ const PREVIEW_OVERRIDE_CSS = `
   border-color: var(--active);
   color: var(--active);
   font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .preview-shell header {
+    display: none;
+  }
 }
 `;
 
@@ -315,7 +320,10 @@ function buildFooter(totalCols, totalRows, onThemeChange) {
     title: 'editing file',
   });
 
-  footer.append(left, center, right, lock);
+  const statusRow = document.createElement('div');
+  statusRow.className = 'footer-status';
+  statusRow.append(left, center, right, lock);
+  footer.append(statusRow);
   return { footer, left };
 }
 

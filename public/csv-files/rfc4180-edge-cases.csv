@@ -1,0 +1,9 @@
+record_id,title,notes,tags,optional_bio
+1,"Widget, Standard","Needs ""heavy-duty"" packaging","hardware,indoor",""
+2,"Bracket (Steel)","Line 1 of spec
+Line 2 of spec","metal,outdoor",
+3,"Cable 2m","Simple plain text","cables","No bio yet"
+4,"Adapter ""Pro""","Contains, comma and ""quotes""","power,pro",""
+5,"Sensor Module","   Leading and trailing spaces   ","iot,sensors",
+6,"Mount Kit","Multi-line note
+with comma, inside","mounting","Available"

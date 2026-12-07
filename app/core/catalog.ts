@@ -68,6 +68,36 @@ export const BOOLEAN_FORMAT_PAIRS: Record<string, readonly [string, string]> = {
 
 export const BOOLEAN_FORMATS = Object.keys(BOOLEAN_FORMAT_PAIRS) as readonly string[];
 
+export const CURRENCY_SYMBOL_ENTRIES: readonly (readonly [string, string])[] = [
+  ['CLP$', 'CLP'], ['COL$', 'COP'], ['Can$', 'CAD'], ['Mex$', 'MXN'], ['SFr.', 'CHF'],
+  ['CA$', 'CAD'], ['AU$', 'AUD'], ['NZ$', 'NZD'], ['HK$', 'HKD'], ['NT$', 'TWD'],
+  ['MX$', 'MXN'], ['US$', 'USD'], ['AR$', 'ARS'], ['CN¥', 'CNY'], ['JP¥', 'JPY'],
+  ['Fr.', 'CHF'], ['Rs.', 'INR'], ['kr.', 'SEK'],
+  ['C$', 'CAD'], ['A$', 'AUD'], ['S$', 'SGD'], ['R$', 'BRL'],
+  ['zł', 'PLN'], ['Kč', 'CZK'],
+  ['$', 'USD'], ['€', 'EUR'], ['£', 'GBP'], ['¥', 'JPY'], ['￥', 'JPY'],
+  ['₹', 'INR'], ['₩', 'KRW'], ['₽', 'RUB'], ['₺', 'TRY'], ['₪', 'ILS'],
+  ['฿', 'THB'], ['₱', 'PHP'], ['₫', 'VND'], ['₴', 'UAH'], ['元', 'CNY'],
+];
+
+export const CURRENCY_ALPHA_ENTRIES: readonly (readonly [string, string])[] = [
+  ['USD', 'USD'], ['EUR', 'EUR'], ['GBP', 'GBP'], ['JPY', 'JPY'], ['CHF', 'CHF'],
+  ['CAD', 'CAD'], ['AUD', 'AUD'], ['CNY', 'CNY'], ['RMB', 'CNY'], ['HKD', 'HKD'],
+  ['SGD', 'SGD'], ['NZD', 'NZD'], ['INR', 'INR'], ['KRW', 'KRW'], ['BRL', 'BRL'],
+  ['MXN', 'MXN'], ['RUB', 'RUB'], ['TRY', 'TRY'], ['ZAR', 'ZAR'], ['SEK', 'SEK'],
+  ['NOK', 'NOK'], ['DKK', 'DKK'], ['PLN', 'PLN'], ['THB', 'THB'], ['ILS', 'ILS'],
+  ['AED', 'AED'], ['SAR', 'SAR'], ['TWD', 'TWD'], ['MYR', 'MYR'], ['IDR', 'IDR'],
+  ['PHP', 'PHP'], ['VND', 'VND'], ['UAH', 'UAH'], ['CZK', 'CZK'], ['HUF', 'HUF'],
+  ['CLP', 'CLP'], ['COP', 'COP'], ['ARS', 'ARS'],
+  ['SFr', 'CHF'], ['Fr', 'CHF'], ['Rs', 'INR'], ['kr', 'SEK'],
+  ['RM', 'MYR'], ['Rp', 'IDR'], ['Ft', 'HUF'],
+];
+
+export const WORD_BOOL_TOKENS: ReadonlySet<string> = new Set([
+  'true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non',
+  '✓', '✔', '☑', '✅', '🗙', '✗', '✘', '✕', '✖', '☐', '❌',
+]);
+
 export interface RuleFormatOptions {
   readonly commaReplacement?: string;
   readonly booleanFormat?: string;
@@ -142,14 +172,8 @@ export const DEFAULT_MACROS: readonly MacroDefinition[] = [
   {
     id: 'clean_import',
     title: 'Clean Imported CSV',
-    description: 'Clean invisible empty cells, trim whitespace, standardize null tokens, remove duplicate rows, and trim empty rows and columns',
-    steps: ['clean_empty', 'trim_whitespace', 'null_literals', 'duplicate_rows', 'empty_rows_cols'],
-  },
-  {
-    id: 'strict_csv',
-    title: 'Strict RFC-4180 Safe Text',
-    description: 'Trim whitespace and replace embedded line returns, double quotes, and text commas',
-    steps: ['trim_whitespace', 'line_returns', 'double_quotes', 'text_commas'],
+    description: 'Clean invisible empty cells, trim whitespace, standardize null tokens, and trim empty rows and columns',
+    steps: ['clean_empty', 'trim_whitespace', 'null_literals', 'empty_rows_cols'],
   },
 ];
 
@@ -165,7 +189,7 @@ export interface CommandMeta {
 }
 
 const BASE_COMMAND_DEFS: Record<string, CommandMeta> = {
-  about: { label: 'About', key: 'H', ctrl: true, description: 'About' },
+  about: { label: 'About', key: 'H', ctrl: true, shift: true, description: 'About' },
   installApp: { label: 'Install Desktop App', description: 'Install NanoCell as standalone desktop app' },
   new: { label: 'New Sheet', key: 'N', ctrl: true, description: 'New sheet' },
   deleteRow: { label: 'Delete Row', key: 'BACKSPACE', ctrl: true, description: 'Delete Row' },
@@ -186,11 +210,17 @@ const BASE_COMMAND_DEFS: Record<string, CommandMeta> = {
   undo: { label: 'Undo', key: 'Z', ctrl: true, description: 'Undo' },
   redo: { label: 'Redo', key: 'Z', ctrl: true, shift: true, description: 'Redo' },
   date: { label: "Insert Today's Date", key: ';', ctrl: true, description: "Insert today's date" },
-  filter: { label: 'Filter Column', key: 'Q', ctrl: true, whileEditing: true, description: 'Filter sheet rows by column value' },
+  filter: { label: 'Filter Rows', key: 'Q', ctrl: true, whileEditing: true, description: 'Open Filter pane for cumulative column filters' },
+  clearFilters: { label: 'Clear All Filters', icon: 'clear', description: 'Clear all active column filters and unlock sheet' },
+  toggleFilterPause: { label: 'Pause / Resume Filters', icon: 'edit_square', description: 'Temporarily pause or resume active filters while keeping focus' },
+  extractFiltered: { label: 'Extract Filtered to New Sheet', icon: 'new', description: 'Open matching filtered rows in a new editable NanoCell window' },
   find: { label: 'Find & Match', key: 'F', ctrl: true, description: 'Quick find / match' },
   findAdvanced: { label: 'Advanced Find / Replace', key: 'F', ctrl: true, shift: true, description: 'Advanced find / replace' },
   toggleActionBar: { label: 'Toggle Menu Bar', key: 'M', ctrl: true, description: 'Toggle action bar display' },
   open: { label: 'Open File', key: 'O', ctrl: true, whileEditing: true, description: 'Open a CSV file from the file finder' },
+  recentFiles: { label: 'Recent Files', icon: 'history', key: 'H', ctrl: true, whileEditing: true, description: 'Open Recent Files drawer (local & online history)' },
+  openUrl: { label: 'Open CSV from URL', key: 'O', ctrl: true, shift: true, whileEditing: true, description: 'Open a remote CSV file from an HTTP/HTTPS URL' },
+  copyShareLink: { label: 'Copy Shareable NanoCell Link', description: 'Copy direct /app/?link=... URL for the current remote CSV' },
   save: { label: 'Save', key: 'S', ctrl: true, whileEditing: true, description: 'Save' },
   saveWithDefaults: { label: 'Save with Defaults', whileEditing: true, description: 'Save file using global Save (defaults) settings' },
   setDialectDefaults: { label: 'Set File Settings to Defaults', description: 'Reset file Read & Write Settings to global defaults without saving' },
@@ -200,8 +230,7 @@ const BASE_COMMAND_DEFS: Record<string, CommandMeta> = {
   reparseAuto: { label: 'Auto-Detect Dialect (Re-parse)', description: 'Re-parse open file with automatic encoding and delimiter detection' },
   fileInfo: { label: 'File Info', icon: 'info', key: 'I', ctrl: true, whileEditing: true, description: 'Show and edit file dialect, encoding, delimiter, EOL, BOM, and dimensions' },
   expand: { label: 'Expand Row', key: 'E', ctrl: true, description: 'Expand first row to selection' },
-  validateData: { label: 'Validate Data: Open Pane', icon: 'task', key: 'P', ctrl: true, shift: true, description: 'Open data validation pane with all validation rules' },
-  macros: { label: 'Macros: Open Pane', icon: 'macro', key: 'M', ctrl: true, shift: true, description: 'Open macros pane to run or edit validation macros' },
+  macros: { label: 'Macros', icon: 'macro', key: 'M', ctrl: true, shift: true, description: 'Open Macros pane (Multi-Step & Single-Step)' },
   nextOccurrence: { label: 'Next Occurrence', key: 'D', ctrl: true, description: 'Go to next occurrence of cell value' },
   prevOccurrence: { label: 'Previous Occurrence', key: 'D', ctrl: true, shift: true, description: 'Go to previous occurrence of cell value' },
   goToCoordinate: { label: 'Go to Coordinate', key: 'G', ctrl: true, description: 'Go to coordinate' },
@@ -256,8 +285,8 @@ export function buildCommandCatalog(options?: {
   for (const r of VALIDATION_RULE_DEFS) {
     const base = { key: r.key, ctrl: r.ctrl, shift: r.shift, alt: r.alt };
     catalog[r.cmdId] = getRuleOpts
-      ? { ...base, get label() { return `Validate: ${formatRuleLabel(r, getRuleOpts())}`; }, get description() { return formatRuleDescription(r, getRuleOpts()); } }
-      : { ...base, label: `Validate: ${r.label}`, description: r.description };
+      ? { ...base, get label() { return `Macro: ${formatRuleLabel(r, getRuleOpts())}`; }, get description() { return formatRuleDescription(r, getRuleOpts()); } }
+      : { ...base, label: `Macro: ${r.label}`, description: r.description };
   }
 
   for (const { value, label } of ENCODING_OPTIONS) {
@@ -303,8 +332,8 @@ export function buildCommandCatalog(options?: {
 }
 
 export const ACTION_BAR_SECTIONS: readonly { readonly cls: string; readonly items: readonly string[] }[] = [
-  { cls: 'header-left', items: ['new', 'open', 'save', 'reloadFile', 'fileInfo', 'undo', 'redo'] },
-  { cls: 'header-center', items: ['fixTop', 'displayAllCols', 'sortAscending', 'sortDescending', 'transpose', 'date', 'integer', 'decimal', 'validateData', 'macros', 'filter', 'find'] },
+  { cls: 'header-left', items: ['new', 'open', 'recentFiles', 'save', 'reloadFile', 'fileInfo', 'undo', 'redo'] },
+  { cls: 'header-center', items: ['fixTop', 'displayAllCols', 'sortAscending', 'sortDescending', 'macros', 'filter', 'find'] },
   { cls: 'header-right', items: ['about', 'settings', 'shortcuts'] },
 ];
 
@@ -312,16 +341,76 @@ export const ACTION_BAR_ALWAYS_VISIBLE_MID: ReadonlySet<string> = new Set([
   'fixTop', 'displayAllCols', 'sortAscending', 'sortDescending', 'filter', 'find',
 ]);
 
-// --- Pure Cell Syntax Classifiers ---
+// --- Pure Cell Syntax & Canonical WYSIWYG Type Helpers ---
 
-export function isUrl(val: unknown): boolean {
-  if (typeof val !== 'string' || val.length < 8) return false;
-  const lower = val.toLowerCase();
-  return lower.startsWith('https://') || lower.startsWith('http://');
+export const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function hasEdgeWhitespace(s: string): boolean {
+  const first = s.charCodeAt(0);
+  const last = s.charCodeAt(s.length - 1);
+  if (first <= 32 || last <= 32) return true;
+  if (first >= 127 || last >= 127) return s.trim() !== s;
+  return false;
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+export function parseCellNumber(val: unknown): number | null {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val !== 'string' || val.length === 0 || hasEdgeWhitespace(val)) return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function isNumeric(val: unknown): boolean {
+  return parseCellNumber(val) !== null;
+}
+
+export function daysInMonthUtc(y: number, m: number): number {
+  if (m === 2) return ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) ? 29 : 28;
+  return m === 4 || m === 6 || m === 9 || m === 11 ? 30 : 31;
+}
+
+export function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonthUtc(year, month);
+}
+
+export function formatYmd(y: number, m: number, d: number): string {
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+export function parseIsoDateKey(val: unknown): number | null {
+  if (typeof val !== 'string' || val.length !== 10) return null;
+  if (
+    val.charCodeAt(4) !== 45 ||
+    val.charCodeAt(7) !== 45 ||
+    !isAsciiDigit(val.charCodeAt(0)) ||
+    !isAsciiDigit(val.charCodeAt(1)) ||
+    !isAsciiDigit(val.charCodeAt(2)) ||
+    !isAsciiDigit(val.charCodeAt(3)) ||
+    !isAsciiDigit(val.charCodeAt(5)) ||
+    !isAsciiDigit(val.charCodeAt(6)) ||
+    !isAsciiDigit(val.charCodeAt(8)) ||
+    !isAsciiDigit(val.charCodeAt(9))
+  ) {
+    return null;
+  }
+  const y = Number(val.slice(0, 4));
+  const m = Number(val.slice(5, 7));
+  const d = Number(val.slice(8, 10));
+  return isValidCalendarDate(y, m, d) ? y * 10000 + m * 100 + d : null;
 }
 
 export function isIsoDate(val: unknown): boolean {
-  return typeof val === 'string' && val.length === 10 && /^\d{4}-[01]\d-[0123]\d$/.test(val);
+  return parseIsoDateKey(val) !== null;
+}
+
+const CELL_URL_RE = /^https?:\/\/[^\s]+$/i;
+
+export function isUrl(val: unknown): boolean {
+  return typeof val === 'string' && val.length >= 8 && CELL_URL_RE.test(val);
 }
 
 export function classifyCell(
@@ -332,10 +421,13 @@ export function classifyCell(
   const highlightNonCompliant = options?.highlightNonCompliant ?? true;
   let cls = '';
   if (value[0] === '!') cls += ' error';
-  if (value.trim() !== '' && !Number.isNaN(Number(value))) cls += ' num';
+  if (isNumeric(value)) cls += ' num';
   if (isIsoDate(value)) cls += ' date';
   if (isUrl(value)) cls += ' url';
-  if (highlightNonCompliant && (value.includes(activeSep) || value.includes('"') || value.includes('\n'))) {
+  if (
+    highlightNonCompliant &&
+    (value.includes(activeSep) || value.includes('"') || value.includes('\n') || value.includes('\r'))
+  ) {
     cls += ' non-compliant';
   }
   return cls.trimStart();

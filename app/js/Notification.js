@@ -19,28 +19,24 @@ export class Notification extends HTMLElement {
     else this.content.innerText = message ?? '';
 
     if (typeof options.onDontShowAgain === 'function') {
-      let checked = Boolean(options.dontShowAgain);
       const labelText = options.dontShowAgainLabel || 'Do not show again';
       this.dontShowRow = document.createElement('div');
-      this.dontShowRow.className = `ui-toast-check-row${checked ? ' checked' : ''}`;
-      this.dontShowGlyph = new Glyph(checked ? 'checkbox_on' : 'checkbox_off', {
+      this.dontShowRow.className = 'ui-toast-check-row';
+      this.dontShowGlyph = new Glyph('', {
+        variant: 'checkbox',
+        checked: Boolean(options.dontShowAgain),
         size: 'xs',
         cls: 'ui-toast-check-glyph',
         title: labelText,
+        onToggle: (checked) => options.onDontShowAgain(checked),
       });
-      this.dontShowGlyph.setAttribute('role', 'checkbox');
-      this.dontShowGlyph.setAttribute('aria-checked', String(checked));
       const labelSpan = document.createElement('span');
       labelSpan.className = 'ui-toast-check-label';
       labelSpan.textContent = labelText;
       this.dontShowRow.append(this.dontShowGlyph, labelSpan);
       this.dontShowRow.addEventListener('click', (e) => {
         e.stopPropagation();
-        checked = !checked;
-        this.dontShowRow.classList.toggle('checked', checked);
-        this.dontShowGlyph.icon = checked ? 'checkbox_on' : 'checkbox_off';
-        this.dontShowGlyph.setAttribute('aria-checked', String(checked));
-        options.onDontShowAgain(checked);
+        if (e.target !== this.dontShowGlyph) this.dontShowGlyph.click();
       });
     }
 
@@ -51,7 +47,6 @@ export class Notification extends HTMLElement {
     });
     if (this.hasButtons) {
       this.okBtn = new Glyph('on', {
-        variant: 'accept',
         title: options.okText || 'Confirm',
         onClick: () => this.resolve(true),
       });

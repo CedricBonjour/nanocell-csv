@@ -180,12 +180,16 @@ export class Setting {
 
   static resetDefault() {
     for (const def of Setting.list) {
-      if (def.key) {
+      if (def.key && !def.preserveOnReset) {
         settings[def.key] = Array.isArray(def.defaultValue) ? cloneArrayValue(def.defaultValue) : def.defaultValue;
       }
     }
   }
 }
+
+const refreshFileInfo = () => dom.fileInfoPane?.refresh?.();
+const refreshSheetAndFileInfo = () => { getSheet()?.refresh(); refreshFileInfo(); };
+const refreshMacroPane = () => dom.macroPane?.refreshFromSettings();
 
 Setting.list = [
   { title: 'Appearance' },
@@ -211,7 +215,7 @@ Setting.list = [
     }
   } },
   { key: 'actionBar', defaultValue: true, name: 'Action Bar', onChange: (isVisible) => {
-    dom.header?.classList.toggle('hidden', !isVisible);
+    if (dom.header) dom.header.hidden = !isVisible;
   } },
   { key: 'shortcutHints', defaultValue: true, name: 'Keyboard Shortcut Hints', onChange: (isVisible) => {
     globalThis.document?.body?.classList?.toggle('hide-shortcut-hints', !isVisible);
@@ -219,25 +223,25 @@ Setting.list = [
   { key: 'highlightNonCompliant', defaultValue: true, name: 'Warning color on line return, delimiter and double quote values', onChange: () => getSheet()?.reload?.() },
 
   { title: 'Save (defaults)' },
-  { key: 'encoding', defaultValue: 'utf-8', name: 'Encoding', list: [...ENCODING_OPTIONS], onChange: () => dom.fileInfoPane?.refresh?.() },
-  { key: 'delimiter', defaultValue: ',', name: 'Delimiter', list: [...DELIMITER_OPTIONS], onChange: () => { getSheet()?.refresh(); dom.fileInfoPane?.refresh?.(); } },
-  { key: 'lineTerminator', defaultValue: 'CRLF', name: 'Line ending (EOL)', list: [...EOL_OPTIONS], onChange: () => dom.fileInfoPane?.refresh?.() },
-  { key: 'hasBom', defaultValue: false, name: 'Byte Order Mark (BOM)', onChange: () => dom.fileInfoPane?.refresh?.() },
-  { key: 'fixedWidthSize', defaultValue: 0, name: 'Minimum column size', min: 0, max: 100, onChange: () => dom.fileInfoPane?.refresh?.() },
-  { key: 'strictSave', defaultValue: false, name: 'Save-Strict (error on delimiter or double quotes)', onChange: () => dom.fileInfoPane?.refresh?.() },
-  { key: 'forceDefaultSave', defaultValue: false, name: 'Always force save with defaults', onChange: () => { getSheet()?.refresh(); dom.fileInfoPane?.refresh?.(); } },
+  { key: 'encoding', defaultValue: 'utf-8', name: 'Encoding', list: [...ENCODING_OPTIONS], onChange: refreshFileInfo },
+  { key: 'delimiter', defaultValue: ',', name: 'Delimiter', list: [...DELIMITER_OPTIONS], onChange: refreshSheetAndFileInfo },
+  { key: 'lineTerminator', defaultValue: 'CRLF', name: 'Line ending (EOL)', list: [...EOL_OPTIONS], onChange: refreshFileInfo },
+  { key: 'hasBom', defaultValue: false, name: 'Byte Order Mark (BOM)', onChange: refreshFileInfo },
+  { key: 'fixedWidthSize', defaultValue: 0, name: 'Minimum column size', min: 0, max: 100, onChange: refreshFileInfo },
+  { key: 'strictSave', defaultValue: false, name: 'Save-Strict (error on delimiter, quotes, or line breaks)', onChange: refreshFileInfo },
+  { key: 'forceDefaultSave', defaultValue: false, name: 'Always force save with defaults', onChange: refreshSheetAndFileInfo },
 
   { title: 'Csv Open' },
   { key: 'readOnlyOnOpen', defaultValue: false, name: 'Open in read-only mode' },
   { key: 'trim', defaultValue: false, name: 'Remove empty rows and columns' },
   { key: 'trimUnquoted', defaultValue: true, name: 'Trim unquoted whitespace' },
   { key: 'preserveQuotedEmpty', defaultValue: false, name: 'Preserve quoted empty strings ("")', onChange: () => {
-    dom.validationPane?.syncWithSheet?.();
+    dom.macroPane?.syncWithSheet?.();
     getSheet()?.refresh();
   } },
 
   { title: 'Csv View Only' },
-  { key: 'editMaxFileSize', defaultValue: 10, name: 'Max editable file size (Mo)', min: 1, max: Infinity, stepMode: 'pow2' },
+  { key: 'editMaxFileSize', defaultValue: 10, name: 'Max editable file size (MB)', min: 1, max: Infinity, stepMode: 'pow2' },
   { key: 'previewChunks', defaultValue: 8, name: 'Number of chunks loaded', min: 8, stepMode: 'pow2' },
   { key: 'previewRows', defaultValue: 8, name: 'Number of rows per chunk loaded', min: 8, stepMode: 'pow2' },
 
@@ -248,24 +252,20 @@ Setting.list = [
   { key: 'copyPasteHtml', defaultValue: false, name: 'Context-aware HTML copy & paste' },
   { key: 'copyIncludeHeaders', defaultValue: false, name: 'Always include header/title row of selected cells' },
 
-  { title: 'Data Validation' },
+  { title: 'Macros' },
   { key: 'booleanFormat', defaultValue: 'true/false', name: 'Boolean target format', list: [...BOOLEAN_FORMATS], onChange: () => {
     globalThis.document?.querySelectorAll('ui-tags').forEach(el => el.render());
-    refreshValidationPanes();
+    refreshMacroPane();
   } },
   { key: 'commaReplacement', defaultValue: '-', name: 'Text comma replacement character', list: [...COMMA_REPLACEMENTS], onChange: () => {
     globalThis.document?.querySelectorAll('ui-tags').forEach(el => el.render());
-    refreshValidationPanes();
+    refreshMacroPane();
   } },
-  { key: 'pinnedValidations', defaultValue: [], name: 'Pinned validation rules', tags: VALIDATION_RULE_DEFS.map(r => ({ value: r.id, get label() { return formatRuleLabel(r, { booleanFormat: settings.booleanFormat, commaReplacement: settings.commaReplacement }); } })), onChange: () => refreshValidationPanes() },
-  { key: 'macros', defaultValue: DEFAULT_MACROS, hidden: true, onChange: () => dom.macroPane?.refreshFromSettings() },
+  { key: 'pinnedValidations', defaultValue: [], name: 'Pinned single-step macros', tags: VALIDATION_RULE_DEFS.map(r => ({ value: r.id, get label() { return formatRuleLabel(r, { booleanFormat: settings.booleanFormat, commaReplacement: settings.commaReplacement }); } })), onChange: refreshMacroPane },
+  { key: 'macros', defaultValue: DEFAULT_MACROS, hidden: true, preserveOnReset: true, onChange: refreshMacroPane },
   { key: 'hideCompatNotice', defaultValue: false, hidden: true },
+  { key: 'skipLargeEditPrompt', defaultValue: false, hidden: true },
 ];
-
-function refreshValidationPanes() {
-  dom.validationPane?.refreshRules();
-  dom.macroPane?.refreshFromSettings();
-}
 
 Setting.map = new Map(Setting.list.filter(def => def.key).map(def => [def.key, def]));
 Setting.getDef = (key) => Setting.map.get(key);

@@ -5,16 +5,18 @@
  * AppLayout.init() fills the shared `dom` registry (state.js).
  */
 
-import { cycleFocus, escapeHtml, formatThousands, copyToClipboard } from './utils.js';
+import { cycleFocus, escapeHtml, formatCellHtml, formatThousands, formatCompactBytes, copyToClipboard } from './utils.js';
 import { Glyph } from './Glyph.js';
 import './Menus.js';
 import { dom, getSheet, getCsvHandle, pwa, formatShortcut, settings, env } from './state.js';
 import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
-import { ACTION_BAR_SECTIONS, ACTION_BAR_ALWAYS_VISIBLE_MID } from '../core/catalog.js';
-import { DialogManager } from './Dialogs.js';
+import { ACTION_BAR_SECTIONS, ACTION_BAR_ALWAYS_VISIBLE_MID, parseCellNumber, isNumeric } from '../core/catalog.js';
+import { DialogManager, SettingDialog } from './Dialogs.js';
 import { Notification, triggerAppInstall } from './Notification.js';
+import { SideDrawerPane } from './SideDrawer.js';
 
 let isEditingCoords = false;
+let lastFooterPreviewKey = '';
 
 export class AppLayout {
   static init(commands) {
@@ -26,16 +28,20 @@ export class AppLayout {
       mainContainer: byId('main-container'),
       sheet: byId('sheet'),
       popupStack: byId('popup-stack'),
-      validationPane: byId('validation-pane'),
       macroPane: byId('macro-pane'),
       fileInfoPane: byId('file-info-pane'),
+      filterPane: byId('filter-pane'),
+      recentFilesPane: byId('recent-files-pane'),
+      filterBtn: null,
       dialog: byId('dialog'),
       palette: byId('palette'),
       cellDialog: byId('cell-dialog'),
       contextMenu: document.createElement('ui-cmenu'),
       footer: {
+        preview: byId('footer-preview'),
         left: byId('footer-left'),
         center: byId('footer-center'),
+        filter: byId('footer-filter'),
         right: byId('footer-right'),
         lock: byId('lock'),
       },
@@ -43,9 +49,21 @@ export class AppLayout {
 
     DialogManager.init(dom.dialog);
     dom.palette.commands = commands;
-    dom.palette.filterCommand = (id) =>
-      (id !== 'installApp' || pwa.getState().canInstall) &&
-      (id !== 'emptyString' || settings.preserveQuotedEmpty);
+    dom.palette.filterCommand = (id) => {
+      if (id === 'installApp') return pwa.getState().canInstall;
+      if (id === 'emptyString') return Boolean(settings.preserveQuotedEmpty);
+      if (id === 'copyShareLink') return Boolean(getCsvHandle()?.remoteUrl);
+      if (id === 'clearFilters') return Boolean(dom.filterPane?.getStatus?.().ruleCount > 0);
+      if (id === 'toggleFilterPause') {
+        const st = dom.filterPane?.getStatus?.();
+        return Boolean(st && (st.active || st.paused));
+      }
+      if (id === 'extractFiltered') {
+        const st = dom.filterPane?.getStatus?.();
+        return Boolean(st && (st.active || st.paused) && st.matchCount > 0);
+      }
+      return true;
+    };
     dom.palette.onOpen = () => dom.cellDialog?.close();
     dom.palette.onClose = () => getSheet()?._syncDormantEditor?.();
     dom.contextMenu.commands = commands;
@@ -73,10 +91,36 @@ function initFooterEvents() {
       return;
     }
     const csvHandle = getCsvHandle();
+    if (csvHandle?.isSaving) return;
     if (csvHandle && csvHandle.readId > 0 && !csvHandle.isFirstChunkLoaded && !csvHandle.isReadComplete) return;
     dom.cellDialog?.open();
   });
   lock.addEventListener('click', () => getSheet()?.unlock());
+  if (dom.footer.filter) {
+    dom.footer.filter.addEventListener('click', (e) => {
+      if (e.target.closest('.footer-filter-clear')) {
+        e.stopPropagation();
+        dom.filterPane?.clearAll?.();
+        return;
+      }
+      dom.filterPane?.open?.();
+    });
+  }
+  if (dom.footer.preview) {
+    dom.footer.preview.addEventListener('click', (e) => {
+      const actionEl = e.target.closest('[data-action]');
+      if (!actionEl) return;
+      const action = actionEl.dataset.action;
+      if (action === 'settings') {
+        SettingDialog.show();
+      } else if (action === 'load-full') {
+        getCsvHandle()?.loadFullFile?.();
+      } else if (action === 'retry') {
+        const csvHandle = getCsvHandle();
+        if (csvHandle?.remoteUrl) csvHandle.loadUrl(csvHandle.remoteUrl, true);
+      }
+    });
+  }
 }
 
 export function startCoordEdit(sheet = getSheet()) {
@@ -148,14 +192,10 @@ function formatFooterPreviewHtml(value) {
     return settings.preserveQuotedEmpty ? '<span class="empty-string-badge">empty string</span>' : '';
   }
   const str = String(value);
-  const escaped = str
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll(' ', '<span class="cell-space-dot">&bull;</span>');
-  if (!str.includes('\n')) return escaped;
+  const html = formatCellHtml(str, true);
+  if (!str.includes('\n')) return html;
   const rowCount = str.split('\n').length;
-  const inlineLines = escaped.replaceAll('\n', '<span class="footer-newline-mark">&crarr;</span>');
-  return `<span class="footer-rows-badge">${formatThousands(rowCount)} rows</span>${inlineLines}`;
+  return `<span class="footer-rows-badge">${formatThousands(rowCount)} rows</span>${html}`;
 }
 
 const MAX_SELECTION_STATS_CELLS = 50_000;
@@ -184,26 +224,35 @@ export function computeSelectionStats(sheet) {
   if (scanned > MAX_SELECTION_STATS_CELLS) return { count, capped: true };
 
   let nonEmpty = 0, numCount = 0, sum = 0, min = Infinity, max = -Infinity;
+  let gapRows = 0, unloadedRows = 0;
+  const isIndexed = Boolean(sheet.df.isIndexed);
   for (let vy = yMin; vy <= yLimit; vy++) {
     const actualY = sheet.getRowIndex(vy);
     if (actualY < 0 || actualY >= sheet.df.height) continue;
+    if (sheet.isPreviewGapRow?.(actualY)) {
+      gapRows++;
+      continue;
+    }
+    if (isIndexed && !sheet.df.isRowLoaded(actualY)) {
+      unloadedRows++;
+      continue;
+    }
     for (let x = xMin; x <= xLimit; x++) {
-      const val = displayCellValue(sheet.df.get(x, actualY));
+      const val = displayCellValue(isIndexed ? sheet.df.peek(x, actualY) : sheet.df.get(x, actualY));
       if (val === '') continue;
       nonEmpty++;
-      const trimmed = val.trim();
-      if (trimmed !== '') {
-        const num = Number(trimmed);
-        if (Number.isFinite(num)) {
-          numCount++;
-          sum += num;
-          if (num < min) min = num;
-          if (num > max) max = num;
-        }
+      const num = parseCellNumber(val);
+      if (num !== null) {
+        numCount++;
+        sum += num;
+        if (num < min) min = num;
+        if (num > max) max = num;
       }
     }
   }
-  return { count, empty: count - nonEmpty, numCount, sum, avg: numCount > 0 ? sum / numCount : 0, min, max, capped: false };
+  const effectiveCount = Math.max(0, count - gapRows * (r.xmax - r.xmin + 1));
+  if (unloadedRows > 0) return { count: effectiveCount, unloaded: true, capped: false };
+  return { count: effectiveCount, empty: effectiveCount - nonEmpty, numCount, sum, avg: numCount > 0 ? sum / numCount : 0, min, max, capped: false };
 }
 
 function formatSelectionStatsHtml(stats) {
@@ -213,6 +262,10 @@ function formatSelectionStatsHtml(stats) {
   const items = [stat('#', 'Count', formatThousands(stats.count), String(stats.count))];
   if (stats.capped) {
     items.push(`<span class="footer-stat footer-stat-muted" title="Selection exceeds ${formatThousands(MAX_SELECTION_STATS_CELLS)} cells">&gt;50k</span>`);
+    return items.join('');
+  }
+  if (stats.unloaded) {
+    items.push(`<span class="footer-stat footer-stat-muted" title="Selection includes uncached rows">uncached</span>`);
     return items.join('');
   }
   items.push(
@@ -248,34 +301,78 @@ export function updateFooter(sheet = getSheet()) {
     footer.left.innerHTML = `${sheet.x + 1}:${startYDisplay}`;
   }
 
+  const filterStatus = dom.filterPane?.getStatus?.();
+  const showFilterPill = Boolean(filterStatus && (filterStatus.active || filterStatus.paused));
+  if (dom.filterBtn) {
+    dom.filterBtn.active = showFilterPill;
+  }
+  if (footer.filter) {
+    footer.filter.hidden = !showFilterPill;
+    footer.filter.classList.toggle('paused', Boolean(filterStatus?.paused));
+    if (showFilterPill) {
+      const labelText = filterStatus.paused
+        ? `Paused (${filterStatus.activeRuleCount})`
+        : String(filterStatus.activeRuleCount);
+      footer.filter.title = filterStatus.paused
+        ? `${filterStatus.activeRuleCount} paused filter${filterStatus.activeRuleCount === 1 ? '' : 's'} — click to open Filter pane`
+        : `${filterStatus.activeRuleCount} active filter${filterStatus.activeRuleCount === 1 ? '' : 's'} (${formatThousands(filterStatus.matchCount)} of ${formatThousands(filterStatus.totalDataRows)} rows) — click to open Filter pane`;
+      footer.filter.innerHTML = `
+        <ui-glyph icon="filter" variant="static" size="xs"></ui-glyph>
+        <span>${labelText}</span>
+        <ui-glyph icon="off" size="xs" variant="close" class="footer-filter-clear" title="Clear all filters"></ui-glyph>
+      `;
+    } else if (footer.filter.innerHTML) {
+      footer.filter.innerHTML = '';
+    }
+  }
+
   footer.right.innerHTML = sheet.filterRows
     ? `${sheet.df.width}:${sheet.filterRows.length} (${sheet.df.height})`
     : `${sheet.df.width}:${sheet.df.height}`;
 
-  if (sheet.rangeEnd) {
+  const csvHandle = getCsvHandle();
+  const progressText = (sheet.isSaving || sheet.isLoading || (csvHandle?.isIndexedMode && !csvHandle.isReadComplete))
+    ? csvHandle?.progressStatusText
+    : null;
+
+  if (progressText) {
+    footer.center.classList.remove('has-stats');
+    footer.center.title = progressText;
+    footer.center.textContent = progressText;
+  } else if (sheet.rangeEnd) {
     footer.center.classList.add('has-stats');
     footer.center.title = 'Click a stat to copy';
     footer.center.innerHTML = formatSelectionStatsHtml(computeSelectionStats(sheet));
   } else {
     footer.center.classList.remove('has-stats');
-    footer.center.title = 'Click to inspect or edit cell';
-    const cellValue = (actualY >= 0 && actualY < sheet.df.height) ? sheet.df.get(sheet.x, actualY) : '';
+    const isGapRow = Boolean(sheet.isPreviewGapRow?.(actualY));
+    footer.center.title = isGapRow ? 'Omitted rows in preview' : 'Click to inspect or edit cell';
+    const cellValue = (!isGapRow && actualY >= 0 && actualY < sheet.df.height) ? sheet.df.get(sheet.x, actualY) : '';
     footer.center.innerHTML = formatFooterPreviewHtml(cellValue);
   }
 
   const lockReason = sheet.lockReason;
   const isLocked = lockReason !== null;
-  const hasFileHandle = Boolean(getCsvHandle()?.handle);
+  const hasFileHandle = Boolean(csvHandle?.handle);
+  const isRemoteFile = Boolean(csvHandle?.remoteUrl);
 
   let lockIcon = 'edit_square';
-  let lockTitle = hasFileHandle ? 'Unsaved changes relative to disk' : 'New file edit';
+  let lockTitle = hasFileHandle
+    ? 'Unsaved changes relative to disk'
+    : (isRemoteFile ? 'Remote file (Ctrl+S saves a local copy)' : 'New file edit');
   if (isLocked) {
     lockIcon = 'lock';
     lockTitle = lockReason === 'loading'
       ? 'Locked (loading file...)'
-      : (lockReason === 'filter'
-        ? 'Locked (filter active)'
-        : (lockReason === 'read-only' ? 'Locked (read-only mode — click to unlock)' : 'Locked (view-only mode)'));
+      : (lockReason === 'saving'
+        ? 'Locked (saving file...)'
+        : (lockReason === 'indexed-readonly'
+          ? 'Large file Read-Only (streaming from disk) — click to load full file in Edit mode'
+          : (lockReason === 'filter'
+            ? 'Locked (filter active — click to open Filter pane)'
+            : (lockReason === 'read-only'
+              ? 'Locked (read-only mode — click to unlock)'
+              : (isRemoteFile ? 'Locked (view-only remote preview)' : 'Locked (view-only mode)')))));
   } else if (hasFileHandle && sheet.df.isSaved) {
     lockIcon = 'save_disk';
     lockTitle = 'File saved (no edits ongoing)';
@@ -284,7 +381,138 @@ export function updateFooter(sheet = getSheet()) {
   footer.lock.icon = lockIcon;
   footer.lock.label = lockTitle;
   footer.lock.variant = isLocked ? 'warning' : 'status';
-  dom.fileInfoPane?.refresh?.();
+  updateFooterPreview(sheet);
+  SideDrawerPane.active?.refresh?.();
+}
+
+function buildFooterPreviewCopy(info) {
+  const rowsStr = formatThousands(info.displayedRows);
+  const rowWord = info.displayedRows === 1 ? 'row' : 'rows';
+  const limitStr = String(info.editMaxFileSizeMb);
+  const sizeFromTotal = info.totalSize != null ? formatCompactBytes(info.totalSize) : null;
+
+  if (info.kind === 'remote-interrupted') {
+    const sizeLabel = sizeFromTotal
+      || (info.bytesLoaded ? `${formatCompactBytes(info.bytesLoaded)} loaded` : 'Partial');
+    return {
+      sizeLabel,
+      summaryText: `${rowsStr} ${rowWord} loaded before connection dropped — remaining rows missing.`,
+      isInterrupted: true,
+    };
+  }
+
+  if (info.kind === 'local-range') {
+    const sizeLabel = sizeFromTotal || `>${limitStr} MB`;
+    let summaryText;
+    if (info.sampledChunks >= 3) {
+      summaryText = `${rowsStr} sampled ${rowWord} across ${info.sampledChunks} intervals (start, middle & end) — remaining rows omitted (>${limitStr} MB limit).`;
+    } else if (info.sampledChunks === 2) {
+      summaryText = `${rowsStr} sampled ${rowWord} across 2 intervals (start & end) — remaining rows omitted (>${limitStr} MB limit).`;
+    } else if (!info.isComplete && info.totalChunks > 1) {
+      summaryText = `${rowsStr} sampled ${rowWord} (${Math.max(1, info.sampledChunks)} of ${info.totalChunks} intervals) — remaining rows omitted (>${limitStr} MB limit).`;
+    } else {
+      summaryText = `First ${rowsStr} ${rowWord} sampled — remaining rows omitted (>${limitStr} MB limit).`;
+    }
+    return { sizeLabel, summaryText, isInterrupted: false };
+  }
+
+  if (info.kind === 'remote-range') {
+    const sizeLabel = sizeFromTotal || `>${limitStr} MB`;
+    const fetched = info.bytesLoaded ? formatCompactBytes(info.bytesLoaded) : '';
+    let summaryText;
+    if (!info.isComplete && info.totalChunks > 1 && info.sampledChunks < info.totalChunks) {
+      const progressPart = fetched ? `, ${fetched} fetched` : '';
+      summaryText = `${rowsStr} sampled ${rowWord} (${Math.max(1, info.sampledChunks)} of ${info.totalChunks} intervals${progressPart}) — remaining rows not downloaded.`;
+    } else if (info.sampledChunks >= 2) {
+      const fetchedPart = fetched ? ` (${fetched} fetched)` : '';
+      summaryText = `${rowsStr} sampled ${rowWord} across ${info.sampledChunks} intervals${fetchedPart} — remaining rows not downloaded.`;
+    } else {
+      const fetchedPart = fetched ? ` (${fetched} fetched)` : '';
+      summaryText = `First ${rowsStr} ${rowWord} sampled${fetchedPart} — remaining rows not downloaded.`;
+    }
+    return { sizeLabel, summaryText, isInterrupted: false };
+  }
+
+  if (info.knownOversized) {
+    return {
+      sizeLabel: sizeFromTotal || `>${limitStr} MB`,
+      summaryText: `First ${rowsStr} ${rowWord} only — rest of file not downloaded (byte-range sampling unavailable).`,
+      isInterrupted: false,
+    };
+  }
+
+  return {
+    sizeLabel: sizeFromTotal || `>${limitStr} MB`,
+    summaryText: `First ${rowsStr} ${rowWord} loaded — remaining rows skipped at ${limitStr} MB limit.`,
+    isInterrupted: false,
+  };
+}
+
+function updateFooterPreview(sheet = getSheet()) {
+  const el = dom.footer?.preview;
+  if (!el) return;
+  const info = getCsvHandle()?.getPartialLoadInfo?.(sheet) ?? null;
+  if (!info) {
+    if (!el.hidden) {
+      el.hidden = true;
+      el.innerHTML = '';
+      el.classList.remove('is-interrupted');
+      lastFooterPreviewKey = '';
+    }
+    return;
+  }
+
+  const key = [
+    info.readId,
+    info.kind,
+    info.isComplete ? 1 : 0,
+    info.totalSize ?? '',
+    info.bytesLoaded ?? '',
+    info.displayedRows,
+    info.sampledChunks,
+    info.totalChunks,
+    info.knownOversized ? 1 : 0,
+    info.editMaxFileSizeMb,
+    info.sourceUrl ?? '',
+  ].join('|');
+
+  if (key === lastFooterPreviewKey && !el.hidden) return;
+  lastFooterPreviewKey = key;
+
+  const { sizeLabel, summaryText, isInterrupted } = buildFooterPreviewCopy(info);
+  const safeDownloadUrl = info.isRemote && info.sourceUrl && /^https?:\/\//i.test(info.sourceUrl)
+    ? info.sourceUrl
+    : null;
+
+  const actions = [];
+  if (info.isRemote && info.sourceDomain) {
+    actions.push(`<span class="footer-preview-source" title="Source domain: ${escapeHtml(info.sourceDomain)}">${escapeHtml(info.sourceDomain)}</span>`);
+  }
+  if (isInterrupted && safeDownloadUrl) {
+    actions.push(`<button type="button" class="footer-preview-btn" data-action="retry" title="Retry loading remote CSV"><ui-glyph icon="reload_file" variant="static" size="xs"></ui-glyph><span>Retry</span></button>`);
+  }
+  if (safeDownloadUrl) {
+    const dlTitle = info.sourceDomain
+      ? `Download full data file from ${info.sourceDomain}`
+      : 'Download full data file';
+    actions.push(`<a class="footer-preview-btn footer-preview-download" href="${escapeHtml(safeDownloadUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(dlTitle)}"><ui-glyph icon="save" variant="static" size="xs"></ui-glyph><span>Download full file</span></a>`);
+  } else if (!info.isRemote) {
+    actions.push(`<button type="button" class="footer-preview-btn" data-action="settings" title="Adjust editable file size limit and preview rows"><ui-glyph icon="settings" variant="static" size="xs"></ui-glyph><span>Settings</span></button>`);
+    actions.push(`<button type="button" class="footer-preview-btn footer-preview-primary" data-action="load-full" title="Stream full file from disk in Read-Only mode"><ui-glyph icon="save" variant="static" size="xs"></ui-glyph><span>Load Full File</span></button>`);
+  }
+
+  el.classList.toggle('is-interrupted', isInterrupted);
+  el.innerHTML = `
+    <div class="footer-preview-main">
+      <span class="footer-preview-badge" title="${isInterrupted ? 'Incomplete load (connection interrupted)' : 'Partial file preview (View-Only)'}">
+        <ui-glyph icon="lock" variant="static" size="xs"></ui-glyph>
+        <span class="footer-preview-size">${escapeHtml(sizeLabel)}</span>
+      </span>
+      <span class="footer-preview-text">${escapeHtml(summaryText)}</span>
+    </div>
+    ${actions.length ? `<div class="footer-preview-actions">${actions.join('')}</div>` : ''}
+  `;
+  el.hidden = false;
 }
 
 function buildMenu(commands) {
@@ -296,11 +524,13 @@ function buildMenu(commands) {
       const shortcut = formatShortcut(command);
       const label = command.label || command.description || itemId;
       const isMidOnly = cls === 'header-center' && !ACTION_BAR_ALWAYS_VISIBLE_MID.has(itemId);
-      el.appendChild(new Glyph(command.icon || itemId, {
+      const glyph = new Glyph(command.icon || itemId, {
         cls: isMidOnly ? 'header-mid' : '',
         title: shortcut ? `${label} (${shortcut})` : label,
         onClick: () => command.run(),
-      }));
+      });
+      if (itemId === 'filter') dom.filterBtn = glyph;
+      el.appendChild(glyph);
     }
     dom.header.appendChild(el);
     return el;
@@ -322,7 +552,7 @@ function buildMenu(commands) {
     <span>Install</span>
   `;
   installBtn.addEventListener('click', () => triggerAppInstall());
-  pwa.subscribe((state) => installBtn.classList.toggle('hidden', !state.canInstall));
+  pwa.subscribe((state) => { installBtn.hidden = !state.canInstall; });
   sectionEls[2].appendChild(installBtn);
 }
 
@@ -415,8 +645,7 @@ export function openContextMenuAt(event) {
         hasContent = true;
         if (val !== QUOTED_EMPTY_CELL) {
           hasNonEmptyString = true;
-          const trimmed = val.trim();
-          if (trimmed !== '' && !Number.isNaN(Number(trimmed))) {
+          if (isNumeric(val)) {
             hasRoundable = true;
           }
         }
@@ -437,9 +666,7 @@ export function openContextMenuAt(event) {
   }
 
   if (isCorner) {
-    visibleActions.push('toggleActionBar');
-    if (!locked) visibleActions.push('transpose');
-    visibleActions.push('fixTop', 'displayAllCols');
+    visibleActions.push('toggleActionBar', 'fixTop', 'displayAllCols');
     actionIcons = { toggleActionBar: settings.actionBar !== false ? 'checkbox_on' : 'checkbox_off' };
   }
 
@@ -452,13 +679,12 @@ export function openContextMenuAt(event) {
     }
   }
 
-  if (!locked && isColHeader && targetCols.length > 0 && sheet.df.height > (sheet.hasHeader ? 1 : 0)) {
-    visibleActions.push('format');
-  }
-
   if (!locked) {
+    visibleActions.push('format');
     if (hasRoundable) visibleActions.push('roundInt', 'roundDec');
     if (!isCorner && isMultiCell && hasNonEmptyString) visibleActions.push('expand');
+    if (isCorner || (isMultiCell && hasContent)) visibleActions.push('transpose');
+    if (isCell && !isMultiCell) visibleActions.push('date');
     if (settings.preserveQuotedEmpty && hasNonQuotedEmpty) visibleActions.push('emptyStr');
     if (hasContent) visibleActions.push('clear');
 
@@ -492,11 +718,30 @@ export function openContextMenuAt(event) {
     return;
   }
 
+  const isWholeSheet = r.xmin === 0 && r.ymin === 0 && r.xmax >= sheet.df.width - 1 && r.ymax >= sheet.df.height - 1;
+  let formatScope;
+  if (isCorner || (isCell && isMultiCell && isWholeSheet)) {
+    formatScope = { cols: Array.from({ length: sheet.df.width }, (_, i) => i), label: 'sheet' };
+  } else if (isColHeader) {
+    formatScope = { cols: [...targetCols], label: targetCols.length === 1 ? 'column' : 'columns' };
+  } else if (isRowHeader) {
+    formatScope = {
+      range: { xmin: 0, xmax: Math.max(0, sheet.df.width - 1), ymin: r.ymin, ymax: r.ymax },
+      label: r.ymax > r.ymin ? 'rows' : 'row',
+    };
+  } else {
+    formatScope = {
+      range: { xmin: r.xmin, xmax: r.xmax, ymin: r.ymin, ymax: r.ymax },
+      label: isMultiCell ? 'selection' : 'cell',
+    };
+  }
+
   menu.showContext({
     header,
     items: visibleActions,
     targetCol,
     targetCols,
+    formatScope,
     view: 'main',
     booleanFormat: settings.booleanFormat || 'true/false',
     actionIcons,

@@ -11,41 +11,79 @@ import { runDataValidatorTests } from './DataValidator.test.js';
 import { runEnvAndPwaTests } from './EnvAndPwa.test.js';
 import { runFileOpenTests } from './FileOpen.test.js';
 
-console.log('=================================================================');
+interface SuiteResult {
+  name: string;
+  passed: number;
+  failed: number;
+  durationMs: number;
+}
+
+async function runSuite(
+  name: string,
+  fn: () => { passed: number; failed: number } | Promise<{ passed: number; failed: number }>
+): Promise<SuiteResult> {
+  const t0 = performance.now();
+  const { passed, failed } = await fn();
+  const durationMs = performance.now() - t0;
+  return { name, passed, failed, durationMs };
+}
+
+function formatDuration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms.toFixed(1)}ms`;
+}
+
+function timingBar(ratio: number, width = 10): string {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const filled = Math.round(clamped * width);
+  return '█'.repeat(filled) + '░'.repeat(width - filled);
+}
+
+console.log('=============================================================================');
 console.log('🚀 NanoCell CSV: Running Complete CSV Test Suite');
-console.log('=================================================================');
+console.log('=============================================================================');
 
 const startTime = performance.now();
 
-const parserResults = runCsvParserTests();
-const separatorResults = runSeparatorDetectorTests();
-const encodingResults = runEncodingDetectorTests();
-const serializerResults = runCsvSerializerTests();
-const dataframeResults = runDataframeTests();
-const validatorResults = runDataValidatorTests();
-const envPwaResults = await runEnvAndPwaTests();
-const fileOpenResults = await runFileOpenTests();
+const suites: SuiteResult[] = [
+  await runSuite('CsvParser', runCsvParserTests),
+  await runSuite('SeparatorDetector', runSeparatorDetectorTests),
+  await runSuite('EncodingDetector', runEncodingDetectorTests),
+  await runSuite('CsvSerializer', runCsvSerializerTests),
+  await runSuite('Dataframe', runDataframeTests),
+  await runSuite('DataValidator', runDataValidatorTests),
+  await runSuite('EnvAndPwa', runEnvAndPwaTests),
+  await runSuite('FileOpen', runFileOpenTests),
+];
 
-const durationMs = Math.round(performance.now() - startTime);
+const durationMs = performance.now() - startTime;
+const processMs = process.uptime() * 1000;
 
-const totalPassed = parserResults.passed + separatorResults.passed + encodingResults.passed + serializerResults.passed + dataframeResults.passed + validatorResults.passed + envPwaResults.passed + fileOpenResults.passed;
-const totalFailed = parserResults.failed + separatorResults.failed + encodingResults.failed + serializerResults.failed + dataframeResults.failed + validatorResults.failed + envPwaResults.failed + fileOpenResults.failed;
+const totalPassed = suites.reduce((sum, s) => sum + s.passed, 0);
+const totalFailed = suites.reduce((sum, s) => sum + s.failed, 0);
 const totalTests = totalPassed + totalFailed;
 
-console.log('\n=================================================================');
-console.log('📊 Test Suite Execution Summary:');
-console.log('=================================================================');
-  console.log(`  CsvParser:         ${parserResults.passed} passed, ${parserResults.failed} failed`);
-  console.log(`  SeparatorDetector: ${separatorResults.passed} passed, ${separatorResults.failed} failed`);
-  console.log(`  EncodingDetector:  ${encodingResults.passed} passed, ${encodingResults.failed} failed`);
-  console.log(`  CsvSerializer:     ${serializerResults.passed} passed, ${serializerResults.failed} failed`);
-  console.log(`  Dataframe:         ${dataframeResults.passed} passed, ${dataframeResults.failed} failed`);
-  console.log(`  DataValidator:     ${validatorResults.passed} passed, ${validatorResults.failed} failed`);
-  console.log(`  EnvAndPwa:         ${envPwaResults.passed} passed, ${envPwaResults.failed} failed`);
-  console.log(`  FileOpen:          ${fileOpenResults.passed} passed, ${fileOpenResults.failed} failed`);
-console.log('-----------------------------------------------------------------');
-console.log(`  TOTAL:             ${totalPassed} / ${totalTests} passed (${durationMs}ms)`);
-console.log('=================================================================');
+console.log('\n=============================================================================');
+console.log('📊 Test Suite Execution Summary & Timing');
+console.log('=============================================================================');
+console.log(
+  `  ${'Suite'.padEnd(20)} ${'Passed'.padStart(6)} ${'Failed'.padStart(6)} ${'Time'.padStart(10)}   ${'Share'}`
+);
+console.log('-----------------------------------------------------------------------------');
+for (const s of suites) {
+  const ratio = durationMs > 0 ? s.durationMs / durationMs : 0;
+  const pct = `${(ratio * 100).toFixed(1)}%`.padStart(5);
+  console.log(
+    `  ${s.name.padEnd(20)} ${String(s.passed).padStart(6)} ${String(s.failed).padStart(6)} ${formatDuration(s.durationMs).padStart(10)}   ${timingBar(ratio)} ${pct}`
+  );
+}
+console.log('-----------------------------------------------------------------------------');
+console.log(
+  `  ${'TOTAL'.padEnd(20)} ${String(totalPassed).padStart(6)} ${String(totalFailed).padStart(6)} ${formatDuration(durationMs).padStart(10)}   100.0% (${totalPassed}/${totalTests} passed)`
+);
+console.log(
+  `  ⏱  Process wall-clock (incl. vite-node startup): ${formatDuration(processMs)} (${Math.round(processMs).toLocaleString('en-US')}ms)`
+);
+console.log('=============================================================================');
 
 if (totalFailed > 0) {
   console.error(`\n❌ TEST SUITE FAILED with ${totalFailed} failure(s).\n`);

@@ -20,7 +20,7 @@
 
 <p>
   <a href="https://apps.microsoft.com/detail/9NCS78MC780R">
-    <img src="public/microsoft-store-badge.svg" alt="Get it from Microsoft" height="44" />
+    <img src="public/ext/microsoft-store-badge.svg" alt="Get it from Microsoft" height="44" />
   </a>
 </p>
 

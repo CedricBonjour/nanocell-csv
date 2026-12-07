@@ -5,8 +5,30 @@
  * sort/filter, and undo/redo stacks with zero browser/DOM dependencies.
  */
 
-import { isUrl, isIsoDate } from './catalog.js';
-export { isUrl, isIsoDate };
+import {
+  parseCellNumber,
+  isNumeric,
+  isUrl,
+  isIsoDate,
+  daysInMonthUtc,
+  isValidCalendarDate,
+  formatYmd,
+  parseIsoDateKey,
+  escapeRegex,
+  CURRENCY_SYMBOL_ENTRIES,
+  CURRENCY_ALPHA_ENTRIES,
+  WORD_BOOL_TOKENS,
+} from './catalog.js';
+export {
+  parseCellNumber,
+  isNumeric,
+  isUrl,
+  isIsoDate,
+  daysInMonthUtc,
+  isValidCalendarDate,
+  formatYmd,
+  parseIsoDateKey,
+};
 
 export interface CellCoordinate {
   readonly x: number;
@@ -76,14 +98,12 @@ export interface SearchMatch {
   readonly value: string;
 }
 
-export function isNumeric(val: unknown): boolean {
-  if (typeof val === 'number') return Number.isFinite(val);
-  if (typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  return trimmed !== '' && Number.isFinite(Number(trimmed));
-}
-
 export const QUOTED_EMPTY_CELL = '\0';
+export const PREVIEW_GAP_CELL = '···';
+
+export function isPreviewGapRow(row: readonly CellValue[] | null | undefined): boolean {
+  return Boolean(row && row.length > 0 && row.every(c => c === PREVIEW_GAP_CELL));
+}
 
 export function normalizeCellValue(val: unknown): string {
   return val === null || val === undefined ? '' : String(val);
@@ -98,11 +118,10 @@ type DetectedCellKind = 'empty' | 'date' | 'special' | 'number' | 'bool' | 'text
 const HEADER_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}.*)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/;
 const HEADER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
 const HEADER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEADER_BOOL_SET = new Set(['true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non']);
-const HEADER_ISO_CCY = '(?:USD|EUR|GBP|JPY|CHF|CAD|AUD|CNY|RMB|HKD|SGD|NZD|INR|KRW|BRL|MXN|RUB|TRY|ZAR|SEK|NOK|DKK|PLN|THB|ILS|AED|SAR|TWD|MYR|IDR|PHP|VND|UAH|CZK|HUF|CLP|COP|ARS)';
-const HEADER_CCY_SYM = '(?:[A-Z]{1,3}\\$|[$€£¥￥₹₩₽₺₪฿₱₫₴元])';
+const HEADER_CCY_SYM = `(?:${CURRENCY_SYMBOL_ENTRIES.map(([k]) => escapeRegex(k)).join('|')})`;
+const HEADER_ISO_CCY = `(?:${CURRENCY_ALPHA_ENTRIES.map(([k]) => escapeRegex(k)).join('|')})`;
 const HEADER_LOCALE_NUM_RE = new RegExp(
-  `^(?:[+-]?\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:${HEADER_CCY_SYM}|%|${HEADER_ISO_CCY})|\\(\\s*${HEADER_CCY_SYM}?\\s*[\\d.,'\\s]+\\s*${HEADER_CCY_SYM}?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
+  `^(?:[+-]?\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:${HEADER_CCY_SYM}|%|${HEADER_ISO_CCY})|\\(\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})?\\s*[\\d.,'\\s]+\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
   'i'
 );
 
@@ -112,7 +131,7 @@ function classifyHeaderSampleCell(raw: unknown): DetectedCellKind {
   if (isIsoDate(s) || HEADER_DATE_RE.test(s)) return 'date';
   if (isUrl(s) || HEADER_EMAIL_RE.test(s) || HEADER_UUID_RE.test(s)) return 'special';
   if (isNumeric(s) || (/\d/.test(s) && HEADER_LOCALE_NUM_RE.test(s))) return 'number';
-  if (HEADER_BOOL_SET.has(s.toLowerCase())) return 'bool';
+  if (WORD_BOOL_TOKENS.has(s.toLowerCase())) return 'bool';
   return 'text';
 }
 
@@ -121,9 +140,7 @@ export function detectHasHeader(rows: readonly (readonly CellValue[])[]): boolea
   const row0 = rows[0];
   if (!row0 || row0.length === 0) return false;
 
-  const isBanner = (r: readonly CellValue[]) =>
-    r.length > 0 && r.every(c => displayCellValue(c).trim() === '! [...] !');
-  if (isBanner(row0)) return false;
+  if (isPreviewGapRow(row0)) return false;
 
   let nonEmpty0 = 0;
   let num0 = 0;
@@ -148,7 +165,7 @@ export function detectHasHeader(rows: readonly (readonly CellValue[])[]): boolea
   const sampleRows: (readonly CellValue[])[] = [];
   for (let r = 1; r < rows.length && sampleRows.length < 25; r++) {
     const row = rows[r];
-    if (!row || isBanner(row)) continue;
+    if (!row || isPreviewGapRow(row)) continue;
     if (row.some(c => displayCellValue(c).trim() !== '')) {
       sampleRows.push(row);
     }
@@ -238,28 +255,16 @@ interface ParsedIsoDate {
   epochDays: number;
 }
 
-function isLeapYear(y: number): boolean {
-  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-}
-
-export function daysInMonthUtc(y: number, m: number): number {
-  if (m === 2) return isLeapYear(y) ? 29 : 28;
-  return m === 4 || m === 6 || m === 9 || m === 11 ? 30 : 31;
-}
-
 function parseIsoDate(val: string): ParsedIsoDate | null {
-  if (!isIsoDate(val)) return null;
-  const y = Number(val.slice(0, 4));
-  const m = Number(val.slice(5, 7));
-  const d = Number(val.slice(8, 10));
-  if (m < 1 || m > 12 || d < 1 || d > daysInMonthUtc(y, m)) return null;
+  const key = parseIsoDateKey(val);
+  if (key === null) return null;
+  const y = Math.floor(key / 10000);
+  const rem = key - y * 10000;
+  const m = Math.floor(rem / 100);
+  const d = rem - m * 100;
   const dt = new Date(0);
   dt.setUTCFullYear(y, m - 1, d);
   return { y, m, d, epochDays: Math.round(dt.getTime() / MS_PER_DAY) };
-}
-
-export function formatYmd(y: number, m: number, d: number): string {
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 function formatIsoDateDays(days: number): string {
@@ -275,9 +280,9 @@ function addMonthsClamped(y0: number, m0: number, stepMonths: number, anchorDay:
 }
 
 function expandSeries(v0: string, v1: string, count: number, hasV1: boolean): string[] {
-  if (v0 !== '' && isNumeric(v0)) {
+  if (isNumeric(v0)) {
     const num0 = Number(v0);
-    const isNum1 = hasV1 && v1 !== '' && isNumeric(v1);
+    const isNum1 = hasV1 && isNumeric(v1);
     const step = isNum1 ? Number(v1) - num0 : 1;
     const dec0 = (v0.split('.')[1] || '').length;
     const decimals = isNum1 ? Math.max(dec0, (v1.split('.')[1] || '').length) : dec0;
@@ -286,9 +291,9 @@ function expandSeries(v0: string, v1: string, count: number, hasV1: boolean): st
       return decimals > 0 ? String(Number(val.toFixed(decimals))) : String(val);
     });
   }
-  const d0 = parseIsoDate(v0.trim());
+  const d0 = parseIsoDate(v0);
   if (d0 !== null) {
-    const d1 = hasV1 ? parseIsoDate(v1.trim()) : null;
+    const d1 = hasV1 ? parseIsoDate(v1) : null;
     if (d1 !== null) {
       const deltaMonths = (d1.y - d0.y) * 12 + (d1.m - d0.m);
       if (deltaMonths !== 0) {
@@ -312,15 +317,14 @@ function expandSeries(v0: string, v1: string, count: number, hasV1: boolean): st
 
 function buildSearchRegex(query: SearchQuery): RegExp | null {
   if (!query.term) return null;
-  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  let pattern = query.useRegex ? query.term : escape(query.term);
+  let pattern = query.useRegex ? query.term : escapeRegex(query.term);
   if (query.matchWholeCell) pattern = `^(?:${pattern})$`;
   const flags = query.caseSensitive ? 'g' : 'gi';
   try {
     if (query.useRegex) new RegExp(query.term, flags);
     return new RegExp(pattern, flags);
   } catch {
-    const safe = escape(query.term);
+    const safe = escapeRegex(query.term);
     return new RegExp(query.matchWholeCell ? `^(?:${safe})$` : safe, flags);
   }
 }
@@ -546,9 +550,7 @@ export class Dataframe {
 
   roundRange(range: CellRange, integer = true): void {
     this.mutateRange(range, (val) =>
-      (val !== '' && isNumeric(val))
-        ? (integer ? String(Math.round(Number(val))) : roundNumericString(val, 2))
-        : val
+      isNumeric(val) ? roundNumericString(val, integer ? 0 : 2) : val
     );
   }
 
@@ -624,6 +626,114 @@ export class Dataframe {
     return rowsData;
   }
 
+  deleteIndices(
+    rowIndices: readonly number[],
+    colIndices: readonly number[] = []
+  ): { deletedRows: number; deletedCols: number } {
+    if (this.lock) return { deletedRows: 0, deletedCols: 0 };
+    const height = this.height;
+    const width = this.width;
+    const uniqueYs = Array.from(new Set(rowIndices))
+      .filter(y => Number.isInteger(y) && y >= 0 && y < height)
+      .sort((a, b) => a - b);
+    const uniqueXs = Array.from(new Set(colIndices))
+      .filter(x => Number.isInteger(x) && x >= 0 && x < width)
+      .sort((a, b) => a - b);
+
+    if (uniqueYs.length >= height || uniqueXs.length >= width) {
+      return { deletedRows: 0, deletedCols: 0 };
+    }
+    if (uniqueYs.length === 0 && uniqueXs.length === 0) {
+      return { deletedRows: 0, deletedCols: 0 };
+    }
+
+    const deletedRowSet = new Set(uniqueYs);
+    const deletedColSet = new Set(uniqueXs);
+    const rowSnapshots = uniqueYs.map(y => ({ y, row: [...(this._data[y] || [])] }));
+    const colSnapshots = uniqueXs.length > 0
+      ? (() => {
+          const survivingYs: number[] = [];
+          for (let y = 0; y < height; y++) {
+            if (!deletedRowSet.has(y)) survivingYs.push(y);
+          }
+          return uniqueXs.map(x => ({ x, values: survivingYs.map(y => this._data[y]?.[x] ?? '') }));
+        })()
+      : [];
+
+    const doFn = () => {
+      if (deletedRowSet.size > 0) {
+        let writeY = 0;
+        for (let readY = 0; readY < this._data.length; readY++) {
+          if (!deletedRowSet.has(readY)) this._data[writeY++] = this._data[readY];
+        }
+        this._data.length = writeY;
+      }
+      if (deletedColSet.size > 0) {
+        for (let r = 0; r < this._data.length; r++) {
+          const row = this._data[r];
+          let writeX = 0;
+          for (let readX = 0; readX < row.length; readX++) {
+            if (!deletedColSet.has(readX)) row[writeX++] = row[readX];
+          }
+          row.length = writeX;
+        }
+      }
+    };
+
+    const undoFn = () => {
+      if (colSnapshots.length > 0) {
+        for (let r = 0; r < this._data.length; r++) {
+          const row = this._data[r];
+          let readX = row.length - 1;
+          let snapIdx = colSnapshots.length - 1;
+          row.length += colSnapshots.length;
+          for (let writeX = row.length - 1; writeX >= 0; writeX--) {
+            if (snapIdx >= 0 && colSnapshots[snapIdx].x === writeX) {
+              row[writeX] = colSnapshots[snapIdx--].values[r] ?? '';
+            } else {
+              row[writeX] = row[readX--];
+            }
+          }
+        }
+      }
+      if (rowSnapshots.length > 0) {
+        let readY = this._data.length - 1;
+        let snapIdx = rowSnapshots.length - 1;
+        this._data.length += rowSnapshots.length;
+        for (let writeY = this._data.length - 1; writeY >= 0; writeY--) {
+          if (snapIdx >= 0 && rowSnapshots[snapIdx].y === writeY) {
+            this._data[writeY] = [...rowSnapshots[snapIdx--].row];
+          } else {
+            this._data[writeY] = this._data[readY--];
+          }
+        }
+      }
+    };
+
+    this.record(doFn, undoFn);
+    return { deletedRows: uniqueYs.length, deletedCols: uniqueXs.length };
+  }
+
+  deleteRowIndices(indices: readonly number[]): number {
+    return this.deleteIndices(indices).deletedRows;
+  }
+
+  keepRowIndices(indices: readonly number[], includeHeader = this.hasHeader): number {
+    if (this.lock || this.height <= 1) return 0;
+    const keepSet = new Set<number>();
+    if (includeHeader && this.height > 0) keepSet.add(0);
+    for (let i = 0; i < indices.length; i++) {
+      const y = indices[i];
+      if (Number.isInteger(y) && y >= 0 && y < this.height) keepSet.add(y);
+    }
+    if (keepSet.size === 0 || keepSet.size >= this.height) return 0;
+    const toDelete: number[] = [];
+    for (let y = 0; y < this.height; y++) {
+      if (!keepSet.has(y)) toDelete.push(y);
+    }
+    return this.deleteRowIndices(toDelete);
+  }
+
   deleteCols(startIndex: number, count = 1): string[][] {
     if (this.lock || startIndex < 0 || startIndex >= this.width || count <= 0) return [];
     const actualCount = Math.min(count, this.width - startIndex);
@@ -694,9 +804,8 @@ export class Dataframe {
       if (!val || val === QUOTED_EMPTY_CELL) {
         empty.push(idx);
       } else {
-        const trimmed = val.trim();
-        const num = Number(trimmed);
-        if (trimmed !== '' && !Number.isNaN(num)) numbers.push({ val: num, idx });
+        const num = parseCellNumber(val);
+        if (num !== null) numbers.push({ val: num, idx });
         else strings.push({ val, idx });
       }
     }
@@ -781,9 +890,8 @@ export class Dataframe {
       if (val === '') {
         hasEmpty = true;
       } else {
-        const trimmed = val.trim();
-        const num = Number(trimmed);
-        if (trimmed !== '' && !Number.isNaN(num)) numbers.push({ num, raw: val });
+        const num = parseCellNumber(val);
+        if (num !== null) numbers.push({ num, raw: val });
         else strings.push(val);
       }
     }
@@ -894,27 +1002,6 @@ export class Dataframe {
       const count = y + 1 - this.height;
       for (let i = 0; i < count; i++) this._data.push(new Array(curWidth).fill(''));
     }
-  }
-
-  filterColumn(colIndex: number, query: string, caseSensitive = false, skipHeader = this.hasHeader): number[] {
-    if (colIndex < 0 || colIndex >= this.width) return [];
-    const totalRows = this.height;
-    const startRow = skipHeader ? 1 : 0;
-    if (startRow >= totalRows) return [];
-
-    if (!query) {
-      return Array.from({ length: totalRows - startRow }, (_, i) => startRow + i);
-    }
-
-    const needle = caseSensitive ? String(query) : String(query).toLowerCase();
-    const matches: number[] = [];
-    for (let r = startRow; r < totalRows; r++) {
-      const cellVal = this._data[r]?.[colIndex];
-      if (cellVal == null || cellVal === QUOTED_EMPTY_CELL) continue;
-      const strVal = caseSensitive ? String(cellVal) : String(cellVal).toLowerCase();
-      if (strVal.includes(needle)) matches.push(r);
-    }
-    return matches;
   }
 
   private _scanQuery(query: SearchQuery, onCell: (x: number, y: number, value: string, regex: RegExp) => void): void {

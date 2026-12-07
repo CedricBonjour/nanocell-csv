@@ -1,40 +1,67 @@
-# Free Offline CSV Editor & Validator for Developers (100% Local)
+---
+metaTitle: "Private Offline CSV Editor for Sensitive Data — NanoCell"
+description: "Edit, filter, and validate sensitive CSV files 100% locally in your browser or Desktop PWA—zero server uploads, zero telemetry, and auditable code."
+category: platforms-teams
+tags: [offline csv editor, privacy, zero uploads, local csv validator, security]
+datePublished: "2026-10-29"
+dateModified: "2026-12-07"
+ogImage: "/screenshot/nanocell-screenshot-free-offline-csv-editor-and-validator.webp"
+ogAlt: "NanoCell CSV editing sensitive employee PII records locally offline alongside the built-in Macros and Single-Step cleaning drawer"
+sampleCsv: "base-sample.csv"
+sampleLabel: "Test Offline Editor with Sample"
+ctaTitle: "Keep Sensitive CSV Data Strictly on Your Machine"
+ctaBody: "Inspect, filter, and sanitize confidential CSV and TSV files with zero cloud uploads, zero telemetry, and full offline PWA support."
+related: [best-free-offline-csv-editors-comparison, stop-colleagues-corrupting-csv-files, pwa-showcase]
+priority: "0.7"
+faq:
+  - q: "Does NanoCell CSV send any file data, filenames, or analytics to a server?"
+    a: "No. NanoCell executes 100% client-side in your browser's memory and background Web Workers. Zero bytes are uploaded, and there is zero tracking or telemetry. Even your Recent Files history stays strictly local in your browser's IndexedDB, storing lightweight file handle references with zero file duplication."
+  - q: "Can I use NanoCell CSV completely offline or on an air-gapped machine?"
+    a: "Yes. After loading once—or installing as a Desktop PWA / Microsoft Store app—its Service Worker caches the application shell locally so it launches and edits CSVs with zero internet connection."
+  - q: "Is NanoCell CSV open source? Can security teams audit the code?"
+    a: "NanoCell is source-available under the PolyForm Strict License 1.0.0. Its complete source code is public on GitHub for security auditing and pull requests, and it is free for personal, academic, nonprofit, research, and public-sector use (commercial business operations require a commercial license)."
+  - q: "Can I run NanoCell on a corporate laptop without admin permissions?"
+    a: "Yes. You can run it directly in a browser tab with no installation, or install it as a sandboxed browser PWA without .exe or .msi administrator privileges."
+---
+# Private, Offline CSV Editor & Validator for Sensitive Data (Zero Uploads)
 
-> CSV files are universal, yet frustrating. NanoCell CSV fixes this with a free, fast, and privacy-first editor for verbatim table editing, one-click data sanitization, and instant multi-gigabyte file previews.
+![NanoCell CSV editing sensitive employee PII records locally offline alongside the built-in Macros and Single-Step cleaning drawer](/screenshot/nanocell-screenshot-free-offline-csv-editor-and-validator.webp)
 
-![csv file as atlas god](/article-assets/csv-data-atlas-pillar.webp)
+> Uploading customer PII, payroll tables, medical extracts, or financial exports to random "free online CSV tools" creates unnecessary compliance risk. NanoCell CSV runs 100% locally in your device's memory with zero uploads, zero telemetry, and publicly auditable source code.
 
-CSV files are the backbone of data exchange—simple, universal, and incredibly versatile. To this day, they are the cleanest way to store tabular data in Git repositories and the most widely supported interchange format for ETL (Extract, Transform, Load) pipelines. Yet for something so ubiquitous, opening a CSV in a traditional spreadsheet is a minefield: leading zeros disappear, dates flip formats, and multi-gigabyte exports freeze your machine.
+CSV files are the universal interchange format for customer lists, financial ledgers, clinical datasets, and Git repositories. Yet the tools people reach for when working with them fall into two frustrating camps:
 
-This is where [NanoCell CSV](https://www.nanocell-csv.com/) comes in—a tool born out of necessity and a drive to make working with raw delimited data fast, predictable, and safe.
+1. **Cloud converters & online editors** that upload your raw `.csv` file to unknown third-party servers just to convert to JSON, filter rows, or fix an encoding.
+2. **Desktop spreadsheets** that run locally, but silently strip leading zeros, flip dates, truncate 64-bit IDs, and choke past 1,048,576 rows.
 
-## The Two Core CSV Workflows
+[NanoCell CSV](https://www.nanocell-csv.com/) solves both problems at once: **every single operation—parsing, `O(1)` multi-GB previewing, disk-backed full-file streaming, regex filtering, SQL cleaning, and background chunked saving—executes strictly inside your browser sandbox with zero network calls**.
 
-Two distinct use cases come up constantly when working with CSV files:
+## Why Client-Side Architecture Matters for PII, GDPR & HIPAA Workflows
 
-1. **Editable tables:** Configuration files, test fixtures, and vendor exports that need quick, accurate inspection or cleanup.
-2. **Massive datasets:** Multi-gigabyte database extracts with millions of rows.
+When an analyst pastes a customer CSV into a cloud tool to format dates or export Markdown, that file leaves your security perimeter. Even if a site claims "we delete files after 1 hour," you have no way to verify server-side logging, CDN caching, or retention.
 
-For **editable tables**, you need an editor that opens instantly, auto-detects the delimiter (`,`, `;`, `TAB`, `|`) and encoding (`UTF-8`, `UTF-16LE/BE`, `Shift-JIS`, `GB18030`, `Windows-1251/1252`), and never corrupts your text. `+01` must stay `+01`, `"02138"` must stay `"02138"`, and `2026-03-04` must never be rewritten to local date formats. Every action should be accessible from the keyboard via the fuzzy Command Palette (`Ctrl+K` or `Ctrl+P`).
+NanoCell's privacy model is architectural rather than contractual:
 
-For **massive datasets**, you want to inspect the file's structure in milliseconds without loading gigabytes into RAM or risking an accidental save that rewrites the file's formatting. NanoCell previews 5 GB+ files in under 50 ms using background Web Worker interval sampling—displaying the header, evenly spaced sample chunks, and the footer while locking the sheet in safe **View-Only** mode.
+- **Zero Server Logic:** There is no backend upload endpoint. Files opened via drag-and-drop, `Ctrl+O`, or OS `Open with...` are read directly via browser File APIs inside local RAM and a local Web Worker. Even the **Recent Files** drawer (`Ctrl+H`) stores only lightweight local file handles in browser IndexedDB—zero byte duplication and zero cloud sync.
+- **Zero Telemetry & Zero Sign-Up:** No accounts, no tracking pixels, and no usage analytics leave your machine.
+- **Air-Gap & Airplane-Mode Ready:** Install NanoCell as an offline Desktop PWA (or via the Microsoft Store) and its Service Worker caches only the `/app/` shell—never your data—so you can disconnect from Wi-Fi and keep working.
+- **Publicly Auditable Source Code:** Security and engineering teams can inspect every line of the parser, validator, and UI on [GitHub](https://github.com/CedricBonjour/nanocell-csv).
 
-In both cases, data privacy is non-negotiable: NanoCell runs **100% client-side** in your browser or as an offline Desktop PWA. Zero bytes are ever uploaded to a server, and because it installs as a PWA, it requires no `.exe` or `.dmg` administrator rights on locked corporate laptops.
+## Complete Local CSV Workbench in One Lightweight App
 
-## Built-In Validation Pane & Cleanup Macros
+Despite running strictly client-side, NanoCell covers the full inspect → filter → clean → export lifecycle:
 
-Preparing a messy CSV export for a SQL database import or data pipeline usually means fixing the same formatting problems over and over. NanoCell includes an interactive **Validation Pane** (`Ctrl+Shift+P`) and **Reusable Cleanup Macros** (`Ctrl+Shift+M`) to sanitize data in one undoable step:
+- **Verbatim Plain-Text Editing:** Leading zeros (`02138`), international phone numbers (`+41 79 123 45 67`), ISO dates (`2026-03-04`), and 64-bit IDs (`9007199254740993`) are never auto-converted. See [Edit CSV Files Without Losing Leading Zeros](/article/edit-csv-without-losing-leading-zeros.html).
+- **Auto Dialect & Encoding Detection:** Automatically detects comma, semicolon, `TAB`, and pipe delimiters alongside 7 encodings (`UTF-8`, `UTF-16LE/BE`, `Shift-JIS`, `GB18030`, `Windows-1251/1252`), plus manual `ISO-8859-15`. See [Fix Garbled CSV Encoding & Delimiters](/article/fix-csv-encoding-and-delimiters.html).
+- **Instant `O(1)` Preview & Disk Streaming:** Preview 5 GB–20 GB+ files in milliseconds, click **Load Full File** to stream every row on demand from disk in Read-Only mode, and save edits via a non-blocking chunked Web Worker. See [How to Open Large CSV Files Without Freezing](/article/open-large-csv-files.html).
+- **Cumulative Filter & QA Drawer (`Ctrl+Q`):** Filter with regex, strict numeric/date bounds, `Not a number`, and `Invalid date` checks, then extract matching rows into a new sheet—without uploading a byte. See [Filter & Search CSV Files Offline](/article/filter-and-search-csv-files-regex-offline.html).
+- **19 One-Click Cleaning Rules & Reusable Macros (`Ctrl+Shift+M`):** Sanitize SQL headers (`Ctrl+Shift+H`), split ISO-4217 currencies, normalize European numbers, standardize `NULL` vs `""`, and remove duplicate rows. See [Clean CSV Files for SQL Database Imports](/article/clean-csv-for-sql-database-import.html).
+- **Offline Format Export:** Export or copy selections directly to RFC 4180 CSV, TSV, JSON, GitHub Markdown, or HTML. See [Convert CSV to JSON, Markdown & TSV Offline](/article/convert-csv-to-json-markdown-tsv-offline.html).
 
-- **SQL Header Sanitizer (`Ctrl+Shift+H`):** Converts column headers to lowercase `snake_case`, strips accents/diacritics, prefixes leading digits, and disambiguates duplicate column names.
-- **Locale & Accounting Numbers:** Normalizes US/EU thousand separators, decimal commas (`1.234,56` &rarr; `1234.56`), Swiss dash cents (`1'234.–`), and accounting negatives `(45.00)` &rarr; `-45.00`.
-- **Currency & ISO-4217 Splitter:** Extracts 40+ currency symbols and codes into a dedicated ISO-4217 column (`USD`, `EUR`, `CHF`, etc.) and formats amounts to 2 decimal places. Also supports in-place number rounding to 2 decimals (`Ctrl+$`) or integers (`Ctrl+I`).
-- **Date, Boolean & Null Standardization:** Standardizes dates to ISO `YYYY-MM-DD`, normalizes booleans (`Yes/No`, `1/0`, `On/Off` &rarr; `true/false`), clears placeholder tokens (`NULL`, `N/A`, `#N/A`, `NaN`, `None`, `#REF!`, `#VALUE!`) to empty cells, and optionally preserves quoted empty strings (`""` vs unquoted `NULL`) during PostgreSQL/SQL CSV round-trips.
-- **RFC 4180 Field Sanitizers & Visual Linting:** Highlights cells containing embedded line breaks, double quotes, or commas, and provides one-click rules to replace embedded line returns with `|`, double quotes (`"`) with single quotes (`'`), and text commas with `-` (or `;`, `|`, `/`, `_`, `:` configured in Settings).
-- **Duplicate Row Detector & Empty Trimmer:** Finds exact duplicate rows linked to their original row for review and removes trailing blank rows and columns (`Ctrl+Alt+T`).
-- **Multi-Format Export:** Copy selections or export the sheet as RFC 4180 CSV, TSV, pretty-printed JSON, or GitHub Markdown tables.
+## Licensing Transparency: Source-Available (PolyForm Strict 1.0.0)
 
-## Source-Available & Community-Driven
+NanoCell CSV is **source-available** rather than OSI open source—its complete source code is public on [GitHub](https://github.com/CedricBonjour/nanocell-csv) under the **PolyForm Strict License 1.0.0**:
 
-[NanoCell CSV](https://www.nanocell-csv.com/) is source-available on [GitHub](https://github.com/CedricBonjour/nanocell-csv) and free for personal, academic, nonprofit, and public-sector use. Whether you have a tricky CSV edge case, a new validation rule idea, or feedback on your daily data workflow, issue reports and feedback are always welcome!
-
-[Launch NanoCell CSV](https://www.nanocell-csv.com/)
+- **Free** for personal, educational, nonprofit, academic research, and government/public-sector use.
+- **Auditable** by anyone; bug reports and pull requests are welcome on GitHub (redistribution or shipping modified copies is not permitted).
+- **Commercial teams** using NanoCell in for-profit business operations can request team seats or a 30-day workplace evaluation by emailing `nanocell.csv@gmail.com`. Read our [Team CSV Guardrails Guide](/article/stop-colleagues-corrupting-csv-files.html) or the full [Terms & License](/terms_of_use_and_license.html).

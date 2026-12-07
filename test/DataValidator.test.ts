@@ -609,11 +609,10 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(preservedEmpty.length, 0);
   });
 
-  test('DEFAULT_MACROS excludes sql_ready and financial_clean macros and includes empty_rows_cols in clean_import', () => {
+  test('DEFAULT_MACROS keeps only clean_import without duplicate_rows and includes empty_rows_cols', () => {
     const ids = DEFAULT_MACROS.map(m => m.id);
-    assert.deepStrictEqual(ids, ['clean_import', 'strict_csv']);
-    assert.strictEqual(ids.includes('financial_clean'), false);
-    assert.strictEqual(ids.includes('sql_ready'), false);
+    assert.deepStrictEqual(ids, ['clean_import']);
+    assert.strictEqual(DEFAULT_MACROS[0].steps.includes('duplicate_rows'), false);
     assert.strictEqual(DEFAULT_MACROS[0].steps.includes('empty_rows_cols'), true);
   });
 
@@ -712,6 +711,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     DataValidator.executeMacro(dfMacro, DEFAULT_MACROS[0].steps);
     assert.deepStrictEqual(dfMacro.data, [
       ['name', 'unused'],
+      ['Alice', ''],
       ['Alice', ''],
     ]);
     // If header is also empty in an unused column, clean_import trims that column too
@@ -906,6 +906,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
         [3, '0,125', '0.125'],
         [4, '\u22121 234,56', '-1234.56'],
         [5, '-0', '0'],
+        [7, ' 42 ', '42'],
       ]
     );
 

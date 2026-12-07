@@ -5,9 +5,10 @@
  */
 
 import { getSheet, getCsvHandle, Setting, settings, dom, env } from './state.js';
-import { AboutDialog, SettingDialog, DialogManager } from './Dialogs.js';
+import { AboutDialog, SettingDialog, DialogManager, OpenUrlDialog } from './Dialogs.js';
 import { Notification, triggerAppInstall } from './Notification.js';
 import { startCoordEdit } from './AppLayout.js';
+import { SideDrawerPane } from './SideDrawer.js';
 import { supportsBom } from '../core/Csv.js';
 import {
   THEMES,
@@ -16,7 +17,7 @@ import {
   ENCODING_OPTIONS,
   DELIMITER_META,
 } from '../core/catalog.js';
-import { getShortcutKey, isInputElement } from './utils.js';
+import { getShortcutKey, isInputElement, isImeComposing, resolveAltKey } from './utils.js';
 
 const commands = buildCommandCatalog({
   isMobile: env.isMobile,
@@ -56,11 +57,17 @@ const ACTION_HANDLERS = {
   undo: () => getSheet().undo(),
   redo: () => getSheet().redo(),
   date: () => getSheet().insertDate(),
-  filter: (col) => getSheet().openFilter(col),
+  filter: (col) => (col != null ? dom.filterPane.open(col) : dom.filterPane.toggle()),
+  clearFilters: () => dom.filterPane.clearAll(),
+  toggleFilterPause: () => dom.filterPane.togglePause(),
+  extractFiltered: () => dom.filterPane.extractToNewSheet(),
   find: () => getSheet().find(false),
   findAdvanced: () => getSheet().find(true),
   toggleActionBar: () => Setting.toggleActionBar(),
   open: () => getCsvHandle().open(),
+  recentFiles: () => dom.recentFilesPane.toggle(),
+  openUrl: () => OpenUrlDialog.show(),
+  copyShareLink: () => getCsvHandle().copyShareLink(),
   save: () => getCsvHandle().save(),
   saveWithDefaults: () => getCsvHandle().saveWithDefaults(),
   setDialectDefaults: () => {
@@ -73,8 +80,7 @@ const ACTION_HANDLERS = {
   reparseAuto: () => getCsvHandle().reparse({ autoDetect: true }),
   fileInfo: () => dom.fileInfoPane.toggle(),
   expand: () => getSheet().expand(),
-  validateData: () => dom.validationPane.toggle(),
-  macros: () => dom.macroPane.toggle(),
+  macros: (section) => dom.macroPane.toggle(section),
   nextOccurrence: () => getSheet().goToOccurrence(true),
   prevOccurrence: () => getSheet().goToOccurrence(false),
   goToCoordinate: () => startCoordEdit(),
@@ -115,12 +121,15 @@ for (const [id, run] of Object.entries(ACTION_HANDLERS)) {
 }
 
 for (const r of VALIDATION_RULE_DEFS) {
-  commands[r.cmdId].run = (cols) => {
-    if (Array.isArray(cols) && cols.length > 0) {
-      return dom.validationPane.applyRuleToColumns(r.id, cols);
+  commands[r.cmdId].run = (target) => {
+    if (Array.isArray(target) && target.length > 0) {
+      return dom.macroPane.applyRuleToColumns(r.id, target);
     }
-    dom.validationPane.show();
-    dom.validationPane.runRule(r.id);
+    if (target && typeof target === 'object' && (Array.isArray(target.cols) || target.range)) {
+      return dom.macroPane.applyRuleToScope(r.id, target);
+    }
+    dom.macroPane.show();
+    dom.macroPane.runRule(r.id);
   };
 }
 
@@ -158,6 +167,7 @@ for (const cmd of Object.values(commands)) {
 shortcutMap.set(getShortcutKey('DELETE', false, false, false), commands.delete);
 shortcutMap.set(getShortcutKey('Y', true, false, false), commands.redo);
 shortcutMap.set(getShortcutKey('K', true, false, false), commands.shortcuts);
+shortcutMap.set(getShortcutKey('P', true, true, false), { run: () => dom.macroPane.toggle('single') });
 
 // Ctrl+<key> combos the browser would otherwise hijack (print, save, find...).
 const PREVENT_DEFAULT_KEYS = new Set([
@@ -167,15 +177,11 @@ const PREVENT_DEFAULT_KEYS = new Set([
 const NATIVE_EDIT_KEYS = new Set(['C', 'V', 'X', 'A', 'Z', 'BACKSPACE']);
 
 function onKeyDown(event) {
-  if (event.isComposing || event.keyCode === 229) return;
-  let key = event.key.toUpperCase();
+  if (isImeComposing(event)) return;
   const ctrlDown = event.metaKey || event.ctrlKey;
   const { altKey: alt, shiftKey: shift } = event;
   const isAltGraph = Boolean(event.getModifierState?.('AltGraph'));
-  if (alt && !isAltGraph && event.key.length === 1 && !/^[A-Z0-9]$/.test(key)) {
-    const codeMatch = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code || '');
-    if (codeMatch) key = codeMatch[1] || codeMatch[2];
-  }
+  const key = (alt && !isAltGraph) ? resolveAltKey(event) : event.key.toUpperCase();
   const sheet = getSheet();
   const activeEl = document.activeElement;
   const isDormantSheetEditor = Boolean(sheet && !sheet.isEditing && activeEl === sheet.inputField);
@@ -203,7 +209,7 @@ function onKeyDown(event) {
       dom.contextMenu.hide();
       return;
     }
-    const drawer = [dom.validationPane, dom.macroPane, dom.fileInfoPane].find(pane => pane?.isOpen);
+    const drawer = SideDrawerPane.active;
     if (drawer) {
       event.preventDefault();
       drawer.handleBack();

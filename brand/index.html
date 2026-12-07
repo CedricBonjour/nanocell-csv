@@ -7,7 +7,7 @@
   <title>NanoCell Brand &amp; Logo Assets</title>
   <meta name="description" content="Official NanoCell CSV vector SVG logo assets, DM Mono typography specification, and brand color palette for light and dark surfaces.">
   <meta name="author" content="Cedric Bonjour">
-  <meta name="robots" content="noindex, follow">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="https://www.nanocell-csv.com/brand/">
 
@@ -93,6 +93,7 @@
 
   <script type="module">
     import manifest from '../manifest.json';
+    import { escapeHtml } from '../app/js/utils.js';
 
     const ALL_SVGS = [
       { sub: 'light', theme: 'light', layout: 'plain', alt: 'NanoCell Light' },
@@ -320,14 +321,6 @@
       { key: 'text-500', purpose: 'Directory listing & newsletter feature blurb', optimal: '≤ 500 chars', wide: true },
       { key: 'text-1000', purpose: 'Full store overview & press kit boilerplate', optimal: '≤ 1000 chars', wide: true }
     ];
-
-    function escapeHtml(str = '') {
-      return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
 
     function flashStatus(card, statusEl, copiedLabel = 'Copied!') {
       if (!card || !statusEl) return;

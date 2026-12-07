@@ -1211,3 +1211,93 @@ export class CsvSerializer {
     return `<table style="border-collapse:collapse;font-family:monospace;font-size:13px;">${sections.join('')}</table>`;
   }
 }
+
+export interface CsvChunkEncodeResult {
+  readonly payload: Uint8Array | string;
+  readonly isBinary: boolean;
+  readonly appliedEncoding: string;
+  readonly appliedHasBom: boolean;
+  readonly fallbackUsed: boolean;
+  readonly unrepresentableSample?: string;
+  readonly needsRestart: boolean;
+}
+
+/**
+ * Pure stateful chunked CSV serializer & encoder (zero DOM/Worker globals).
+ * Used inside the dedicated write Web Worker (`csvWriteWorker.js`) and as an
+ * identical in-process fallback when Web Workers are unavailable.
+ */
+export class CsvChunkWriter {
+  private readonly dialect: CsvDialect;
+  private readonly serializer: CsvSerializer;
+  private readonly preferBinaryUtf8: boolean;
+  private activeEncoding: string;
+  private activeHasBom: boolean;
+  private fallbackUsed = false;
+  private unrepresentableSample: string | undefined;
+
+  constructor(dialect?: Partial<CsvDialect>, options?: { preferBinaryUtf8?: boolean }) {
+    this.dialect = resolveDialect(DEFAULT_CSV_DIALECT, dialect);
+    this.serializer = new CsvSerializer(this.dialect);
+    this.preferBinaryUtf8 = options?.preferBinaryUtf8 !== false;
+    this.activeEncoding = String(this.dialect.encoding || 'utf-8').toLowerCase();
+    this.activeHasBom = Boolean(this.dialect.hasBom) && supportsBom(this.activeEncoding);
+  }
+
+  encodeChunk(
+    rows: readonly (readonly CellValue[])[],
+    options?: { isFirst?: boolean; isLast?: boolean }
+  ): CsvChunkEncodeResult {
+    const isFirst = Boolean(options?.isFirst);
+    const lineTerm = this.dialect.lineTerminator ?? '\r\n';
+    const serialized = rows.length > 0 ? this.serializer.serialize(rows, this.dialect) : '';
+    const chunkText = (!isFirst && rows.length > 0) ? `${lineTerm}${serialized}` : serialized;
+    const emitBom = Boolean(isFirst && this.activeHasBom);
+    const encoded = TextCodec.encode(chunkText, this.activeEncoding, emitBom);
+
+    if (encoded.fallbackUsed) {
+      this.fallbackUsed = true;
+      if (this.unrepresentableSample === undefined) {
+        this.unrepresentableSample = encoded.unrepresentableSample;
+      }
+      if (!isFirst) {
+        return {
+          payload: new Uint8Array(0),
+          isBinary: true,
+          appliedEncoding: 'utf-8',
+          appliedHasBom: false,
+          fallbackUsed: true,
+          ...(this.unrepresentableSample !== undefined ? { unrepresentableSample: this.unrepresentableSample } : {}),
+          needsRestart: true,
+        };
+      }
+      this.activeEncoding = 'utf-8';
+      this.activeHasBom = false;
+    }
+
+    let payload: Uint8Array | string;
+    let isBinary: boolean;
+    if (encoded.textPayload !== null) {
+      if (this.preferBinaryUtf8) {
+        payload = encoded.bytes;
+        isBinary = true;
+      } else {
+        payload = encoded.textPayload;
+        isBinary = false;
+      }
+    } else {
+      payload = encoded.bytes;
+      isBinary = true;
+    }
+
+    return {
+      payload,
+      isBinary,
+      appliedEncoding: this.activeEncoding,
+      appliedHasBom: this.activeHasBom,
+      fallbackUsed: this.fallbackUsed,
+      ...(this.unrepresentableSample !== undefined ? { unrepresentableSample: this.unrepresentableSample } : {}),
+      needsRestart: false,
+    };
+  }
+}

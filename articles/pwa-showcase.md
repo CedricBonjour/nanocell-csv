@@ -1,29 +1,76 @@
-# Progressive Web Apps for Desktop and Web Productivity
+---
+metaTitle: "Install Desktop CSV Editor Without Admin Rights — NanoCell"
+description: "Install NanoCell CSV on Windows, macOS, Linux, iOS, or Android with zero admin rights via Browser PWA, Microsoft Store, or winget."
+category: platforms-teams
+tags: [install csv editor, pwa, no admin rights, microsoft store, winget]
+datePublished: "2026-10-29"
+dateModified: "2026-12-07"
+ogImage: "/screenshot/nanocell-screenshot-pwa-showcase.webp"
+ogAlt: "NanoCell CSV displaying the one-click Install Desktop App prompt for zero-admin offline PWA installation with native .csv and .tsv file handling"
+sampleCsv: "base-sample.csv"
+sampleLabel: "Try in Browser Without Installing"
+ctaTitle: "Launch Now or Install in One Click"
+ctaBody: "Run NanoCell CSV straight in your browser tab or install it as a standalone offline Desktop App with native .csv and .tsv file associations."
+related: [stop-colleagues-corrupting-csv-files, free-offline-csv-editor-and-validator, open-large-csv-files]
+priority: "0.7"
+faq:
+  - q: "Can I install NanoCell CSV on a work laptop without administrator rights?"
+    a: "Yes. Installing NanoCell as a browser Progressive Web App (PWA) requires zero administrator privileges and runs no .exe or .msi installer—it stays cleanly inside your browser's security sandbox."
+  - q: "How do I install NanoCell via winget or the Microsoft Store on Windows?"
+    a: "You can download NanoCell CSV directly from the Microsoft Store (ID 9NCS78MC780R) or run `winget install 9NCS78MC780R` in PowerShell or Windows Terminal."
+  - q: "Can double-clicking a .csv file open NanoCell instead of Excel?"
+    a: "Yes. When installed via Chrome, Edge, Brave, or the Microsoft Store, NanoCell registers as an OS file handler for .csv and .tsv files. Right-click any CSV -> Open with... -> Choose another app -> NanoCell CSV -> Always."
+  - q: "Does the installed app update automatically and work offline?"
+    a: "Yes. Service Worker caching keeps NanoCell available 100% offline in airplane mode and delivers updates seamlessly in the background without manual patch installers."
+---
+# Install a Desktop CSV Editor Without Admin Rights (PWA, Store & Winget)
 
-> Progressive Web Apps (PWAs) combine the immediacy of the web with native desktop integration—offering instant startup, 100% offline access, OS file associations, and seamless updates without `.exe` or `.dmg` installers.
+![NanoCell CSV displaying the one-click Install Desktop App prompt for zero-admin offline PWA installation with native .csv and .tsv file handling](/screenshot/nanocell-screenshot-pwa-showcase.webp)
 
-Imagine opening a desktop application that launches in milliseconds, works completely offline in airplane mode, registers with your operating system's file explorer, and never requires administrator permissions to install. Enter Progressive Web Apps (PWAs), modern web technology that bridges the gap between browser tools and native desktop software. A prime example is [NanoCell CSV](https://www.nanocell-csv.com/), a 100% client-side PWA purpose-built for verbatim CSV and TSV editing.
+> Need a fast, verbatim CSV editor on a locked-down corporate laptop? NanoCell CSV installs in seconds as a sandboxed Desktop PWA—or via the Microsoft Store and `winget`—with native `.csv` file associations and 100% offline support.
 
-## What Are Progressive Web Apps?
+On corporate Windows and macOS workstations, IT policies routinely block unapproved `.exe`, `.msi`, or `.dmg` installers—leaving engineers and analysts stuck with Microsoft Excel or Notepad when they need to inspect or clean a CSV.
 
-Progressive Web Apps are applications built with standard web technologies (HTML, CSS, JavaScript, and Web Workers) enhanced with Service Workers and modern browser APIs like the **File System Access API** and **File Handling API**. They run directly in the browser or install as standalone desktop apps with their own window and OS file associations.
+[NanoCell CSV](https://www.nanocell-csv.com/) bypasses that friction completely because it ships as a modern **Progressive Web App (PWA)** alongside a packaged **Microsoft Store** release. You get a standalone desktop window, offline availability, and double-click `.csv`/`.tsv` file handling without touching system directories.
 
-## What’s in It for Users and Engineers?
+## Choose Your Install Method
 
-**Speed and Responsiveness** — Powered by local Service Worker caching and background Web Workers, PWAs start instantaneously and process multi-gigabyte local files without network latency.
+| Method | Admin Rights? | Native `.csv` Handler? |
+| :--- | :--- | :--- |
+| **Zero-Install Browser Tab** | No | Drag-and-drop or `Ctrl+O` |
+| **Desktop PWA (Chrome / Edge / Brave)** | **No** | **Yes** (`Open with...` supported) |
+| **Firefox (Windows) / Safari (macOS)** | **No** | Launches as standalone app |
+| **Microsoft Store / `winget`** | Depends on org Store policy | **Yes** (registered system-wide) |
 
-**100% Offline & Local Privacy** — Once loaded, a client-side PWA like [NanoCell CSV](https://www.nanocell-csv.com/) runs entirely in local memory with zero server uploads and zero telemetry.
+## Option 1: Install as a Zero-Admin Desktop PWA (Windows, macOS & Linux)
 
-**Zero-Admin Installation** — On locked corporate laptops where IT blocks `.exe` or `.dmg` installers, a PWA installs in one click directly from Chrome, Edge, or Brave (including native OS `Open with...` support for `.csv` and `.tsv` files), or pins directly to your taskbar/Dock via Firefox on Windows and Safari on macOS.
+1. Open [nanocell-csv.com](https://www.nanocell-csv.com/) (or [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/)) in **Chrome**, **Edge**, or **Brave**.
+2. Click **Install** in the top navigation bar (or the install icon in your browser's address bar) and confirm.
+3. NanoCell immediately opens in its own dedicated app window—no browser tabs, offline-ready, and sandboxed by your browser's security model.
 
-**Cross-Platform Desktop Compatibility** — Whether you work on Windows, macOS, Linux, or ChromeOS, a single lightweight codebase delivers an identical, keyboard-driven desktop experience.
+On **Firefox (Windows)**, use **Add tab to taskbar**; on **Safari (macOS)**, choose **File &rarr; Add to Dock**; on **iOS / Android**, tap **Share &rarr; Add to Home Screen** or **Install app**.
 
-**Automatic Background Updates** — Service Workers update assets seamlessly in the background so you always have the latest features and fixes without manual patch downloads.
+## Option 2: Install on Windows via Microsoft Store or `winget`
 
-## Why Should Teams Care?
+If you deploy tools across Windows workstations or prefer Store management, install NanoCell directly from the [Microsoft Store](https://apps.microsoft.com/detail/9NCS78MC780R) or run one command in PowerShell:
 
-For engineering and data teams, PWAs eliminate software distribution friction. Everyone on the team can launch the tool immediately via a URL or install it locally on their workstation without waiting on procurement or installer approvals, while keeping sensitive datasets strictly on the local machine.
+```powershell
+winget install 9NCS78MC780R
+```
 
-## The Goal: Frictionless Local Software
+## Make NanoCell Your Default App for `.csv` and `.tsv` Files
 
-At its core, PWA technology makes capable software universally accessible without sacrificing local file access, speed, or privacy. Explore what a modern desktop PWA feels like with [NanoCell CSV](https://www.nanocell-csv.com/)!
+Once installed via Chromium PWA or the Microsoft Store, NanoCell registers native OS file handlers for `.csv` and `.tsv` files:
+
+1. Right-click any `.csv` file in File Explorer or Finder.
+2. Select **Open with... &rarr; Choose another app**.
+3. Pick **NanoCell CSV** and select **Always**.
+
+From that moment on, double-clicking a `.csv` file stops routing through Excel—protecting your team's [leading zeros and ISO dates](/article/edit-csv-without-losing-leading-zeros.html), [UTF-8 accents](/article/fix-csv-encoding-and-delimiters.html), and [multi-gigabyte datasets](/article/open-large-csv-files.html) automatically.
+
+## Why PWA Architecture Fits Sensitive Local Data
+
+- **Instant Cold Start:** Local Service Worker caching boots the editor in milliseconds even without Wi-Fi.
+- **Local File System Access, Recent Files & Share Target:** Open files straight from disk, press `Ctrl+S` for non-blocking chunked background saves, reopen pinned files in one click from **Recent Files** (`Ctrl+H`) using zero-copy file handles (even for multi-GB files), or share CSVs into NanoCell on mobile.
+- **Zero-Touch Updates:** New features and parser fixes update cleanly in the background without waiting on IT patch cycles.
+- **Team Guardrails Built In:** Rolling NanoCell out across an operations or finance team? See how to combine default file associations with Read-Only and Save-Strict modes in [How to Stop Your Team from Breaking Company CSV Files](/article/stop-colleagues-corrupting-csv-files.html).

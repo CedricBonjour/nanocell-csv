@@ -14,6 +14,25 @@ export function isInputElement(el) {
   return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
 }
 
+export function isImeComposing(event) {
+  return Boolean(event.isComposing || event.keyCode === 229);
+}
+
+export function resolveAltKey(event) {
+  const key = event.key.toUpperCase();
+  if (event.key.length === 1 && !/^[A-Z0-9]$/.test(key)) {
+    const codeMatch = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code || '');
+    if (codeMatch) return codeMatch[1] || codeMatch[2];
+  }
+  return key;
+}
+
+export function insertAtCursor(el, text) {
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? start;
+  el.setRangeText(text, start, end, 'end');
+}
+
 export function emitChange(el, isUserAction = true) {
   if (isUserAction) el.dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -23,7 +42,7 @@ const FOCUSABLE_SELECTOR = 'ui-list, ui-num, ui-bool, ui-tags, a[href]:not([tabi
 export function getFocusableElements(root) {
   if (!root) return [];
   return Array.from(root.querySelectorAll(FOCUSABLE_SELECTOR))
-    .filter(el => !el.disabled && !el.hidden && !el.closest('.hidden'))
+    .filter(el => !el.disabled && !el.closest('[hidden]'))
     .filter((el, _, arr) => !arr.some(p => p !== el && p.contains(el)));
 }
 
@@ -40,7 +59,7 @@ export function cycleFocus(event, focusableElements, fallbackElement = null) {
     : (index === -1 || index >= focusableElements.length - 1 ? 0 : index + 1);
   const nextEl = focusableElements[nextIndex];
   nextEl.focus();
-  (nextEl.closest('.setting-row, .file-info-row') || nextEl).scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  (nextEl.closest('.setting-row, .file-info-row, .recent-file-card') || nextEl).scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 /**
@@ -51,22 +70,42 @@ export function cycleFocus(event, focusableElements, fallbackElement = null) {
  * is false) and returns the handler so the router can forward Escape/Tab to a modal overlay whose
  * focus has drifted outside it.
  */
-export function bindOverlayKeys(el, { onEscape, getFocusables = null, resumeFocus = true, ownsKeyboard = false }) {
+export function bindOverlayKeys(
+  el,
+  { onEscape, getFocusables = null, resumeFocus = true, ownsKeyboard = false, resumeOnMouseDown = ownsKeyboard, scrollContainer = null }
+) {
   el.lastFocused = null;
-  el.addEventListener('focusin', (event) => { el.lastFocused = event.target; });
-  if (ownsKeyboard) {
-    el.setAttribute('data-owns-keyboard', '');
+  let suppressFocusScroll = false;
+  el.addEventListener('focusin', (event) => {
+    el.lastFocused = event.target;
+    if (scrollContainer && !suppressFocusScroll && getFocusables) {
+      if (event.target === getFocusables()[0] && event.target.matches?.(':focus-visible')) {
+        const sc = typeof scrollContainer === 'function' ? scrollContainer() : scrollContainer;
+        if (sc) sc.scrollTop = 0;
+      }
+    }
+  });
+  if (ownsKeyboard) el.setAttribute('data-owns-keyboard', '');
+  if (resumeOnMouseDown) {
     el.addEventListener('mousedown', (event) => {
-      if (!event.target.closest('input, select, textarea, button, a, ui-glyph, ui-num, ui-list, ui-bool, [tabindex]')) {
+      if (event.target.closest('[data-selectable]')) return;
+      if (!event.target.closest('input, select, textarea, button, a, ui-glyph, ui-num, ui-list, ui-bool, ui-tags, [tabindex]')) {
         event.preventDefault();
         if (!el.contains(document.activeElement)) {
-          (el.lastFocused || getFocusables?.()[0])?.focus();
+          const last = el.lastFocused;
+          const resume = last?.isConnected && !last.disabled && !last.closest('[hidden]')
+            ? last
+            : getFocusables?.()[0];
+          if (resume) {
+            suppressFocusScroll = true;
+            try { resume.focus({ preventScroll: true }); } finally { suppressFocusScroll = false; }
+          }
         }
       }
     });
   }
   const handle = (event) => {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (isImeComposing(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -96,11 +135,11 @@ export function escapeHtml(text) {
 }
 
 export function formatCellHtml(value, showSpaceDots = false) {
-  const html = String(value ?? '')
+  let html = String(value ?? '')
     .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('\n', '<span class="footer-newline-mark">&crarr;</span>');
-  return showSpaceDots ? html.replaceAll(' ', '<span class="cell-space-dot">&bull;</span>') : html;
+    .replaceAll('<', '&lt;');
+  if (showSpaceDots) html = html.replaceAll(' ', '<span class="cell-space-dot">&bull;</span>');
+  return html.replaceAll('\n', '<span class="footer-newline-mark">&crarr;</span>');
 }
 
 export function formatThousands(value) {
@@ -198,4 +237,191 @@ export function downloadBlob(blob, filename, doc = document) {
     URL.revokeObjectURL(url);
     anchor.remove();
   }, 100);
+}
+
+// --- Remote CSV URL & HTTP Header Utilities ---
+
+export function hasLinkParam(search = '') {
+  return /[?&]link=/.test(String(search || ''));
+}
+
+export function extractLinkParam(search = '') {
+  const match = /[?&]link=(.*)/.exec(String(search || ''));
+  if (!match) return null;
+  const raw = match[1];
+
+  // 1. Percent-encoded (https%3A%2F%2F...): split before any sibling '&param=' and decode once
+  if (/^https?%3A/i.test(raw)) {
+    try {
+      const decoded = decodeURIComponent(raw.split('&')[0]);
+      const parsed = new URL(decoded);
+      return (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. Raw pasted URL (https://...): preserve the rest of the query string so target '&' params survive
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      return (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.href : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export function normalizeRemoteCsvUrl(rawUrl = '', { allowImplicitScheme = false } = {}) {
+  let candidate = String(rawUrl || '').trim();
+  if (!candidate) return null;
+
+  if (
+    allowImplicitScheme &&
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate) &&
+    /^[^\s/]+\.[^\s/]+/.test(candidate)
+  ) {
+    candidate = `https://${candidate}`;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+
+  const originalUrl = parsed.href;
+  let normalizedUrl = originalUrl;
+  const host = parsed.hostname.toLowerCase();
+
+  // GitHub viewer (/blob/) -> raw.githubusercontent.com
+  if (host === 'github.com' || host === 'www.github.com') {
+    const ghMatch = /^\/([^/]+)\/([^/]+)\/blob\/(.+)$/.exec(parsed.pathname);
+    if (ghMatch) {
+      normalizedUrl = `https://raw.githubusercontent.com/${ghMatch[1]}/${ghMatch[2]}/${ghMatch[3]}${parsed.search}`;
+    }
+  }
+
+  // Hugging Face dataset / space viewer (/blob/) -> direct raw (/resolve/)
+  if (host === 'huggingface.co' || host === 'www.huggingface.co') {
+    const hfMatch = /^(\/(?:datasets|spaces)\/[^/]+(?:\/[^/]+)?)\/blob\/(.+)$/.exec(parsed.pathname);
+    if (hfMatch) {
+      normalizedUrl = `https://huggingface.co${hfMatch[1]}/resolve/${hfMatch[2]}${parsed.search}`;
+    }
+  }
+
+  // Kaggle dataset page (/datasets/owner/slug) -> direct CORS-enabled download API
+  if (host === 'kaggle.com' || host === 'www.kaggle.com') {
+    const kgMatch = /^\/datasets\/([^/]+)\/([^/]+)(?:\/data)?\/?$/.exec(parsed.pathname);
+    if (kgMatch) {
+      const selected = parsed.searchParams.get('select');
+      const fileQuery = selected ? `?fileName=${encodeURIComponent(selected)}` : '';
+      normalizedUrl = `https://www.kaggle.com/api/v1/datasets/download/${kgMatch[1]}/${kgMatch[2]}${fileQuery}`;
+    }
+  }
+
+  // World Bank Open Data indicator page (/indicator/<ID>) -> CORS-enabled Data360 WDI CSV
+  if (host === 'data.worldbank.org') {
+    const wbMatch = /^\/indicator\/([A-Za-z0-9._-]+)\/?$/.exec(parsed.pathname);
+    if (wbMatch) {
+      const indicatorKey = wbMatch[1].replace(/\./g, '_').toUpperCase();
+      normalizedUrl = `https://data360files.worldbank.org/data360-data/data/WB_WDI/WB_WDI_${indicatorKey}.csv`;
+    }
+  }
+
+  return {
+    url: normalizedUrl,
+    originalUrl,
+    rewritten: normalizedUrl !== originalUrl,
+  };
+}
+
+function sanitizeFileName(name = '') {
+  const leaf = String(name || '')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .split(/[\\/]/)
+    .pop()
+    ?.trim();
+  return leaf || null;
+}
+
+export function parseContentDispositionFilename(header = '') {
+  if (!header || typeof header !== 'string') return null;
+
+  const extMatch = /filename\*\s*=\s*(?:UTF-8|utf-8)?'[^']*'([^;]+)/i.exec(header);
+  if (extMatch) {
+    const raw = extMatch[1].trim().replace(/^["']|["']$/g, '');
+    try {
+      const cleaned = sanitizeFileName(decodeURIComponent(raw));
+      if (cleaned) return cleaned;
+    } catch {
+      const cleaned = sanitizeFileName(raw);
+      if (cleaned) return cleaned;
+    }
+  }
+
+  const basicMatch = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
+  if (basicMatch) {
+    const raw = (basicMatch[1] ?? basicMatch[2] ?? '').replace(/\\(.)/g, '$1');
+    const cleaned = sanitizeFileName(raw);
+    if (cleaned) return cleaned;
+  }
+
+  return null;
+}
+
+export function deriveRemoteFileName(url = '', contentDisposition = '') {
+  const fromHeader = parseContentDispositionFilename(contentDisposition);
+  if (fromHeader) return fromHeader;
+
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const last = segments.length > 0 ? segments[segments.length - 1] : '';
+    let decoded = last;
+    try { decoded = decodeURIComponent(last); } catch {}
+    const cleaned = sanitizeFileName(decoded);
+    if (cleaned) {
+      if (!cleaned.includes('.') && /^(export|download|raw|csv|data)$/i.test(cleaned)) {
+        return `${cleaned}.csv`;
+      }
+      return cleaned;
+    }
+  } catch {}
+
+  return 'remote.csv';
+}
+
+export function parseContentRange(header = '') {
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(String(header || '').trim());
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === '*' ? null : Number(match[3]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  if (total !== null && (!Number.isFinite(total) || total <= 0)) return null;
+  return { start, end, total };
+}
+
+export function buildNanoCellLink(remoteUrl, origin = 'https://www.nanocell-csv.com') {
+  const baseOrigin = (origin && origin !== 'null') ? origin.replace(/\/+$/, '') : 'https://www.nanocell-csv.com';
+  return `${baseOrigin}/app/?link=${encodeURIComponent(remoteUrl)}`;
+}
+
+export function formatCompactBytes(bytes) {
+  if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes))) return '';
+  const n = Number(bytes);
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = n / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
 }

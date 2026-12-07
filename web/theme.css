@@ -783,6 +783,7 @@ header {
   text-align: left;
 }
 
+nc-live-remote-links,
 nc-live-validation-pane,
 nc-live-command-palette,
 nc-live-context-menu,
@@ -978,11 +979,15 @@ section:nth-of-type(odd) {
   font-weight: 600;
   font-size: 0.96rem;
   color: var(--slate-800);
+  transition: color 0.15s ease;
 }
 
-.faq-item:hover .faq-question,
 .faq-item.open .faq-question {
   color: var(--slate-900);
+}
+
+.faq-item:hover .faq-question {
+  color: var(--green-dark);
 }
 
 .faq-body {
@@ -1128,6 +1133,50 @@ section:nth-of-type(odd) {
   color: var(--green-dark);
 }
 
+/* ================= FAQ GUIDES LIST ================= */
+.faq-guides {
+  max-width: 760px;
+  margin: 2rem auto 0;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--slate-200);
+  text-align: left;
+}
+
+.faq-guides-title {
+  display: block;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--slate-800);
+  margin-bottom: 0.75rem;
+}
+
+.faq-guides-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--slate-500);
+}
+
+.faq-guides-list a {
+  color: var(--slate-700);
+}
+
+.faq-guides-list a:hover {
+  color: var(--green-dark);
+}
+
+.faq-guides-all {
+  display: inline-block;
+  margin-top: 0.85rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--green-dark);
+}
+
 .site-footer {
   background: #ffffff;
   border-top: 1px solid var(--slate-200);
@@ -1238,6 +1287,14 @@ section:nth-of-type(odd) {
 
   .window-meta {
     display: none;
+  }
+
+  #hero-app-preview {
+    min-height: 386px;
+  }
+
+  .hero-fallback-table {
+    margin-top: 0;
   }
 
   .eyebrow-pill {

@@ -6,23 +6,29 @@
 
 import {
   Dataframe,
+  CellRange,
   isNumeric,
   isIsoDate,
   isUrl,
   roundNumericString,
   displayCellValue,
-  daysInMonthUtc,
+  isValidCalendarDate,
   formatYmd,
   QUOTED_EMPTY_CELL,
 } from './Dataframe.js';
+export { isValidCalendarDate };
 import {
   COMMA_REPLACEMENTS,
   BOOLEAN_FORMATS,
   BOOLEAN_FORMAT_PAIRS,
+  CURRENCY_SYMBOL_ENTRIES,
+  CURRENCY_ALPHA_ENTRIES,
+  WORD_BOOL_TOKENS,
   DEFAULT_MACROS,
   MacroDefinition,
   VALIDATION_RULE_DEFS,
   ValidationRuleMeta,
+  escapeRegex,
   formatRuleLabel,
   formatRuleDescription,
 } from './catalog.js';
@@ -64,6 +70,7 @@ export interface ValidationOptions {
   readonly booleanFormat?: string;
   readonly preserveQuotedEmpty?: boolean;
   readonly cols?: readonly number[];
+  readonly range?: CellRange;
 }
 
 export interface MacroExecutionOptions extends ValidationOptions {
@@ -125,40 +132,14 @@ export const VALIDATION_RULE_MAP: ReadonlyMap<string, ValidationRule> = new Map(
 
 // --- High-Performance Currency Token Registry & Compiled Matchers ---
 
-const SYMBOL_ENTRIES: readonly [string, string][] = [
-  ['CLP$', 'CLP'], ['COL$', 'COP'], ['Can$', 'CAD'], ['Mex$', 'MXN'], ['SFr.', 'CHF'],
-  ['CA$', 'CAD'], ['AU$', 'AUD'], ['NZ$', 'NZD'], ['HK$', 'HKD'], ['NT$', 'TWD'],
-  ['MX$', 'MXN'], ['US$', 'USD'], ['AR$', 'ARS'], ['CN¥', 'CNY'], ['JP¥', 'JPY'],
-  ['Fr.', 'CHF'], ['Rs.', 'INR'], ['kr.', 'SEK'],
-  ['C$', 'CAD'], ['A$', 'AUD'], ['S$', 'SGD'], ['R$', 'BRL'],
-  ['zł', 'PLN'], ['Kč', 'CZK'],
-  ['$', 'USD'], ['€', 'EUR'], ['£', 'GBP'], ['¥', 'JPY'], ['￥', 'JPY'],
-  ['₹', 'INR'], ['₩', 'KRW'], ['₽', 'RUB'], ['₺', 'TRY'], ['₪', 'ILS'],
-  ['฿', 'THB'], ['₱', 'PHP'], ['₫', 'VND'], ['₴', 'UAH'], ['元', 'CNY'],
-];
-
-const ALPHA_ENTRIES: readonly [string, string][] = [
-  ['USD', 'USD'], ['EUR', 'EUR'], ['GBP', 'GBP'], ['JPY', 'JPY'], ['CHF', 'CHF'],
-  ['CAD', 'CAD'], ['AUD', 'AUD'], ['CNY', 'CNY'], ['RMB', 'CNY'], ['HKD', 'HKD'],
-  ['SGD', 'SGD'], ['NZD', 'NZD'], ['INR', 'INR'], ['KRW', 'KRW'], ['BRL', 'BRL'],
-  ['MXN', 'MXN'], ['RUB', 'RUB'], ['TRY', 'TRY'], ['ZAR', 'ZAR'], ['SEK', 'SEK'],
-  ['NOK', 'NOK'], ['DKK', 'DKK'], ['PLN', 'PLN'], ['THB', 'THB'], ['ILS', 'ILS'],
-  ['AED', 'AED'], ['SAR', 'SAR'], ['TWD', 'TWD'], ['MYR', 'MYR'], ['IDR', 'IDR'],
-  ['PHP', 'PHP'], ['VND', 'VND'], ['UAH', 'UAH'], ['CZK', 'CZK'], ['HUF', 'HUF'],
-  ['CLP', 'CLP'], ['COP', 'COP'], ['ARS', 'ARS'],
-  ['SFr', 'CHF'], ['Fr', 'CHF'], ['Rs', 'INR'], ['kr', 'SEK'],
-  ['RM', 'MYR'], ['Rp', 'IDR'], ['Ft', 'HUF'],
-];
-
 const CURRENCY_LOOKUP = new Map<string, string>();
-for (const [tok, iso] of SYMBOL_ENTRIES) CURRENCY_LOOKUP.set(tok.toLowerCase(), iso);
-for (const [tok, iso] of ALPHA_ENTRIES) CURRENCY_LOOKUP.set(tok.toLowerCase(), iso);
+for (const [tok, iso] of CURRENCY_SYMBOL_ENTRIES) CURRENCY_LOOKUP.set(tok.toLowerCase(), iso);
+for (const [tok, iso] of CURRENCY_ALPHA_ENTRIES) CURRENCY_LOOKUP.set(tok.toLowerCase(), iso);
 
 const GENERIC_SYMBOLS = new Set(['$', '¥', '￥']);
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const SYMBOL_ALT = SYMBOL_ENTRIES.map(([k]) => escapeRe(k)).join('|');
-const ALPHA_ALT = ALPHA_ENTRIES.map(([k]) => escapeRe(k)).join('|');
+const SYMBOL_ALT = CURRENCY_SYMBOL_ENTRIES.map(([k]) => escapeRegex(k)).join('|');
+const ALPHA_ALT = CURRENCY_ALPHA_ENTRIES.map(([k]) => escapeRegex(k)).join('|');
 
 // Lookbehind-free anchored prefix/suffix regexes for V8 fast-path execution
 const PREFIX_RE = new RegExp(`^([+-]?\\s*)(?:(${SYMBOL_ALT})|(${ALPHA_ALT})(?![a-zA-Z]))\\s*`, 'i');
@@ -485,7 +466,7 @@ function formatNumberCell(val: string): string {
   const trimmed = val.trim();
   if (!trimmed) return val;
   const normalized = normalizeNumberString(trimmed);
-  if (normalized === null || normalized === trimmed) return val;
+  if (normalized === null || normalized === val) return val;
   return normalized;
 }
 
@@ -509,6 +490,20 @@ function resolveTargetCols(width: number, cols?: readonly number[]): number[] | 
     }
   }
   return valid;
+}
+
+function resolveRangeBounds(
+  width: number,
+  height: number,
+  range?: CellRange
+): { xmin: number; xmax: number; ymin: number; ymax: number } | null {
+  if (!range) return null;
+  return {
+    xmin: Math.max(0, Math.min(range.xmin, range.xmax)),
+    xmax: Math.min(width - 1, Math.max(range.xmin, range.xmax)),
+    ymin: Math.max(0, Math.min(range.ymin, range.ymax)),
+    ymax: Math.min(height - 1, Math.max(range.ymin, range.ymax)),
+  };
 }
 
 const NON_ASCII_RE = /[^\u0000-\u007f]/;
@@ -574,23 +569,15 @@ const BOOL_MAP = new Map<string, boolean>([
   ['off', false], ['faux', false], ['non', false],
   ['🗙', false], ['✗', false], ['✘', false], ['✕', false], ['✖', false], ['☐', false], ['❌', false],
 ]);
-const WORD_BOOL_TOKENS = new Set([
-  'true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non',
-  '✓', '✔', '☑', '✅', '🗙', '✗', '✘', '✕', '✖', '☐', '❌',
-]);
 const ALPHA_BOOL_TOKENS = new Set([
-  'true', 'false', 'yes', 'no', 'y', 'n', 't', 'f', 'on', 'off', 'vrai', 'faux', 'oui', 'non',
-  '✓', '✔', '☑', '✅', '🗙', '✗', '✘', '✕', '✖', '☐', '❌',
+  ...WORD_BOOL_TOKENS,
+  'y', 'n', 't', 'f', 'on', 'off',
 ]);
-
-export function isValidCalendarDate(year: number, month: number, day: number): boolean {
-  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= daysInMonthUtc(year, month);
-}
 
 function parseDateCandidate(rawVal: unknown): { p1: number; p2: number; year: number; raw: string } | null {
   if (rawVal == null) return null;
-  const raw = String(rawVal).trim();
-  const m = raw.match(/^(\d{1,2})[^0-9a-zA-Z]+(\d{1,2})[^0-9a-zA-Z]+(\d{4})$/);
+  const raw = String(rawVal);
+  const m = raw.trim().match(/^(\d{1,2})[^0-9a-zA-Z]+(\d{1,2})[^0-9a-zA-Z]+(\d{4})$/);
   if (!m) return null;
 
   const p1 = parseInt(m[1], 10), p2 = parseInt(m[2], 10), year = parseInt(m[3], 10);
@@ -601,8 +588,8 @@ function parseDateCandidate(rawVal: unknown): { p1: number; p2: number; year: nu
 
 function parseYearFirstDate(rawVal: unknown): { year: number; month: number; day: number; raw: string } | null {
   if (rawVal == null) return null;
-  const raw = String(rawVal).trim();
-  const m = raw.match(/^(\d{4})[^0-9a-zA-Z]+(\d{1,2})[^0-9a-zA-Z]+(\d{1,2})$/);
+  const raw = String(rawVal);
+  const m = raw.trim().match(/^(\d{4})[^0-9a-zA-Z]+(\d{1,2})[^0-9a-zA-Z]+(\d{1,2})$/);
   if (!m) return null;
 
   const year = parseInt(m[1], 10), month = parseInt(m[2], 10), day = parseInt(m[3], 10);
@@ -614,11 +601,25 @@ export class DataValidator {
     dataframe: Dataframe,
     fn: (val: string, x: number, y: number) => void,
     preserveEmpty = false,
-    cols?: readonly number[]
+    cols?: readonly number[],
+    range?: CellRange
   ): void {
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
+    const bounds = resolveRangeBounds(width, height, range);
+    if (bounds) {
+      for (let y = bounds.ymin; y <= bounds.ymax; y++) {
+        const row = rows[y];
+        if (!row) continue;
+        const rowMax = Math.min(bounds.xmax, row.length - 1);
+        for (let x = bounds.xmin; x <= rowMax; x++) {
+          const raw = row[x];
+          if (raw && (!preserveEmpty || raw !== QUOTED_EMPTY_CELL)) fn(String(raw), x, y);
+        }
+      }
+      return;
+    }
     const startY = dataframe.hasHeader ? 1 : 0;
     const targetCols = resolveTargetCols(width, cols);
     for (let y = startY; y < height; y++) {
@@ -718,17 +719,22 @@ export class DataValidator {
     const rows = dataframe.data;
     const height = Math.min(dataframe.height, rows.length);
     const width = dataframe.width;
-    const startY = dataframe.hasHeader ? 1 : 0;
+    const bounds = resolveRangeBounds(width, height, options?.range);
+    const startY = bounds ? bounds.ymin : (dataframe.hasHeader ? 1 : 0);
+    const endY = bounds ? bounds.ymax + 1 : height;
 
-    const targetCols = resolveTargetCols(width, options?.cols);
+    const targetCols = bounds
+      ? (bounds.xmin <= bounds.xmax ? Array.from({ length: bounds.xmax - bounds.xmin + 1 }, (_, i) => bounds.xmin + i) : [])
+      : resolveTargetCols(width, options?.cols);
     const colIndices = targetCols ?? Array.from({ length: width }, (_, i) => i);
+    const isSingleCellRange = Boolean(bounds && bounds.xmin === bounds.xmax && bounds.ymin === bounds.ymax);
 
     for (const x of colIndices) {
       let nonEmpty = 0;
       let boolCount = 0;
       let alphaBoolCount = 0;
 
-      for (let y = startY; y < height; y++) {
+      for (let y = startY; y < endY; y++) {
         const raw = rows[y]?.[x];
         if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
         const lower = String(raw).trim().toLowerCase();
@@ -740,9 +746,9 @@ export class DataValidator {
         }
       }
 
-      const isBoolCol = nonEmpty > 0 && boolCount === nonEmpty && (alphaBoolCount > 0 || nonEmpty >= 2);
+      const isBoolCol = nonEmpty > 0 && boolCount === nonEmpty && (alphaBoolCount > 0 || nonEmpty >= 2 || isSingleCellRange);
 
-      for (let y = startY; y < height; y++) {
+      for (let y = startY; y < endY; y++) {
         const raw = rows[y]?.[x];
         if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
         const str = String(raw);
@@ -875,7 +881,6 @@ export class DataValidator {
     allItems: ValidationProposal[] = []
   ): void {
     if (dataframe.lock || !items?.length) return;
-    const initialRows = dataframe.data;
     const initialHeight = dataframe.height;
     const initialWidth = dataframe.width;
 
@@ -901,18 +906,6 @@ export class DataValidator {
       return lo;
     };
 
-    const deletedRowSet = new Set(uniqueYs);
-    const deletedColSet = new Set(uniqueXs);
-    const rowSnapshots = uniqueYs.map(y => ({ y, row: [...(initialRows[y] || [])] }));
-    const survivingRowYs: number[] = [];
-    for (let y = 0; y < initialHeight; y++) {
-      if (!deletedRowSet.has(y)) survivingRowYs.push(y);
-    }
-    const colSnapshots = uniqueXs.map(x => ({
-      x,
-      values: survivingRowYs.map(y => initialRows[y]?.[x] ?? ''),
-    }));
-
     const savedCoords = allItems.map(it => ({
       item: it,
       oldX: it.x,
@@ -923,73 +916,27 @@ export class DataValidator {
       newDupOfY: it.dupOfY !== undefined ? it.dupOfY - countLessThan(uniqueYs, it.dupOfY) : undefined,
     }));
 
-    const doFn = () => {
-      const liveRows = dataframe.data;
-      if (deletedRowSet.size > 0) {
-        let writeY = 0;
-        for (let readY = 0; readY < liveRows.length; readY++) {
-          if (!deletedRowSet.has(readY)) liveRows[writeY++] = liveRows[readY];
-        }
-        liveRows.length = writeY;
-      }
-      if (deletedColSet.size > 0) {
-        for (let r = 0; r < liveRows.length; r++) {
-          const row = liveRows[r];
-          let writeX = 0;
-          for (let readX = 0; readX < row.length; readX++) {
-            if (!deletedColSet.has(readX)) row[writeX++] = row[readX];
-          }
-          row.length = writeX;
-        }
-      }
-      for (const c of savedCoords) {
-        c.item.x = c.newX;
-        c.item.y = c.newY;
-        if (c.newDupOfY !== undefined) c.item.dupOfY = c.newDupOfY;
-      }
-    };
-
-    const undoFn = () => {
-      const liveRows = dataframe.data;
-      if (colSnapshots.length > 0) {
-        for (let r = 0; r < liveRows.length; r++) {
-          const row = liveRows[r];
-          const oldLen = row.length;
-          const newLen = oldLen + colSnapshots.length;
-          let readX = oldLen - 1;
-          let snapIdx = colSnapshots.length - 1;
-          row.length = newLen;
-          for (let writeX = newLen - 1; writeX >= 0; writeX--) {
-            if (snapIdx >= 0 && colSnapshots[snapIdx].x === writeX) {
-              row[writeX] = colSnapshots[snapIdx--].values[r] ?? '';
-            } else {
-              row[writeX] = row[readX--];
+    dataframe.runTransaction('Delete Proposals', () => {
+      dataframe.deleteIndices(uniqueYs, uniqueXs);
+      if (savedCoords.length > 0) {
+        dataframe.record(
+          () => {
+            for (const c of savedCoords) {
+              c.item.x = c.newX;
+              c.item.y = c.newY;
+              if (c.newDupOfY !== undefined) c.item.dupOfY = c.newDupOfY;
+            }
+          },
+          () => {
+            for (const c of savedCoords) {
+              c.item.x = c.oldX;
+              c.item.y = c.oldY;
+              if (c.oldDupOfY !== undefined) c.item.dupOfY = c.oldDupOfY;
             }
           }
-        }
+        );
       }
-      if (rowSnapshots.length > 0) {
-        const oldLen = liveRows.length;
-        const newLen = oldLen + rowSnapshots.length;
-        let readY = oldLen - 1;
-        let snapIdx = rowSnapshots.length - 1;
-        liveRows.length = newLen;
-        for (let writeY = newLen - 1; writeY >= 0; writeY--) {
-          if (snapIdx >= 0 && rowSnapshots[snapIdx].y === writeY) {
-            liveRows[writeY] = [...rowSnapshots[snapIdx--].row];
-          } else {
-            liveRows[writeY] = liveRows[readY--];
-          }
-        }
-      }
-      for (const c of savedCoords) {
-        c.item.x = c.oldX;
-        c.item.y = c.oldY;
-        if (c.oldDupOfY !== undefined) c.item.dupOfY = c.oldDupOfY;
-      }
-    };
-
-    dataframe.record(doFn, undoFn);
+    });
   }
 
   static validateCurrencySplit(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
@@ -1008,7 +955,7 @@ export class DataValidator {
           status: 'pending',
         });
       }
-    }, preserveEmpty, options?.cols);
+    }, preserveEmpty, options?.cols, options?.range);
     return proposals;
   }
 
@@ -1029,7 +976,7 @@ export class DataValidator {
           status: 'pending',
         });
       }
-    }, preserveEmpty, options?.cols);
+    }, preserveEmpty, options?.cols, options?.range);
     return proposals;
   }
 
@@ -1165,7 +1112,7 @@ export class DataValidator {
     this.forEachCell(dataframe, (oldValue, x, y) => {
       const newValue = transform(oldValue);
       if (newValue !== oldValue) proposals.push({ x, y, oldValue, newValue, status: 'pending' });
-    }, preserveEmpty, options?.cols);
+    }, preserveEmpty, options?.cols, options?.range);
     return proposals;
   }
 
@@ -1212,7 +1159,7 @@ export class DataValidator {
         else if (yl.p2 > 12) monthFirst++;
         ylList.push({ x, y, ...yl });
       }
-    }, preserveEmpty, options?.cols);
+    }, preserveEmpty, options?.cols, options?.range);
 
     if (yfList.length === 0 && ylList.length === 0) return { proposals: [], reason: 'no_dates' };
 

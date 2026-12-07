@@ -7,6 +7,9 @@ import {
   buildWebpages,
   serveWebpageDev,
   renderAllArticlesGrid,
+  renderArticlesFilterBar,
+  renderArticlesIndexJsonLd,
+  renderHomepageGuides,
   renderHeroPreviewFallback,
   renderSecondaryNav,
   renderSecondaryFooter,
@@ -95,6 +98,9 @@ const htmlVersionPlugin = () => ({
       .replace(/__APP_DESCRIPTION__/g, appDescription)
       .replace(/__APP_META_IMAGE__/g, appMetaImage)
       .replace(/__ARTICLE_GRID__/g, () => renderAllArticlesGrid(pageDefaults))
+      .replace(/__ARTICLES_FILTER_BAR__/g, () => renderArticlesFilterBar(pageDefaults))
+      .replace(/__ARTICLES_JSONLD__/g, () => renderArticlesIndexJsonLd(pageDefaults))
+      .replace(/__HOMEPAGE_GUIDES__/g, () => renderHomepageGuides(pageDefaults))
       .replace(/__HERO_SAMPLE_TABLE__/g, () => renderHeroPreviewFallback());
   }
 });
@@ -131,12 +137,7 @@ export default defineConfig(({ command }) => ({
     VitePWA({
       registerType: 'prompt',
       injectRegister: false,
-      includeAssets: [
-        'logo.svg',
-        'favicon.ico',
-        'brand/nanocell-logo-light-vertical.svg',
-        'brand/nanocell-logo-dark-vertical.svg'
-      ],
+      includeAssets: ['logo.svg', 'favicon.ico'],
       workbox: {
         cacheId: appVersion,
         cleanupOutdatedCaches: true,

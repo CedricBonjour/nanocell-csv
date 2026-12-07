@@ -9,7 +9,6 @@
   <meta name="keywords" content="csv editor, csv viewer, tsv viewer, open large csv file, edit csv without losing leading zeros, excel csv alternative, rfc 4180 csv validator, clean csv data, offline csv editor, local csv viewer, transpose csv">
   <meta name="author" content="Cedric Bonjour">
   <meta name="robots" content="noindex, follow, noarchive">
-  <link rel="canonical" href="https://www.nanocell-csv.com/">
 
   <!-- Favicons & Mobile Web App -->
   <link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96" />
@@ -55,15 +54,20 @@
       <div id="popup-stack"></div>
       <ui-sheet id="sheet" class="sheet"></ui-sheet>
     </div>
-    <ui-validation-pane id="validation-pane"></ui-validation-pane>
-    <ui-macro-pane id="macro-pane"></ui-macro-pane>
-    <ui-file-info-pane id="file-info-pane"></ui-file-info-pane>
+    <ui-macro-pane id="macro-pane" class="side-drawer"></ui-macro-pane>
+    <ui-file-info-pane id="file-info-pane" class="side-drawer"></ui-file-info-pane>
+    <ui-filter-pane id="filter-pane" class="side-drawer"></ui-filter-pane>
+    <ui-recent-files-pane id="recent-files-pane" class="side-drawer"></ui-recent-files-pane>
   </div>
   <footer id="footer">
-    <div id="footer-left">Left</div>
-    <div id="footer-center" class="truncate">Center</div>
-    <div id="footer-right">Right</div>
-    <ui-glyph id="lock" icon="edit_square" variant="status" title="editing file"></ui-glyph>
+    <div class="footer-status">
+      <div id="footer-left">Left</div>
+      <div id="footer-center" class="truncate">Center</div>
+      <span id="footer-filter" class="footer-filter-pill" hidden></span>
+      <div id="footer-right">Right</div>
+      <ui-glyph id="lock" icon="edit_square" variant="status" title="editing file"></ui-glyph>
+    </div>
+    <div id="footer-preview" class="footer-preview" role="region" aria-label="Partial file preview notice" hidden></div>
   </footer>
   <div id="dialog" class="scroll"></div>
   <ui-command-palette id="palette"></ui-command-palette>

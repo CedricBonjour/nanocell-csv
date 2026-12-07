@@ -56,14 +56,13 @@ export class CommandPalette extends HTMLElement {
           <ui-glyph icon="off" variant="close" class="cmd-palette-close" title="Close (Esc)"></ui-glyph>
         </div>
         <ul class="cmd-palette-list" role="listbox"></ul>
-        <div class="cmd-palette-footer">
+        <div class="cmd-palette-footer shortcut-hints">
           <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> Navigate</span>
           <span><kbd>&crarr;</kbd> Select</span>
           <span><kbd>Esc</kbd> Dismiss</span>
         </div>
       </div>
     `;
-    this.classList.toggle('open', false);
 
     this.inputEl = this.querySelector('input');
     this.listEl = this.querySelector('.cmd-palette-list');
@@ -80,7 +79,7 @@ export class CommandPalette extends HTMLElement {
     this.addEventListener('keydown', (e) => this.handleListKeys(e));
   }
 
-  get isOpen() { return this.classList.contains('open'); }
+  get isOpen() { return this.hasAttribute('open'); }
 
   getCommands() {
     const entries = Object.entries(this.commands);
@@ -128,14 +127,10 @@ export class CommandPalette extends HTMLElement {
   setSelectedIndex(index, scrollIntoView = true) {
     if (index < 0 || index >= this.filteredCommands.length) return;
     const prevEl = this.listEl.children[this.selectedIndex];
-    if (prevEl) {
-      prevEl.classList.remove('selected');
-      prevEl.setAttribute('aria-selected', 'false');
-    }
+    if (prevEl) prevEl.setAttribute('aria-selected', 'false');
     this.selectedIndex = index;
     const currentEl = this.listEl.children[index];
     if (currentEl) {
-      currentEl.classList.add('selected');
       currentEl.setAttribute('aria-selected', 'true');
       if (scrollIntoView) this._scrollOptionIntoView(currentEl);
     }
@@ -143,7 +138,7 @@ export class CommandPalette extends HTMLElement {
 
   renderList() {
     if (this.filteredCommands.length === 0) {
-      this.listEl.innerHTML = '<li class="cmd-palette-empty">No matching commands</li>';
+      this.listEl.innerHTML = '<li class="empty-state">No matching commands</li>';
       return;
     }
 
@@ -151,7 +146,7 @@ export class CommandPalette extends HTMLElement {
     this.filteredCommands.forEach((cmd, idx) => {
       const li = document.createElement('li');
       const isSelected = idx === this.selectedIndex;
-      li.className = `cmd-palette-item ${isSelected ? 'selected' : ''}`;
+      li.className = 'cmd-palette-item';
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', String(isSelected));
       li.setAttribute('data-index', idx);
@@ -192,7 +187,7 @@ export class CommandPalette extends HTMLElement {
 
   open() {
     this.onOpen?.();
-    this.classList.toggle('open', true);
+    this.toggleAttribute('open', true);
     this.inputEl.value = '';
     this.filterCommands();
     setTimeout(() => this.inputEl.focus(), 10);
@@ -200,7 +195,7 @@ export class CommandPalette extends HTMLElement {
 
   close() {
     if (this.inline) return;
-    this.classList.toggle('open', false);
+    this.toggleAttribute('open', false);
     this.onClose?.();
   }
 
@@ -223,7 +218,6 @@ const CMENU_ROW_DEFS = [
     ],
   },
   { id: 'toggleActionBar', label: 'Display action bar', actions: [{ id: 'toggleActionBar', icon: 'menu', title: 'Toggle Action Bar', commandId: 'toggleActionBar' }] },
-  { id: 'transpose', label: 'Transpose', actions: [{ id: 'transpose', icon: 'transpose', title: 'Transpose Sheet', commandId: 'transpose' }] },
   { id: 'fixTop', label: 'Header row', actions: [{ id: 'fixTop', icon: 'fix_top', title: 'Toggle Header Row', commandId: 'fixTop' }] },
   { id: 'displayAllCols', label: 'Display all columns', actions: [{ id: 'displayAllCols', icon: 'fit_width', title: 'Display All Columns', commandId: 'displayAllCols' }] },
   { id: 'filter', label: 'Filter', actions: [{ id: 'filter', icon: 'filter', title: 'Filter Column', commandId: 'filter', passCol: true }] },
@@ -234,7 +228,7 @@ const CMENU_ROW_DEFS = [
       { id: 'sortDesc', icon: 'sort_reverse', title: 'Sort Descending', commandId: 'sortDescending', passCol: true },
     ],
   },
-  { id: 'format', label: 'Format', actions: [{ id: 'format', icon: 'arrow_right', title: 'Format Column', submenu: 'format' }] },
+  { id: 'format', label: 'Format', actions: [{ id: 'format', icon: 'arrow_right', title: 'Format', submenu: 'format' }] },
   {
     id: 'round', label: 'Round',
     actions: [
@@ -243,6 +237,8 @@ const CMENU_ROW_DEFS = [
     ],
   },
   { id: 'expand', label: 'Expand', actions: [{ id: 'expand', icon: 'insert', title: 'Expand Series', commandId: 'expand' }] },
+  { id: 'transpose', label: 'Transpose', actions: [{ id: 'transpose', icon: 'transpose', title: 'Transpose', commandId: 'transpose' }] },
+  { id: 'date', label: 'Today', actions: [{ id: 'date', icon: 'date', title: "Insert Today's Date", commandId: 'date' }] },
   { id: 'emptyStr', label: 'Empty string', actions: [{ id: 'emptyStr', icon: 'empty_string', title: 'Set to Empty String ("")', commandId: 'emptyString' }] },
   { id: 'clear', label: 'Clear', actions: [{ id: 'clear', icon: 'clear', title: 'Clear Selection', commandId: 'delete' }] },
   {
@@ -301,9 +297,10 @@ export class ContextMenu extends HTMLElement {
     this.headerEl.className = 'cmenu-header';
     this.backGlyph = new Glyph('arrow_left', {
       size: 'xs',
-      cls: 'cmenu-back-glyph hidden',
+      cls: 'cmenu-back-glyph',
       title: 'Back',
     });
+    this.backGlyph.hidden = true;
     this.headerTitleEl = document.createElement('span');
     this.headerTitleEl.className = 'cmenu-header-title truncate';
     this.headerEl.append(this.backGlyph, this.headerTitleEl);
@@ -317,10 +314,12 @@ export class ContextMenu extends HTMLElement {
     this.listEl = document.createElement('div');
     this.listEl.className = 'cmenu-list';
     this.formatListEl = document.createElement('div');
-    this.formatListEl.className = 'cmenu-list hidden';
+    this.formatListEl.className = 'cmenu-list';
+    this.formatListEl.hidden = true;
 
     this.targetCol = null;
     this.targetCols = [];
+    this.formatScope = null;
     this._rootHeaderText = '';
     this._view = 'main';
     this._anchorX = 4;
@@ -415,7 +414,7 @@ export class ContextMenu extends HTMLElement {
     }
   }
 
-  get isOpen() { return this.classList.contains('open'); }
+  get isOpen() { return this.hasAttribute('open'); }
 
   connectedCallback() {
     if (!this.headerEl.parentNode) this.append(this.headerEl, this.listEl, this.formatListEl);
@@ -424,7 +423,7 @@ export class ContextMenu extends HTMLElement {
 
   hide() {
     if (this.inline) return;
-    this.classList.toggle('open', false);
+    this.toggleAttribute('open', false);
     this._view = 'main';
   }
 
@@ -440,23 +439,21 @@ export class ContextMenu extends HTMLElement {
 
   showMainMenu() {
     this._view = 'main';
-    this.headerEl.classList.remove('has-back');
-    this.backGlyph.classList.add('hidden');
+    this.backGlyph.hidden = true;
     this.headerTitleEl.textContent = this._rootHeaderText;
-    this.listEl.classList.remove('hidden');
-    this.formatListEl.classList.add('hidden');
+    this.listEl.hidden = false;
+    this.formatListEl.hidden = true;
     if (this.isOpen) this._positionAtAnchor();
   }
 
   showFormatMenu() {
     this._view = 'format';
-    this.headerEl.classList.add('has-back');
-    this.backGlyph.classList.remove('hidden');
+    this.backGlyph.hidden = false;
     this.headerTitleEl.textContent = 'Format';
     const boolRowLabel = this.formatListEl.querySelector('[data-format-id="fmtBoolean"] .cmenu-label');
     if (boolRowLabel) boolRowLabel.textContent = `Boolean (${this.booleanFormat || 'true/false'})`;
-    this.listEl.classList.add('hidden');
-    this.formatListEl.classList.remove('hidden');
+    this.listEl.hidden = true;
+    this.formatListEl.hidden = false;
     if (this.isOpen) this._positionAtAnchor();
   }
 
@@ -471,10 +468,10 @@ export class ContextMenu extends HTMLElement {
   }
 
   runFormatItem(item) {
-    const cols = [...this.targetCols];
+    const scope = this.formatScope || (this.targetCols.length > 0 ? { cols: [...this.targetCols] } : null);
     this.hide();
     const cmd = this.commands[item.commandId];
-    if (cmd && cols.length > 0) cmd.run?.(cols);
+    if (cmd && scope) cmd.run?.(scope);
   }
 
   showItems(visibleActionIds) {
@@ -487,12 +484,12 @@ export class ContextMenu extends HTMLElement {
       for (const action of row.actions) {
         const show = visibleSet.has(action.id);
         action.visible = show;
-        action.glyph.classList.toggle('hidden', !show);
+        action.glyph.hidden = !show;
         if (show) visibleActions.push(action);
       }
 
       const rowVisible = visibleActions.length > 0;
-      row.rowEl.classList.toggle('hidden', !rowVisible);
+      row.rowEl.hidden = !rowVisible;
       row.activeSingleAction = visibleActions.length === 1 ? visibleActions[0] : null;
       row.rowEl.classList.toggle('single-action', visibleActions.length === 1);
 
@@ -506,9 +503,10 @@ export class ContextMenu extends HTMLElement {
     }
   }
 
-  showContext({ header = '', items = [], targetCol = null, targetCols = [], view = 'main', booleanFormat, actionIcons } = {}) {
+  showContext({ header = '', items = [], targetCol = null, targetCols = [], formatScope = null, view = 'main', booleanFormat, actionIcons } = {}) {
     this.targetCol = targetCol;
     this.targetCols = Array.isArray(targetCols) ? targetCols : [];
+    this.formatScope = formatScope ?? (this.targetCols.length > 0 ? { cols: [...this.targetCols] } : null);
     this._rootHeaderText = header;
     if (booleanFormat !== undefined) this.booleanFormat = booleanFormat;
     if (actionIcons) {
@@ -523,7 +521,7 @@ export class ContextMenu extends HTMLElement {
   }
 
   openAtPoint(x, y) {
-    this.classList.toggle('open', true);
+    this.toggleAttribute('open', true);
     this._anchorX = x;
     this._anchorY = y;
     this._positionAtAnchor();

@@ -114,11 +114,13 @@ pwa.subscribe((state) => {
   }
 
   if (state.status === 'unsupported-mobile') {
-    if (testBrowserNav) testBrowserNav.style.display = 'none';
+    if (testBrowserNav) testBrowserNav.style.display = '';
     installButton.setAttribute('aria-disabled', 'true');
     installButton.removeAttribute('href');
     installButton.classList.add('isMobileDnld');
-    installButton.textContent = 'Download available on Desktop only';
+    installButton.textContent = env.os === 'ios'
+      ? 'Install via Safari, Chrome, Edge or Firefox'
+      : 'Install via Chrome, Edge, Brave or Firefox';
     return;
   }
 
@@ -128,10 +130,10 @@ pwa.subscribe((state) => {
     installButton.removeAttribute('href');
     installButton.classList.remove('isMobileDnld');
     installButton.textContent = env.os === 'macos'
-      ? 'Install on Chrome, Edge or Safari'
+      ? 'Install on Chrome, Edge, Brave or Safari'
       : env.os === 'windows'
-        ? 'Install on Chrome, Edge or Firefox'
-        : 'Install available on Chrome & Edge';
+        ? 'Install on Chrome, Edge, Brave or Firefox'
+        : 'Install on Chrome, Edge or Brave';
     return;
   }
 

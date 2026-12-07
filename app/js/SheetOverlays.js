@@ -1,93 +1,34 @@
 /**
  * @file app/js/SheetOverlays.js
- * Floating top-right sheet toolbars: Find & Replace (<ui-finder>) and Column Filter (<ui-filter>).
+ * Floating top-right sheet toolbar: Find & Replace (<ui-finder>).
  */
 
-import { defineEl, bindOverlayKeys, clamp } from './utils.js';
+import { defineEl, bindOverlayKeys, getFocusableElements, isImeComposing, resolveAltKey } from './utils.js';
 import { dom, formatShortcut } from './state.js';
-import { displayCellValue } from '../core/Dataframe.js';
 import './Glyph.js';
-import { NumInput } from './Control.js';
-import { Notification } from './Notification.js';
+import { ListInput } from './Control.js';
 
+const ALL_COLS_VALUE = 'all';
 const isCtrlKey = (event, key) => (event.ctrlKey || event.metaKey) && event.key.toUpperCase() === key;
 
-class FloatingToolbar extends HTMLElement {
+export class FinderDialog extends HTMLElement {
   constructor(sheet) {
     super();
     this.sheet = sheet;
-    this.classList.add('floating-panel');
-    bindOverlayKeys(this, {
-      onEscape: () => this.close(),
-      getFocusables: () => this.getFocusableElements(),
-      ownsKeyboard: true,
-    });
-    this.colInput = new NumInput(1, 1, 999, 'linear', 'sm');
-    this.colInput.setAttribute('aria-label', 'Column number');
-    this.colInput.setAttribute('title', 'Column number');
-  }
-
-  get isOpen() { return this.classList.contains('open'); }
-  get matchCase() { return this.caseBtn.active; }
-
-  show() {
-    if (this.parentNode !== dom.popupStack) dom.popupStack?.appendChild(this);
-    this.classList.toggle('open', true);
-    return this;
-  }
-
-  close() {
-    this.classList.toggle('open', false);
-    return this;
-  }
-
-  getColIndex() {
-    const df = this.sheet.df;
-    const colVal = Number(this.colInput.value);
-    return clamp((isNaN(colVal) ? 1 : colVal) - 1, 0, df.width - 1);
-  }
-
-  updateColTitle() {
-    const df = this.sheet.df;
-    const colIndex = this.getColIndex();
-    const headerVal = this.sheet.hasHeader ? displayCellValue(df.get(colIndex, 0)).trim() : '';
-    const title = headerVal || `Column ${colIndex + 1}`;
-    this.colTitle.textContent = title;
-    this.colTitle.setAttribute('title', headerVal ? `Column ${colIndex + 1}: ${headerVal}` : `Column ${colIndex + 1}`);
-  }
-
-  syncColBounds(resetToActiveCol = false, colIndex = null) {
-    const maxCols = Math.max(1, this.sheet.df.width);
-    const prevVal = Number(this.colInput.value) || 1;
-    this.colInput.min = 1;
-    this.colInput.max = maxCols;
-    const targetCol = (colIndex != null && colIndex >= 0) ? colIndex + 1 : (resetToActiveCol ? this.sheet.x + 1 : prevVal);
-    const nextVal = clamp(targetCol, 1, maxCols);
-    this.colInput.value = nextVal;
-    this.updateColTitle();
-    return nextVal !== prevVal;
-  }
-
-  bindColInputSync(onClampedChange) {
-    const syncNow = (commitEdit = false) => {
-      if (commitEdit && this.sheet.isEditing) this.sheet.commitEdit();
-      if (this.syncColBounds(false)) onClampedChange();
-    };
-    this.addEventListener('mouseenter', () => syncNow(false));
-    this.colInput.addEventListener('focusin', () => syncNow(true));
-  }
-}
-
-export class FinderDialog extends FloatingToolbar {
-  constructor(sheet) {
-    super(sheet);
     this.matches = [];
     this.query = '';
     this.lastQuery = '';
     this.currentIndex = 0;
     this.isAdvanced = false;
-    this.colEnabled = false;
     this.regexError = null;
+    this._colOptionsKey = '';
+
+    this.classList.add('floating-panel');
+    bindOverlayKeys(this, {
+      onEscape: () => this.close(),
+      getFocusables: () => getFocusableElements(this),
+      ownsKeyboard: true,
+    });
 
     const toggleReplaceKey = formatShortcut({ key: 'F', ctrl: true, shift: true });
     const matchCaseKey = formatShortcut({ key: 'C', alt: true });
@@ -101,26 +42,24 @@ export class FinderDialog extends FloatingToolbar {
         <ui-glyph icon="arrow_right" class="finder-toggle-btn" title="Toggle Replace (${toggleReplaceKey})"></ui-glyph>
         <ui-input class="find-box" placeholder="Find" label="Find term" badge="No match"></ui-input>
         <div class="btn-group">
-          <ui-glyph icon="arrow_up" class="prev-btn" title="Previous Match (${prevKey})"></ui-glyph>
-          <ui-glyph icon="arrow_down" class="next-btn" title="Next Match (Enter)"></ui-glyph>
+          <ui-glyph icon="arrow_left" class="prev-btn" title="Previous Match (${prevKey})"></ui-glyph>
+          <ui-glyph icon="arrow_right" class="next-btn" title="Next Match (Enter)"></ui-glyph>
           <ui-glyph icon="off" class="close-btn" variant="close" title="Close (Escape)"></ui-glyph>
         </div>
       </div>
-      <div class="finder-row replace-row hidden">
+      <div class="finder-row replace-row" hidden>
         <div class="glyph-spacer"></div>
         <ui-input class="replace-box" placeholder="Replace" label="Replace term"></ui-input>
         <div class="btn-group">
-          <ui-glyph icon="find_replace" class="replace-all-btn" variant="accept" title="Replace All (${replaceAllKey})"></ui-glyph>
+          <ui-glyph icon="find_replace" class="replace-all-btn" title="Replace All (${replaceAllKey})"></ui-glyph>
         </div>
       </div>
-      <div class="finder-row col-row col-disabled hidden">
+      <div class="finder-row col-row" hidden>
         <div class="glyph-spacer"></div>
-        <ui-glyph icon="checkbox_off" class="col-toggle-btn" title="Search in column only"></ui-glyph>
-        <span class="filter-col-title truncate" title="Selected column header"></span>
       </div>
-      <div class="finder-row finder-options-row hidden">
+      <div class="finder-row finder-options-row" hidden>
         <div class="glyph-spacer"></div>
-        <span class="finder-error truncate hidden" role="alert"></span>
+        <span class="finder-error truncate" hidden role="alert"></span>
         <div class="btn-group">
           <ui-glyph icon="match_case" class="case-btn" title="Match Case (${matchCaseKey})" toggle></ui-glyph>
           <ui-glyph icon="match_whole_cell" class="whole-cell-btn" title="Match Whole Cell (${wholeCellKey})" toggle></ui-glyph>
@@ -146,9 +85,12 @@ export class FinderDialog extends FloatingToolbar {
     this.replaceRow = this.querySelector('.replace-row');
     this.replaceBtn = this.querySelector('.replace-all-btn');
     this.colRow = this.querySelector('.col-row');
-    this.colToggleBtn = this.querySelector('.col-toggle-btn');
-    this.colTitle = this.querySelector('.filter-col-title');
-    this.colRow.insertBefore(this.colInput, this.colToggleBtn);
+
+    this.colSelect = new ListInput([{ value: ALL_COLS_VALUE, label: 'Everywhere' }], 'sm');
+    this.colSelect.classList.add('finder-col-select');
+    this.colSelect.setAttribute('aria-label', 'Search scope');
+    this.colSelect.setAttribute('title', 'Search scope');
+    this.colRow.appendChild(this.colSelect);
 
     this.caseBtn.onToggle = () => this.find(true);
     this.wholeCellBtn.onToggle = () => this.find(true);
@@ -161,27 +103,16 @@ export class FinderDialog extends FloatingToolbar {
     this.replaceInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); this.replaceAll(); }
     });
-    const toggleCol = () => {
+    this.colSelect.addEventListener('focusin', () => {
       if (this.sheet.isEditing) this.sheet.commitEdit();
-      this.syncColBounds(false);
-      this.setColEnabled(!this.colEnabled, true);
-    };
-    this.colToggleBtn.onClick = toggleCol;
-    this.colTitle.addEventListener('click', toggleCol);
-    this.bindColInputSync(() => {
-      if (this.isAdvanced && this.colEnabled && this.query) this.find(true);
+      if (this.syncColBounds(false) && this.isAdvanced && this.query) this.find(true);
     });
-    this.colInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); e.shiftKey ? this.findPrev() : this.findNext(); }
-    });
-    this.colInput.addEventListener('change', () => {
-      this.syncColBounds(false);
-      if (!this.colEnabled) this.setColEnabled(true, false);
+    this.colSelect.addEventListener('change', () => {
       this.find(true);
     });
     // Ctrl+F / Ctrl+Shift+F re-targets the finder; Alt+C/W/R/A toggle options or run Replace All.
     this.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (isImeComposing(e)) return;
       if (isCtrlKey(e, 'F')) {
         e.preventDefault();
         e.stopPropagation();
@@ -190,11 +121,7 @@ export class FinderDialog extends FloatingToolbar {
       }
       const isAltGraph = Boolean(e.getModifierState?.('AltGraph'));
       if (this.isAdvanced && e.altKey && !isAltGraph && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        let key = e.key.toUpperCase();
-        if (e.key.length === 1 && !/^[A-Z0-9]$/.test(key)) {
-          const codeMatch = /^Key([A-Z])$/.exec(e.code || '');
-          if (codeMatch) key = codeMatch[1];
-        }
+        const key = resolveAltKey(e);
         const toggleBtn = key === 'C'
           ? this.caseBtn
           : (key === 'W' ? this.wholeCellBtn : (key === 'R' ? this.regexBtn : null));
@@ -216,26 +143,55 @@ export class FinderDialog extends FloatingToolbar {
     this.replaceBtn.onClick = () => this.replaceAll();
   }
 
+  get isOpen() { return this.hasAttribute('open'); }
+  get matchCase() { return this.caseBtn.active; }
   get matchWholeCell() { return this.wholeCellBtn.active; }
   get useRegex() { return this.regexBtn.active; }
 
-  getFocusableElements() {
-    const list = [this.toggleBtn, this.findInput, this.prevBtn, this.nextBtn, this.closeBtn];
-    if (this.replaceRow && !this.replaceRow.classList.contains('hidden')) list.push(this.replaceInput, this.replaceBtn);
-    if (this.colRow && !this.colRow.classList.contains('hidden')) list.push(this.colInput, this.colToggleBtn);
-    if (this.optionsRow && !this.optionsRow.classList.contains('hidden')) list.push(this.caseBtn, this.wholeCellBtn, this.regexBtn);
-    return list.filter(el => el && !el.disabled && !el.hidden && !el.classList.contains('hidden'));
+  show() {
+    if (this.parentNode !== dom.popupStack) dom.popupStack?.appendChild(this);
+    this.toggleAttribute('open', true);
+    return this;
   }
 
-  setColEnabled(enabled, recompute = true) {
-    this.colEnabled = Boolean(enabled);
-    if (this.colToggleBtn) {
-      this.colToggleBtn.icon = this.colEnabled ? 'checkbox_on' : 'checkbox_off';
-      this.colToggleBtn.classList.toggle('checked', this.colEnabled);
-      this.colToggleBtn.setAttribute('aria-checked', String(this.colEnabled));
+  close() {
+    this.colSelect.closeDropdown();
+    this.toggleAttribute('open', false);
+    return this;
+  }
+
+  getSelectedColIndex() {
+    const val = this.colSelect.value;
+    if (!val || val === ALL_COLS_VALUE) return null;
+    const idx = Number(val);
+    const width = this.sheet.df?.width || 0;
+    return Number.isInteger(idx) && idx >= 0 && idx < width ? idx : null;
+  }
+
+  _buildColOptions() {
+    const colOpts = this.sheet.getColumnOptions();
+    const opts = [{ value: ALL_COLS_VALUE, label: 'Everywhere' }, ...colOpts];
+    const key = [colOpts.length, this.sheet.hasHeader ? 1 : 0, ...colOpts.map(o => o.label)].join('\x1f');
+    return { opts, key };
+  }
+
+  syncColBounds(resetToDefault = false) {
+    const prevVal = this.colSelect.value ?? ALL_COLS_VALUE;
+    const { opts, key } = this._buildColOptions();
+    if (key !== this._colOptionsKey) {
+      this._colOptionsKey = key;
+      this.colSelect.setOptions(opts);
     }
-    this.colRow.classList.toggle('col-disabled', !this.colEnabled);
-    if (recompute) this.find(true);
+    if (resetToDefault) {
+      this.colSelect.value = ALL_COLS_VALUE;
+    } else if (prevVal !== ALL_COLS_VALUE) {
+      const idx = Number(prevVal);
+      const maxCols = this.sheet.df?.width || 0;
+      this.colSelect.value = (Number.isInteger(idx) && idx >= 0 && idx < maxCols)
+        ? String(idx)
+        : ALL_COLS_VALUE;
+    }
+    return this.colSelect.value !== prevVal;
   }
 
   validateRegex(term = this.query) {
@@ -252,8 +208,8 @@ export class FinderDialog extends FloatingToolbar {
 
   getSearchQuery() {
     const df = this.sheet.df;
-    const colIndex = this.getColIndex();
-    const scopeRange = (this.isAdvanced && this.colEnabled && df && df.height > 0 && df.width > 0)
+    const colIndex = this.isAdvanced ? this.getSelectedColIndex() : null;
+    const scopeRange = (colIndex !== null && df && df.height > 0 && df.width > 0)
       ? { xmin: colIndex, xmax: colIndex, ymin: 0, ymax: df.height - 1 }
       : undefined;
     const rowIndices = this.sheet.filterRows;
@@ -267,30 +223,30 @@ export class FinderDialog extends FloatingToolbar {
     };
   }
 
-  toggleReplaceRow(show = this.replaceRow.classList.contains('hidden')) {
+  toggleReplaceRow(show = this.replaceRow.hidden) {
     const wasAdvanced = this.isAdvanced;
-    this.replaceRow.classList.toggle('hidden', !show);
-    this.colRow.classList.toggle('hidden', !show);
-    this.optionsRow.classList.toggle('hidden', !show);
+    this.replaceRow.hidden = !show;
+    this.colRow.hidden = !show;
+    this.optionsRow.hidden = !show;
     this.toggleBtn.expanded = show;
     this.isAdvanced = Boolean(show);
     if (show && !wasAdvanced) {
-      this.syncColBounds(!this.colEnabled);
+      this.syncColBounds(false);
     }
     if (!show) {
+      this.colSelect.closeDropdown();
       const activeEl = document.activeElement;
       if (
         activeEl === this.replaceInput ||
         activeEl === this.replaceBtn ||
-        activeEl === this.colToggleBtn ||
-        activeEl === this.colInput ||
-        this.colInput.contains(activeEl) ||
+        activeEl === this.colSelect ||
+        this.colSelect.contains(activeEl) ||
         this.optionsRow.contains(activeEl)
       ) {
         this.findInput.focus();
       }
     }
-    const hasAdvancedOption = this.colEnabled || this.matchCase || this.matchWholeCell || this.useRegex;
+    const hasAdvancedOption = this.getSelectedColIndex() !== null || this.matchCase || this.matchWholeCell || this.useRegex;
     if (wasAdvanced !== this.isAdvanced && hasAdvancedOption && this.query) {
       this.find(true);
     }
@@ -298,11 +254,10 @@ export class FinderDialog extends FloatingToolbar {
 
   _syncMatchView() {
     const hasError = Boolean(this.regexError);
-    this.findBox.classList.toggle('is-invalid', hasError);
     this.findInput.setAttribute('aria-invalid', String(hasError));
     this.errorEl.textContent = hasError ? this.regexError : '';
     this.errorEl.title = hasError ? this.regexError : '';
-    this.errorEl.classList.toggle('hidden', !hasError);
+    this.errorEl.hidden = !hasError;
     this.replaceBtn.disabled = hasError;
 
     this.findBox.badge = hasError
@@ -368,16 +323,13 @@ export class FinderDialog extends FloatingToolbar {
     this.lastQuery = '';
     this.currentIndex = 0;
     this.regexError = null;
+    this._colOptionsKey = '';
+    this.colSelect.value = ALL_COLS_VALUE;
     this._syncMatchView();
   }
 
   open(prefill = '', isAdvanced = false) {
-    if (!this.isOpen) {
-      this.setColEnabled(false, false);
-      this.syncColBounds(true);
-    } else {
-      this.syncColBounds(!this.colEnabled);
-    }
+    this.syncColBounds(!this.isOpen);
     this.toggleReplaceRow(isAdvanced);
     if (prefill) this.findInput.value = prefill;
     this.show();
@@ -386,115 +338,4 @@ export class FinderDialog extends FloatingToolbar {
   }
 }
 
-export class FilterDialog extends FloatingToolbar {
-  constructor(sheet) {
-    super(sheet);
-
-    this.innerHTML = `
-      <div class="finder-row">
-        <ui-input class="filter-box" placeholder="Filter column..." label="Filter text"></ui-input>
-      </div>
-      <div class="finder-row filter-bottom-row">
-        <span class="filter-col-title truncate" title="Selected column header"></span>
-        <div class="btn-group">
-          <ui-glyph icon="match_case" class="case-btn" title="Match Case" toggle></ui-glyph>
-          <ui-glyph icon="on" class="apply-btn" variant="accept" title="Apply Filter (Enter)"></ui-glyph>
-          <ui-glyph icon="off" class="close-btn" variant="close" title="Close (Escape)"></ui-glyph>
-        </div>
-      </div>
-    `;
-
-    this.firstElementChild.prepend(this.colInput);
-
-    this.colTitle = this.querySelector('.filter-col-title');
-    this.filterBox = this.querySelector('.filter-box');
-    this.filterInput = this.filterBox.inputEl;
-    this.countBadge = this.filterBox.badgeEl;
-    this.caseBtn = this.querySelector('.case-btn');
-    this.applyBtn = this.querySelector('.apply-btn');
-    this.closeBtn = this.querySelector('.close-btn');
-
-    this.caseBtn.onToggle = () => { if (this.filterInput.value) this.applyFilter(); };
-    // Ctrl+Q toggles the filter: inside the toolbar it closes it.
-    this.addEventListener('keydown', (e) => {
-      if (!isCtrlKey(e, 'Q')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      this.close();
-    });
-    this.applyBtn.onClick = () => this.applyFilter();
-    this.closeBtn.onClick = () => this.close();
-
-    const handleEnter = (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); this.applyFilter(); }
-    };
-
-    this.filterInput.addEventListener('keydown', handleEnter);
-    this.filterInput.addEventListener('input', () => {
-      if (!this.filterInput.value) {
-        if (this.sheet.filterRows !== null) this.applyFilter();
-        else this.filterBox.badge = '';
-      }
-    });
-    this.colInput.addEventListener('keydown', handleEnter);
-    this.bindColInputSync(() => {
-      if (this.filterInput.value) this.applyFilter();
-    });
-    this.colInput.addEventListener('change', () => {
-      this.syncColBounds(false);
-      if (this.filterInput.value) this.applyFilter();
-    });
-  }
-
-  getFocusableElements() {
-    return [this.colInput, this.filterInput, this.caseBtn, this.applyBtn, this.closeBtn]
-      .filter(el => el && !el.disabled && !el.hidden);
-  }
-
-  open(colIndex) {
-    const activeSheet = this.sheet;
-    if (activeSheet.viewOnly) {
-      return Notification.warning('Filter is not available in Fast Preview mode.', 'Filter');
-    }
-    if (activeSheet.isLoading) {
-      return Notification.warning('File is still loading. Please wait until loading finishes.', 'Filter');
-    }
-    if (activeSheet.isEditing) activeSheet.commitEdit();
-
-    this.syncColBounds(true, colIndex);
-    this.show();
-    activeSheet.syncLock();
-    activeSheet.updateFooter();
-    if (activeSheet.filterRows === null) this.filterBox.badge = '';
-    this.filterInput.focus();
-    this.filterInput.select();
-  }
-
-  close({ silent = false } = {}) {
-    super.close();
-    this.filterBox.badge = '';
-    if (silent) return;
-    const activeSheet = this.sheet;
-    if (activeSheet) {
-      activeSheet.clearFilter();
-      activeSheet.syncLock();
-      activeSheet.refresh();
-      activeSheet.refreshSelection(true);
-    }
-  }
-
-  applyFilter() {
-    const activeSheet = this.sheet;
-    this.updateColTitle();
-    activeSheet.setFilter(this.getColIndex(), this.filterInput.value, this.matchCase);
-    if (activeSheet.filterRows === null) {
-      this.filterBox.badge = '';
-    } else {
-      const totalDataRows = activeSheet.df.height - (activeSheet.hasHeader ? 1 : 0);
-      this.filterBox.badge = `${activeSheet.filterRows.length} / ${Math.max(1, totalDataRows)}`;
-    }
-  }
-}
-
 defineEl('ui-finder', FinderDialog);
-defineEl('ui-filter', FilterDialog);

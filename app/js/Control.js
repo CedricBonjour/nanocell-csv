@@ -23,11 +23,25 @@ function closeActiveListDropdown() {
   window.removeEventListener('resize', onResizeOrBlur);
   window.removeEventListener('blur', onResizeOrBlur);
   el.remove();
-  owner?.classList.remove('dropdown-open');
   owner?.setAttribute('aria-expanded', 'false');
 }
 
-export class BoolInput extends HTMLElement {
+class FormControl extends HTMLElement {
+  get disabled() { return this.hasAttribute('disabled'); }
+  set disabled(val) {
+    const isDisabled = Boolean(val);
+    this.toggleAttribute('disabled', isDisabled);
+    if (isDisabled) {
+      this.setAttribute('aria-disabled', 'true');
+      this.removeAttribute('tabindex');
+    } else {
+      this.removeAttribute('aria-disabled');
+      this.setAttribute('tabindex', '0');
+    }
+  }
+}
+
+export class BoolInput extends FormControl {
   constructor(initialValue = false) {
     super();
     this._value = Boolean(initialValue);
@@ -53,20 +67,6 @@ export class BoolInput extends HTMLElement {
 
   render() {
     this.setAttribute('aria-checked', String(this._value));
-    this.classList.toggle('checked', this._value);
-  }
-
-  get disabled() { return this.hasAttribute('disabled'); }
-  set disabled(val) {
-    const isDisabled = Boolean(val);
-    this.toggleAttribute('disabled', isDisabled);
-    if (isDisabled) {
-      this.setAttribute('aria-disabled', 'true');
-      this.removeAttribute('tabindex');
-    } else {
-      this.removeAttribute('aria-disabled');
-      this.setAttribute('tabindex', '0');
-    }
   }
 
   get value() { return this._value; }
@@ -79,7 +79,7 @@ export class BoolInput extends HTMLElement {
   }
 }
 
-class StepperInput extends HTMLElement {
+class StepperInput extends FormControl {
   initStepper(leftIcon, leftLabel, rightIcon, rightLabel, size, onPrev, onNext) {
     if (size) this.setAttribute('size', size);
     this.setAttribute('tabindex', '0');
@@ -108,19 +108,12 @@ class StepperInput extends HTMLElement {
     });
   }
 
-  get disabled() { return this.hasAttribute('disabled'); }
+  get disabled() { return super.disabled; }
   set disabled(val) {
-    const isDisabled = Boolean(val);
-    this.toggleAttribute('disabled', isDisabled);
+    super.disabled = val;
+    const isDisabled = this.disabled;
     if (this.leftBtn) this.leftBtn.disabled = isDisabled;
     if (this.rightBtn) this.rightBtn.disabled = isDisabled;
-    if (isDisabled) {
-      this.setAttribute('aria-disabled', 'true');
-      this.removeAttribute('tabindex');
-    } else {
-      this.removeAttribute('aria-disabled');
-      this.setAttribute('tabindex', '0');
-    }
   }
 }
 
@@ -229,7 +222,6 @@ export class ListInput extends StepperInput {
       item.setAttribute('role', 'option');
       item.dataset.idx = String(idx);
       const isSelected = idx === this.selectedIndex;
-      item.classList.toggle('selected', isSelected);
       item.classList.toggle('highlighted', isSelected);
       item.setAttribute('aria-selected', String(isSelected));
 
@@ -317,7 +309,6 @@ export class ListInput extends StepperInput {
     window.addEventListener('resize', onResizeOrBlur);
     window.addEventListener('blur', onResizeOrBlur);
 
-    this.classList.add('dropdown-open');
     this.setAttribute('aria-expanded', 'true');
     optionEls[this.selectedIndex]?.scrollIntoView({ block: 'nearest' });
   }
@@ -362,9 +353,7 @@ export class ListInput extends StepperInput {
     if (this.isDropdownOpen) {
       const { optionEls } = activeListDropdown;
       optionEls.forEach((el, idx) => {
-        const isSelected = idx === this.selectedIndex;
-        el.classList.toggle('selected', isSelected);
-        el.setAttribute('aria-selected', String(isSelected));
+        el.setAttribute('aria-selected', String(idx === this.selectedIndex));
       });
       this._setDropdownHighlight(this.selectedIndex, true);
     }
@@ -415,7 +404,6 @@ export class NumInput extends StepperInput {
 class BadgeInput extends HTMLElement {
   constructor() {
     super();
-    this.classList.add('ctrl-box');
 
     this.inputEl = document.createElement('input');
     this.inputEl.type = 'text';
@@ -441,16 +429,14 @@ class BadgeInput extends HTMLElement {
 
   get badge() { return this.badgeEl.textContent; }
   set badge(text) {
-    const str = String(text ?? '');
-    this.badgeEl.textContent = str;
-    this.inputEl.classList.toggle('has-badge', str.length > 0);
+    this.badgeEl.textContent = String(text ?? '');
   }
 
   focus() { this.inputEl.focus(); }
   select() { this.inputEl.select(); }
 }
 
-export class TagInput extends HTMLElement {
+export class TagInput extends FormControl {
   constructor(optionsList = [], initialValue = []) {
     super();
     this.options = optionsList.map(opt =>
@@ -477,6 +463,7 @@ export class TagInput extends HTMLElement {
     this.render();
 
     this.addEventListener('click', (e) => {
+      if (this.disabled) return;
       const tag = e.target.closest('.ui-tag');
       if (!tag) return;
       e.stopPropagation();
@@ -486,6 +473,7 @@ export class TagInput extends HTMLElement {
     });
 
     this.addEventListener('keydown', (e) => {
+      if (this.disabled) return;
       const len = this.options.length;
       if (len === 0) return;
       const k = e.key.toUpperCase();
@@ -518,7 +506,6 @@ export class TagInput extends HTMLElement {
       const opt = this.options[idx];
       const isSelected = Boolean(opt && this._selected.has(opt.value));
       if (opt && tag.textContent !== opt.label) tag.textContent = opt.label;
-      tag.classList.toggle('selected', isSelected);
       tag.classList.toggle('focused', idx === this.activeIndex);
       tag.setAttribute('aria-selected', String(isSelected));
     });

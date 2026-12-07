@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>__APP_SEO_TITLE__</title>
   <meta name="description" content="__APP_DESCRIPTION__">
-  <meta name="keywords" content="csv editor, csv viewer, tsv viewer, open large csv file, edit csv without losing leading zeros, excel csv alternative, rfc 4180 csv validator, clean csv data, offline csv editor, local csv viewer, transpose csv, sql header sanitizer, csv encoding utf-8 shift-jis">
+  <meta name="keywords" content="csv editor, csv viewer, tsv viewer, open large csv file, stream large csv file, edit csv without losing leading zeros, excel csv alternative, rfc 4180 csv validator, clean csv data, offline csv editor, local csv viewer, transpose csv, sql header sanitizer, csv encoding utf-8 shift-jis">
   <meta name="author" content="Cedric Bonjour">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="theme-color" content="#ffffff">
@@ -87,11 +87,12 @@
           "priceCurrency": "USD"
         },
         "featureList": [
-          "Instant O(1) preview of multi-gigabyte CSV and TSV files",
+          "Instant O(1) preview, disk-backed full-file streaming, and off-thread chunked saving for multi-gigabyte CSV and TSV files",
           "100% client-side privacy with zero server uploads and zero telemetry",
           "Verbatim text accuracy preserving leading zeros, + signs, ISO dates, and 64-bit IDs",
           "RFC 4180 compliant parsing with auto-detected delimiters and character encodings",
           "One-click SQL header sanitizer, currency splitter, locale number normalizer, and duplicate row detector",
+          "Local Recent Files history drawer with pinning, sorting, fuzzy search, and zero-copy file handle reopening",
           "JSON, GitHub Markdown, and TSV export",
           "Matrix transposition and dynamic row/column shifting",
           "Offline-ready Desktop PWA installable without administrator rights"
@@ -119,7 +120,7 @@
             "name": "How can I preview a multi-gigabyte CSV file without freezing my computer?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "NanoCell uses O(1) interval sampling in a background Web Worker to preview 5 GB+ CSV and TSV files in milliseconds, displaying the header, evenly spaced sample chunks, and the footer without loading the entire file into RAM."
+              "text": "NanoCell uses O(1) interval sampling in a background Web Worker to preview 5 GB+ CSV and TSV files in milliseconds, displaying the header, evenly spaced sample chunks, and the footer without loading the entire file into RAM. When you need to inspect every row of a local file, click Load Full File to index and stream rows on demand straight from disk in Read-Only mode—including UTF-16 and CJK (Shift-JIS, GB18030) files—and explicitly unlock full Edit mode only when needed."
             }
           },
           {
@@ -127,31 +128,15 @@
             "name": "Is NanoCell CSV private and does it work offline?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. NanoCell runs 100% locally in your browser or as an installable offline Desktop PWA with zero server uploads, zero telemetry, and no network connection required after loading."
+              "text": "Yes. NanoCell runs 100% locally in your browser or as an installable offline Desktop PWA with zero server uploads, zero telemetry, and no network connection required after loading. Even your Recent Files history stays strictly local in your browser, storing lightweight file handle references with zero file duplication."
             }
           },
           {
             "@type": "Question",
-            "name": "NanoCell is a PWA? What is that?",
+            "name": "How do I install NanoCell (and can I use it without admin rights)?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "A Progressive Web App (PWA) is a lightweight application built with standard web technologies that installs directly from your browser and runs like a native desktop or mobile app. Once installed, NanoCell opens in its own standalone window, works 100% offline, supports native .csv and .tsv file associations, stays sandboxed by your browser's security model, and updates automatically without bulky installers or admin permissions."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "How do I install NanoCell?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Click Install in the top bar from Chrome, Edge, or Brave on Windows, macOS, or Linux (or use Add tab to taskbar in Firefox on Windows and File -> Add to Dock in Safari on macOS). On Windows, you can also install from the Microsoft Store or run winget install 9NCS78MC780R—or skip installing altogether and launch it straight in your browser."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Can I use NanoCell on a corporate laptop without admin rights?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Yes. Browser PWA installation requires no administrator privileges and runs no .exe or .msi installer—it lives cleanly inside your browser's security sandbox. Even on strictly locked-down machines, the full editor works directly in a browser tab with zero installation."
+              "text": "NanoCell is a Progressive Web App (PWA) that runs directly in your browser tab or installs in one click as a lightweight offline desktop/mobile app with native .csv and .tsv file associations—requiring no .exe/.msi installer and zero administrator rights on corporate laptops. Click Install in Chrome, Edge, or Brave (or use Add tab to taskbar in Firefox on Windows, File -> Add to Dock in Safari on macOS, or Share -> Add to Home Screen on iOS/Android). On Windows, you can also install from the Microsoft Store or run winget install 9NCS78MC780R."
             }
           },
           {
@@ -159,28 +144,12 @@
             "name": "My colleagues keep messing up company CSV files — how can NanoCell help?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Set NanoCell as the default app for .csv and .tsv files across your company (via Microsoft Store, winget install 9NCS78MC780R, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell protects files with verbatim plain-text editing (preserving leading zeros, dates, IDs, and original encoding/delimiter/EOL), optional Open in read-only mode to prevent accidental edits, visual warnings on non-compliant delimiters/quotes/newlines, Save-Strict mode to block malformed saves, Always force save with defaults to standardize team exports, and 100% local offline execution so sensitive data never leaves the machine."
+              "text": "Set NanoCell as the default app for .csv and .tsv files across your company (via Microsoft Store, winget install 9NCS78MC780R, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell protects files with verbatim plain-text editing (preserving leading zeros, dates, IDs, and original encoding/delimiter/EOL), optional Open in read-only mode to prevent accidental edits, visual warnings on non-compliant delimiters/quotes/newlines, Save-Strict mode to abort saves when cells contain delimiters, quotes, or line breaks, Always force save with defaults to standardize team exports, and 100% local offline execution so sensitive data never leaves the machine."
             }
           },
           {
             "@type": "Question",
-            "name": "What delimiters and character encodings are supported?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "NanoCell automatically detects comma (,), semicolon (;), TAB, and pipe (|) delimiters alongside UTF-8, UTF-16LE/BE, Shift-JIS, GB18030, and Windows-1251/1252 encodings when opening a file."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "How do I preserve NULL vs \"\" (empty strings) in CSV files for PostgreSQL and SQL imports?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "By default, NanoCell follows strict RFC 4180 and treats both ,, and ,\"\", as empty cells. To keep them distinct during round-trips, enable Preserve quoted empty strings (\"\") under Settings -> Csv Open. Quoted empty strings are displayed with an empty string badge, saved back as \"\", and can be inserted anytime via the right-click context menu or Command Palette."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Is NanoCell open source? I don't understand the license.",
+            "name": "Is NanoCell open source? Can I use it for free? I don't understand the license.",
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "NanoCell is source-available rather than OSI open source—its full source code is public on GitHub under the PolyForm Strict License 1.0.0. In plain English: it is free for personal, academic, nonprofit, research, and public-sector use; you can audit the code and submit bug fixes or pull requests on GitHub, but you cannot redistribute copies or publish modified derivatives; and for-profit businesses using NanoCell for commercial operations require a commercial license (contact nanocell.csv@gmail.com for team licensing or a 30-day workplace evaluation)."
@@ -202,13 +171,14 @@
     </a>
     <div class="grow"></div>
     <a class="nav_element hide_tablet" href="#features">Features</a>
+    <a class="nav_element hide_tablet" href="/articles.html">Guides</a>
     <a class="nav_element hide_tablet" href="#faq">FAQ</a>
     <a class="nav_element hide_tablet" href="#contribute">Community</a>
     <div class="nav_element" id="gh-star-nav">
       <a class="gh-star-badge" href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener" aria-label="Star NanoCell CSV on GitHub">
         <span class="gh-star-btn">
-          <img src="/github-logo.svg" alt="" width="14" height="14">
-          <img src="/github-star.svg" alt="" width="14" height="14">
+          <img src="/ext/github-logo.svg" alt="" width="14" height="14">
+          <img src="/ext/github-star.svg" alt="" width="14" height="14">
         </span>
         <span class="gh-star-count" hidden></span>
       </a>
@@ -235,7 +205,7 @@
         </h1>
 
         <p class="hero-sub">
-          <strong>100% plain-text accuracy</strong>: phone numbers, postal codes, dates, and IDs stay intact—no unwanted type conversions, no surprises. Preview multi-GB files in milliseconds and cleanup data in a single click.
+          <strong>100% plain-text accuracy</strong>: phone numbers, postal codes, dates, and IDs stay intact—no unwanted type conversions, no surprises. Preview or stream multi-GB files in milliseconds and clean up data in a single click.
         </p>
 
         <div class="hero-cta-group">
@@ -246,7 +216,7 @@
             Try With Sample Data
           </a>
           <a class="btn btn-dark btn-lg btn-badge" href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener" aria-label="Download NanoCell CSV from the Microsoft Store">
-            <img src="/microsoft-store-badge.svg" alt="Download from the Microsoft Store" width="196" height="52" />
+            <img src="/ext/microsoft-store-badge.svg" alt="Download from the Microsoft Store" width="196" height="52" />
           </a>
         </div>
 
@@ -262,7 +232,7 @@
             <div class="window-dots" aria-hidden="true">
               <span></span><span></span><span></span>
             </div>
-            <div class="window-title">sample.csv &mdash; NanoCell CSV</div>
+            <div class="window-title">base-sample.csv &mdash; NanoCell CSV</div>
             <div class="window-meta">UTF-8 &bull; RFC 4180 &bull; 100% Local</div>
           </div>
           <div id="hero-app-preview" aria-label="Interactive NanoCell CSV preview — click to open with sample data">__HERO_SAMPLE_TABLE__</div>
@@ -278,8 +248,8 @@
         </div>
         <div class="essentials-grid">
           <div class="essential-card">
-            <strong>Instant Multi-GB File Preview</strong>
-            <p>Double-click a 5GB file to preview it instantly using regular interval sampling of the data. Includes header and footer rows. Runs in <code>O(1)</code>. Know your data before spinning up Pandas, PySpark, or DuckDB.</p>
+            <strong>Multi-GB Preview &amp; Disk Streaming</strong>
+            <p>Double-click a 5&nbsp;GB+ file to preview it in <code>O(1)</code> using interval sampling (header, middle slices, and footer), or stream every row on demand from disk without loading it into RAM. Know your data before spinning up Pandas, PySpark, or DuckDB.</p>
           </div>
           <div class="essential-card">
             <strong>Privacy First, Community Backed</strong>
@@ -316,10 +286,26 @@
 
         <div class="live-split">
           <div class="live-split-copy">
+            <h3>Instant O(1) Multi-GB Preview</h3>
+            <p>Inspect massive CSVs without waiting on a full load or blowing up your RAM. NanoCell samples the header, evenly spaced slices across the file, and the footer in constant time.</p>
+            <ul>
+              <li><strong>Constant-time <code>O(1)</code> sampling</strong>—preview 2&nbsp;GB or 72&nbsp;GB files in the same time by reading only kilobytes (header, middle slices, and footer)</li>
+              <li><strong>On-demand full-file streaming</strong>—need every row on a local file? Click <em>Load Full File</em> to stream directly from disk in Read-Only mode without loading the file into RAM</li>
+              <li><strong>Automatic editable mode</strong>—smaller files (&le;10&nbsp;MB) open unlocked right away, backed by non-blocking chunked saves in a background worker</li>
+            </ul>
+            <p class="live-try-hint">Click any dataset to try it live. Because this demo pulls files over the internet, loading is fast yet still shaped by network latency—on your own machine, local files feel truly instant.</p>
+          </div>
+          <div class="live-split-widget">
+            <nc-live-remote-links theme="nord" height="340"></nc-live-remote-links>
+          </div>
+        </div>
+
+        <div class="live-split live-split-reverse">
+          <div class="live-split-copy">
             <h3>One-Click Data Cleaning Transformations</h3>
             <ul>
               <li>Preview exact <code>old &rarr; new</code> diffs before validation</li>
-              <li>Favorit most used transformations</li>
+              <li>Pin most used transformations</li>
               <li>Combine items to build your custom, multi-step cleanup macros</li>
             </ul>
           </div>
@@ -328,10 +314,10 @@
           </div>
         </div>
 
-        <div class="live-split live-split-reverse">
+        <div class="live-split">
           <div class="live-split-copy">
             <h3>Keyboard-First Fuzzy Command Palette</h3>
-            <p>Press <kbd class="key">Ctrl</kbd>+<kbd class="key">P</kbd> inside NanoCell to search and run anything</p>
+            <p>Press <kbd class="key">Ctrl</kbd>+<kbd class="key">P</kbd> (or <kbd class="key">Ctrl</kbd>+<kbd class="key">K</kbd>) inside NanoCell to search and run anything</p>
             <p class="live-try-hint">Try typing <button type="button" class="live-try-chip" data-palette-query="sql"><code>sql</code></button>, <button type="button" class="live-try-chip" data-palette-query="currency"><code>currency</code></button>, <button type="button" class="live-try-chip" data-palette-query="utf"><code>utf</code></button>, or <button type="button" class="live-try-chip" data-palette-query="transpose"><code>transpose</code></button> right inside the palette.</p>
           </div>
           <div class="live-split-widget">
@@ -339,7 +325,7 @@
           </div>
         </div>
 
-        <div class="live-split">
+        <div class="live-split live-split-reverse">
           <div class="live-split-copy">
             <h3>Smart Context Menu </h3>
             <p>Right-click anywhere and see only the actions relevant to your selection:</p>
@@ -355,7 +341,7 @@
           </div>
         </div>
 
-        <div class="live-split live-split-reverse">
+        <div class="live-split">
           <div class="live-split-copy">
             <h3>Format &amp; Split Multi-Locale Currencies</h3>
             <p>Normalize messy European, Swiss, US, and Indian currency strings into clean SQL-ready decimals while extracting ISO-4217 codes into an adjacent column—with full atomic undo.</p>
@@ -378,8 +364,8 @@
           <div class="section-header-actions">
             <a class="gh-star-badge" href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener" aria-label="Star NanoCell CSV on GitHub">
               <span class="gh-star-btn">
-                <img src="/github-logo.svg" alt="" width="14" height="14">
-                <img src="/github-star.svg" alt="" width="14" height="14">
+                <img src="/ext/github-logo.svg" alt="" width="14" height="14">
+                <img src="/ext/github-star.svg" alt="" width="14" height="14">
               </span>
               <span class="gh-star-count" hidden></span>
             </a>
@@ -418,14 +404,14 @@
               </tr>
               <tr>
                 <th scope="row">Large CSV files (1&nbsp;GB&ndash;5&nbsp;GB+)</th>
-                <td class="compare-col-nc">Instant <code>O(1)</code> preview, no row limit</td>
+                <td class="compare-col-nc">Instant <code>O(1)</code> preview + full-file disk streaming (no row limit); background chunked save</td>
                 <td>1,048,576 row limit; slow or freezes on large files</td>
                 <td>10M cell / ~100&nbsp;MB upload cap</td>
                 <td>1,048,576 row limit; high memory usage</td>
               </tr>
               <tr>
                 <th scope="row">Delimiters &amp; encodings</th>
-                <td class="compare-col-nc">Auto-detects <code>,</code> <code>;</code> <code>TAB</code> <code>|</code> &amp; 8 encodings</td>
+                <td class="compare-col-nc">Auto-detects <code>,</code> <code>;</code> <code>TAB</code> <code>|</code> &amp; 7 encodings (8 supported)</td>
                 <td>Locale-dependent delimiter; mangles UTF-8 without BOM</td>
                 <td>UTF-8 focused; limited legacy encodings</td>
                 <td>Import dialog prompt on every file open</td>
@@ -446,7 +432,7 @@
               </tr>
               <tr>
                 <th scope="row">Install &amp; license</th>
-                <td class="compare-col-nc">Free, available-source; instant browser or admin-free PWA / Store</td>
+                <td class="compare-col-nc">Source-available (free for noncommercial use); instant browser or admin-free PWA / Store</td>
                 <td>Paid Microsoft 365 subscription; large installer</td>
                 <td>Free with Google account; browser only</td>
                 <td>Free, open-source; full desktop suite install</td>
@@ -456,7 +442,7 @@
         </div>
 
         <p class="compare-footnote">
-           Read more about : <a href="/article/why-excel-corrupts-csv-files.html">Why Excel corrupts CSV files</a>.
+           Read more: <a href="/article/why-excel-corrupts-csv-files.html">Why Excel corrupts CSV files</a> &bull; <a href="/article/best-free-offline-csv-editors-comparison.html">Full 2026 CSV editors comparison</a>.
         </p>
       </div>
     </section>
@@ -483,7 +469,7 @@
             <div class="faq-question">How can I preview a multi-gigabyte CSV file without freezing my computer?</div>
             <div class="faq-body">
               <div class="faq-body-inner">
-                <p>NanoCell uses <code>O(1)</code> interval sampling in a background Web Worker to preview 5 GB+ CSV and TSV files in milliseconds, displaying the header, evenly spaced sample chunks, and the footer without loading the entire file into RAM. See how to <a href="/article/open-large-csv-files.html">open large CSV files instantly</a>.</p>
+                <p>NanoCell uses <code>O(1)</code> interval sampling in a background Web Worker to preview 5 GB+ CSV and TSV files in milliseconds, displaying the header, evenly spaced sample chunks, and the footer without loading the entire file into RAM. When you need to inspect every row of a local file, click <strong>Load Full File</strong> to index and stream rows on demand straight from disk in Read-Only mode—including UTF-16 and CJK (<code>Shift-JIS</code>, <code>GB18030</code>) files—and explicitly unlock full Edit mode only when needed. See how to <a href="/article/open-large-csv-files.html">open large CSV files instantly</a>.</p>
               </div>
             </div>
           </div>
@@ -492,34 +478,16 @@
             <div class="faq-question">Is NanoCell CSV private and does it work offline?</div>
             <div class="faq-body">
               <div class="faq-body-inner">
-                <p>Yes. NanoCell runs 100% locally in your browser or as an installable offline Desktop PWA with zero server uploads, zero telemetry, and no network connection required after loading. Learn more about our <a href="/article/free-offline-csv-editor-and-validator.html">offline CSV editor and validator</a>.</p>
+                <p>Yes. NanoCell runs 100% locally in your browser or as an installable offline Desktop PWA with zero server uploads, zero telemetry, and no network connection required after loading. Even your Recent Files history stays strictly local in your browser, storing lightweight file handle references with zero file duplication. Learn more about our <a href="/article/free-offline-csv-editor-and-validator.html">offline CSV editor and validator</a>.</p>
               </div>
             </div>
           </div>
 
           <div class="faq-item">
-            <div class="faq-question">NanoCell is a PWA? What is that?</div>
+            <div class="faq-question">How do I install NanoCell (and can I use it without admin rights)?</div>
             <div class="faq-body">
               <div class="faq-body-inner">
-                <p>A <strong>Progressive Web App (PWA)</strong> is a lightweight application built with standard web technologies that installs directly from your browser and runs like a native desktop or mobile app. Once installed, NanoCell opens in its own standalone window, works 100% offline, supports native <code>.csv</code> and <code>.tsv</code> file associations, stays sandboxed by your browser's security model, and updates automatically—without bulky installers or admin permissions. Read the <a href="/article/pwa-showcase.html">PWA walkthrough</a>.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">How do I install NanoCell?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>Click <strong>Install</strong> in the top bar from Chrome, Edge, or Brave on Windows, macOS, or Linux (or use <strong>Add tab to taskbar</strong> in Firefox on Windows and <strong>File &rarr; Add to Dock</strong> in Safari on macOS). On Windows, you can also install from the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener"><strong>Microsoft Store</strong></a> or run <code>winget install 9NCS78MC780R</code>—or skip installing altogether and launch it straight in your browser.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">Can I use NanoCell on a corporate laptop without admin rights?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>Yes. Browser PWA installation requires no administrator privileges and runs no <code>.exe</code> or <code>.msi</code> installer—it lives cleanly inside your browser's security sandbox. Even on strictly locked-down machines, the full editor works directly in a browser tab with zero installation.</p>
+                <p>NanoCell is a <strong>Progressive Web App (PWA)</strong> that runs straight in your browser tab or installs in one click as a lightweight offline app with native <code>.csv</code> and <code>.tsv</code> file associations—no <code>.exe</code>/<code>.msi</code> installer and <strong>no admin rights</strong> needed on corporate laptops. Click <strong>Install</strong> in Chrome, Edge, or Brave (or use <strong>Add tab to taskbar</strong> in Firefox on Windows, <strong>File &rarr; Add to Dock</strong> in Safari on macOS, or <strong>Share &rarr; Add to Home Screen</strong> on iOS/Android). On Windows, you can also install from the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener"><strong>Microsoft Store</strong></a> or run <code>winget install 9NCS78MC780R</code>. Read our <a href="/article/pwa-showcase.html">zero-admin install guide</a>.</p>
               </div>
             </div>
           </div>
@@ -528,25 +496,7 @@
             <div class="faq-question">My colleagues keep messing up company CSV files — how can NanoCell help?</div>
             <div class="faq-body">
               <div class="faq-body-inner">
-                <p>Set NanoCell as the default app for <code>.csv</code> and <code>.tsv</code> files across your company (via the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>, <code>winget install 9NCS78MC780R</code>, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell adds built-in guardrails: <strong>verbatim plain-text editing</strong> (preserving leading zeros, dates, IDs, and original dialect), <strong>Open in read-only mode</strong> to prevent accidental edits, <strong>visual warnings</strong> on cells with stray delimiters, quotes, or line breaks, <strong>Save-Strict</strong> mode to block malformed saves, <strong>Always force save with defaults</strong> to enforce a standard company encoding/delimiter/EOL, and <strong>100% local offline</strong> execution so sensitive files never leave the machine.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">What delimiters and character encodings are supported?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>NanoCell automatically detects comma (<code>,</code>), semicolon (<code>;</code>), <code>TAB</code>, and pipe (<code>|</code>) delimiters alongside <code>UTF-8</code>, <code>UTF-16LE/BE</code>, <code>Shift-JIS</code>, <code>GB18030</code>, and <code>Windows-1251/1252</code> encodings when opening a file. See our guide to <a href="/article/fix-csv-encoding-and-delimiters.html">fixing CSV encodings and delimiters</a>.</p>
-              </div>
-            </div>
-          </div>
-
-          <div class="faq-item">
-            <div class="faq-question">How do I preserve <code>NULL</code> vs <code>""</code> (empty strings) in CSV files for PostgreSQL and SQL imports?</div>
-            <div class="faq-body">
-              <div class="faq-body-inner">
-                <p>By default, NanoCell follows strict RFC 4180 and treats both <code>,,</code> and <code>,"",</code> as empty cells. To keep them distinct during round-trips, enable <strong>Preserve quoted empty strings ("")</strong> under <strong>Settings &rarr; Csv Open</strong>. Quoted empty strings are displayed with an <code>empty string</code> badge, saved back as <code>""</code>, and can be inserted anytime via the right-click context menu or Command Palette. Read the full guide on <a href="/article/clean-csv-for-sql-database-import.html">cleaning CSVs for SQL database imports</a>.</p>
+                <p>Set NanoCell as the default app for <code>.csv</code> and <code>.tsv</code> files across your company (via the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>, <code>winget install 9NCS78MC780R</code>, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell adds built-in guardrails: <strong>verbatim plain-text editing</strong> (preserving leading zeros, dates, IDs, and original dialect), <strong>Open in read-only mode</strong> to prevent accidental edits, <strong>visual warnings</strong> on cells with stray delimiters, quotes, or line breaks, <strong>Save-Strict</strong> mode to abort saves when cells contain delimiters, quotes, or line breaks, <strong>Always force save with defaults</strong> to enforce a standard company encoding/delimiter/EOL, and <strong>100% local offline</strong> execution so sensitive files never leave the machine. Read our <a href="/article/stop-colleagues-corrupting-csv-files.html">team CSV guardrails guide</a>.</p>
               </div>
             </div>
           </div>
@@ -560,6 +510,8 @@
             </div>
           </div>
         </div>
+
+        __HOMEPAGE_GUIDES__
       </div>
     </section>
 

@@ -3,6 +3,7 @@
  * Tests for Dataframe streaming row ingestion, lock state handling, and view-only support.
  */
 import { Dataframe, QUOTED_EMPTY_CELL, displayCellValue } from '../app/core/Dataframe.js';
+import { evaluateFilters } from '../app/core/DataFilter.js';
 
 interface TestResult {
   passed: number;
@@ -381,7 +382,7 @@ export function runDataframeTests(): TestResult {
     );
   });
 
-  test('QUOTED_EMPTY_CELL: Find, replaceAll, and filterColumn do not match raw \\0 byte on non-empty queries', () => {
+  test('QUOTED_EMPTY_CELL: Find, replaceAll, and evaluateFilters do not match raw \\0 byte on non-empty queries', () => {
     const df = new Dataframe([
       ['col'],
       [QUOTED_EMPTY_CELL],
@@ -398,13 +399,13 @@ export function runDataframeTests(): TestResult {
     const emptyMatches = df.find({ term: '^$', useRegex: true });
     assertEqual(emptyMatches.length, 2, 'Regex ^$ matches both QUOTED_EMPTY_CELL and ""');
 
-    // filterColumn with raw '\0' does not match QUOTED_EMPTY_CELL because displayCellValue normalizes it to ''
-    const filteredNullByte = df.filterColumn(0, '\0', false, true);
-    assertSeries(filteredNullByte, [], 'filterColumn("\\0") does not match QUOTED_EMPTY_CELL');
+    // evaluateFilters with raw '\0' does not match QUOTED_EMPTY_CELL because displayCellValue normalizes it to ''
+    const filteredNullByte = evaluateFilters(df, [{ id: '1', col: 0, enabled: true, kind: 'text', op: 'contains', value: '\0' }], { skipHeader: true }).rowIndices ?? [];
+    assertSeries(filteredNullByte, [], 'evaluateFilters("\\0") does not match QUOTED_EMPTY_CELL');
 
-    // filterColumn with "x" only keeps row 2
-    const filteredRows = df.filterColumn(0, 'x', false, true);
-    assertSeries(filteredRows, [2], 'filterColumn("x") only keeps row 2 ("x")');
+    // evaluateFilters with "x" only keeps row 2
+    const filteredRows = evaluateFilters(df, [{ id: '2', col: 0, enabled: true, kind: 'text', op: 'contains', value: 'x' }], { skipHeader: true }).rowIndices ?? [];
+    assertSeries(filteredRows, [2], 'evaluateFilters("x") only keeps row 2 ("x")');
 
     // replaceAll with "^.$" replaces "x" but does not touch QUOTED_EMPTY_CELL
     df.replaceAll({ term: '^.$', useRegex: true }, 'Y');
@@ -496,7 +497,7 @@ export function runDataframeTests(): TestResult {
       ['Zurich', 'CH'],
       ['Lyon', 'FR']
     ]);
-    const chRows = df.filterColumn(1, 'CH', false, true);
+    const chRows = evaluateFilters(df, [{ id: '1', col: 1, enabled: true, kind: 'text', op: 'contains', value: 'CH' }], { skipHeader: true }).rowIndices ?? [];
     assertSeries(chRows, [1, 3, 4], 'Filtered CH rows');
 
     // Search scoped to filtered rows finds only rows 1 and 4 (not hidden FR rows)

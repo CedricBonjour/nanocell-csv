@@ -5,11 +5,12 @@
  */
 
 import { dom, getSheet, getCsvHandle, Setting, settings, pwa, getNewIssueUrl, env } from './state.js';
-import { defineEl, bindOverlayKeys, getFocusableElements, copyToClipboard, formatThousands, getTodayIsoDate, clamp } from './utils.js';
+import { defineEl, bindOverlayKeys, getFocusableElements, copyToClipboard, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
 import { QUOTED_EMPTY_CELL, displayCellValue, isUrl } from '../core/Dataframe.js';
 import { Glyph } from './Glyph.js';
 import { BoolInput, ListInput, NumInput, TagInput } from './Control.js';
 import { Notification } from './Notification.js';
+import { recentFilesStore, RECENT_DB_NAME } from './RecentFilesStore.js';
 
 export class DialogManager {
   static container = null;
@@ -19,10 +20,7 @@ export class DialogManager {
     this.handleOverlayKey = bindOverlayKeys(container, {
       onEscape: () => this.close(),
       getFocusables: () => this.getFocusableElements(),
-    });
-    // Wrapping focus back to the first control also reveals the dialog header.
-    container.addEventListener('focusin', (event) => {
-      if (event.target === this.getFocusableElements()[0]) container.scrollTop = 0;
+      scrollContainer: container,
     });
   }
 
@@ -30,9 +28,9 @@ export class DialogManager {
     this.close();
     dom.cellDialog?.close();
     document.activeElement?.blur();
-    getSheet().finder.close();
+    getSheet()?.finder?.close?.();
 
-    this.container.classList.add('dialog-large', 'scroll');
+    this.container.toggleAttribute('open', true);
     this.container.appendChild(element);
 
     if (closeButton) {
@@ -55,11 +53,11 @@ export class DialogManager {
     const wasOpen = this.isBusy;
     this.container.lastFocused = null;
     this.container.innerHTML = '';
-    this.container.className = '';
+    this.container.toggleAttribute('open', false);
     if (wasOpen) getSheet()?._syncDormantEditor?.();
   }
 
-  static get isBusy() { return this.container.children.length > 0; }
+  static get isBusy() { return this.container.hasAttribute('open'); }
 
   static getFocusableElements() {
     return getFocusableElements(this.container);
@@ -86,8 +84,6 @@ export class SettingDialog {
     if (isInteractive) {
       input.value = settings[setting.key];
       input.onchange = (e) => { settings[setting.key] = e.target.value; };
-      row.addEventListener('focusin', () => row.classList.add('active'));
-      row.addEventListener('focusout', (e) => { if (!row.contains(e.relatedTarget)) row.classList.remove('active'); });
       row.addEventListener('click', (e) => { if (input.focus && !input.contains(e.target)) input.focus(); });
     } else {
       input = document.createElement('span');
@@ -119,7 +115,7 @@ export class SettingDialog {
     const conditionalRows = [];
     const syncVisibility = () => {
       for (const { row, visibleWhen } of conditionalRows) {
-        row.classList.toggle('hidden', !visibleWhen());
+        row.hidden = !visibleWhen();
       }
     };
 
@@ -150,7 +146,7 @@ export class SettingDialog {
 
 const RESET_WARNINGS = [
   'Reset all settings to defaults',
-  'Delete all custom macros',
+  'Delete all custom macros and opened file history',
   'Clear cached files and offline data',
 ];
 
@@ -163,14 +159,17 @@ export class AboutDialog extends HTMLElement {
   }
 
   renderMain() {
-    const theme = document.documentElement.getAttribute('data-theme') || 'nord';
-    const isLightTheme = theme === 'light' || theme === 'solarized' || theme === 'slate';
-    const logoSrc = isLightTheme
-      ? '/brand/nanocell-logo-light-vertical.svg'
-      : '/brand/nanocell-logo-dark-vertical.svg';
-
     this.innerHTML = `
-      <img src="${logoSrc}" class="about-logo" alt="NanoCell CSV Editor" width="260" height="184" />
+      <div class="about-brand" role="img" aria-label="NanoCell CSV Editor">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" fill="none" aria-hidden="true">
+          <g fill="none" stroke="#48a741" stroke-width="60" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 100,340 220,220 280,280 450,110"/>
+            <path d="M 393.35161,350.37585 A 175,175 0 0 1 197.37649,416.90044 175,175 0 0 1 75,249.99997 175,175 0 0 1 197.37649,83.099503 175,175 0 0 1 393.35161,149.62409"/>
+          </g>
+        </svg>
+        <span>NanoCell</span>
+        <span class="about-brand-sub">CSV Editor</span>
+      </div>
       <div class="about-version-container">
         <h3>${this.version}</h3>
         ${this.isStandalone ? '<span class="about-mode-badge">(Desktop App)</span>' : ''}
@@ -206,7 +205,7 @@ export class AboutDialog extends HTMLElement {
   async checkResetPreconditions() {
     const sheet = getSheet();
     const csvHandle = getCsvHandle();
-    const isEditingDoc = sheet.isEditing || !sheet.df.isSaved || (csvHandle.readId > 0 && !csvHandle.isReadComplete);
+    const isEditingDoc = sheet.isEditing || sheet.isSaving || !sheet.df.isSaved || (csvHandle.readId > 0 && !csvHandle.isReadComplete);
     if (isEditingDoc) {
       return {
         ok: false,
@@ -277,8 +276,6 @@ export class AboutDialog extends HTMLElement {
   }
 
   renderConfirm() {
-    const checked = new Array(RESET_WARNINGS.length).fill(false);
-
     this.innerHTML = `
       <div class="about-reset-panel">
         <h2 class="about-reset-title">Reset & Reload App</h2>
@@ -286,16 +283,16 @@ export class AboutDialog extends HTMLElement {
           Clear all local data and caches to reload the latest version. Please confirm:
         </p>
         <div class="about-reset-checklist">
-          ${RESET_WARNINGS.map((text, idx) => `
-            <div class="about-check-row" data-check-idx="${idx}">
-              <ui-glyph icon="checkbox_off" class="about-check-glyph" title="Acknowledge"></ui-glyph>
+          ${RESET_WARNINGS.map((text) => `
+            <div class="about-check-row">
+              <ui-glyph variant="checkbox" class="about-check-glyph" title="Acknowledge"></ui-glyph>
               <span class="about-check-label">${text}</span>
             </div>
           `).join('')}
         </div>
         <div class="about-reset-actions">
           <ui-glyph icon="off" variant="reject" class="about-reset-cancel" title="Cancel"></ui-glyph>
-          <ui-glyph icon="on" variant="accept" class="about-reset-confirm" title="Confirm reset & reload" disabled></ui-glyph>
+          <ui-glyph icon="on" class="about-reset-confirm" title="Confirm reset & reload" disabled></ui-glyph>
         </div>
       </div>
     `;
@@ -303,25 +300,23 @@ export class AboutDialog extends HTMLElement {
     const checklistEl = this.querySelector('.about-reset-checklist');
     const cancelBtn = this.querySelector('.about-reset-cancel');
     const confirmBtn = this.querySelector('.about-reset-confirm');
+    const checkGlyphs = Array.from(checklistEl.querySelectorAll('.about-check-glyph'));
+    const syncConfirm = () => { confirmBtn.disabled = !checkGlyphs.every(g => g.checked); };
+    for (const glyph of checkGlyphs) glyph.onToggle = syncConfirm;
 
     checklistEl.addEventListener('click', (e) => {
       const row = e.target.closest('.about-check-row');
-      if (!row) return;
-      const idx = parseInt(row.dataset.checkIdx, 10);
-      if (Number.isNaN(idx) || idx < 0 || idx >= checked.length) return;
-      checked[idx] = !checked[idx];
-      row.classList.toggle('checked', checked[idx]);
-      row.querySelector('.about-check-glyph').icon = checked[idx] ? 'checkbox_on' : 'checkbox_off';
-      confirmBtn.disabled = !checked.every(Boolean);
+      const glyph = row?.querySelector('.about-check-glyph');
+      if (glyph && e.target !== glyph) glyph.click();
     });
 
     cancelBtn.onclick = () => this.renderMain();
     confirmBtn.onclick = () => {
-      if (checked.every(Boolean)) this.executeHardReset(confirmBtn, cancelBtn);
+      if (checkGlyphs.every(g => g.checked)) this.executeHardReset(confirmBtn, cancelBtn);
     };
 
-    const firstGlyph = checklistEl.querySelector('.about-check-glyph');
-    setTimeout(() => firstGlyph.focus(), 0);
+    const firstGlyph = checkGlyphs[0];
+    setTimeout(() => firstGlyph?.focus(), 0);
   }
 
   async executeHardReset(confirmBtn, cancelBtn) {
@@ -349,11 +344,25 @@ export class AboutDialog extends HTMLElement {
       await Promise.allSettled(keys.map(key => caches.delete(key)));
     } catch {}
 
+    try { await recentFilesStore.clearAll(); } catch {}
+    try { await recentFilesStore.closeConnection(); } catch {}
+
     try {
       const dbs = await indexedDB.databases?.() ?? [];
-      await Promise.allSettled(dbs.filter(db => db.name).map(db => new Promise(resolve => {
-        const req = indexedDB.deleteDatabase(db.name);
-        req.onsuccess = req.onerror = req.onblocked = () => resolve();
+      const dbNames = new Set(dbs.map(db => db.name).filter(Boolean));
+      dbNames.add(RECENT_DB_NAME);
+      await Promise.allSettled([...dbNames].map(name => new Promise(resolve => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, 1500);
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = done;
+        req.onerror = done;
       })));
     } catch {}
 
@@ -379,7 +388,9 @@ defineEl('ui-about', AboutDialog);
 
 const LOCK_LABELS = {
   'view-only': 'View-only',
+  'indexed-readonly': 'Large file (Read-Only)',
   loading: 'Loading...',
+  saving: 'Saving...',
   'read-only': 'Read-only',
   filter: 'Filtered (locked)',
 };
@@ -391,7 +402,7 @@ export class CellDialog extends HTMLElement {
     this._savedValue = '';
   }
 
-  get isOpen() { return this.classList.contains('open'); }
+  get isOpen() { return this.hasAttribute('open'); }
 
   connectedCallback() {
     if (this._initialized) return;
@@ -408,10 +419,10 @@ export class CellDialog extends HTMLElement {
           <div class="cell-dialog-meta">
             <span class="cell-dialog-title truncate"></span>
             <div class="cell-dialog-badges">
-              <span class="validation-badge cell-dialog-rows-badge hidden"></span>
-              <span class="validation-badge cell-dialog-chars-badge hidden"></span>
-              <span class="validation-badge cell-dialog-lock-badge hidden"></span>
-              <a class="cell-dialog-url-link hidden" target="_blank" rel="noopener noreferrer" title="Open URL in new tab">Open link &#8599;</a>
+              <span class="ui-badge cell-dialog-rows-badge" hidden></span>
+              <span class="ui-badge cell-dialog-chars-badge" hidden></span>
+              <span class="ui-badge cell-dialog-lock-badge" hidden></span>
+              <a class="cell-dialog-url-link" hidden target="_blank" rel="noopener noreferrer" title="Open URL in new tab">Open link &#8599;</a>
             </div>
           </div>
           <ui-glyph icon="off" variant="close" class="cell-dialog-close" title="Close (Esc)"></ui-glyph>
@@ -423,13 +434,12 @@ export class CellDialog extends HTMLElement {
           <div class="cell-dialog-actions">
             <ui-glyph icon="copy" class="cell-dialog-copy" title="Copy to clipboard"></ui-glyph>
             <ui-glyph icon="paste" class="cell-dialog-paste" title="Paste from clipboard"></ui-glyph>
-            <ui-glyph icon="on" variant="accept" class="cell-dialog-save" title="Apply changes (${env.isMac ? '⌘↵' : 'Ctrl+Enter'})"></ui-glyph>
+            <ui-glyph icon="on" class="cell-dialog-save" title="Apply changes (${env.isMac ? '⌘↵' : 'Ctrl+Enter'})"></ui-glyph>
           </div>
-          <div class="cell-dialog-hints"></div>
+          <div class="cell-dialog-hints shortcut-hints"></div>
         </div>
       </div>
     `;
-    this.classList.toggle('open', false);
 
     this.backdropEl = this.querySelector('.cell-dialog-backdrop');
     this.titleEl = this.querySelector('.cell-dialog-title');
@@ -469,7 +479,7 @@ export class CellDialog extends HTMLElement {
       this.saveBtn,
       this.closeBtn,
     ];
-    return list.filter(el => el && !el.disabled && !el.hidden && !el.classList.contains('hidden'));
+    return list.filter(el => el && !el.disabled && !el.closest('[hidden]'));
   }
 
   _getRawCellValue(sheet = getSheet()) {
@@ -483,28 +493,27 @@ export class CellDialog extends HTMLElement {
     if (str.includes('\n')) {
       const rowCount = str.split('\n').length;
       this.rowsBadgeEl.textContent = `${formatThousands(rowCount)} rows`;
-      this.rowsBadgeEl.classList.remove('hidden');
+      this.rowsBadgeEl.hidden = false;
     } else {
-      this.rowsBadgeEl.classList.add('hidden');
+      this.rowsBadgeEl.hidden = true;
     }
 
     if (str.length > 0) {
       this.charsBadgeEl.textContent = `${formatThousands(str.length)} chars`;
-      this.charsBadgeEl.classList.remove('hidden');
+      this.charsBadgeEl.hidden = false;
     } else if (isQuotedEmpty && settings.preserveQuotedEmpty) {
       this.charsBadgeEl.textContent = '""';
-      this.charsBadgeEl.classList.remove('hidden');
+      this.charsBadgeEl.hidden = false;
     } else {
-      this.charsBadgeEl.classList.add('hidden');
+      this.charsBadgeEl.hidden = true;
     }
 
-    const trimmed = str.trim();
-    if (isUrl(trimmed)) {
-      this.urlLinkEl.href = trimmed;
-      this.urlLinkEl.classList.remove('hidden');
+    if (isUrl(str)) {
+      this.urlLinkEl.href = str;
+      this.urlLinkEl.hidden = false;
     } else {
       this.urlLinkEl.removeAttribute('href');
-      this.urlLinkEl.classList.add('hidden');
+      this.urlLinkEl.hidden = true;
     }
   }
 
@@ -560,9 +569,9 @@ export class CellDialog extends HTMLElement {
     const locked = lockReason !== null;
     if (locked) {
       this.lockBadgeEl.textContent = LOCK_LABELS[lockReason] || 'Locked';
-      this.lockBadgeEl.classList.remove('hidden');
+      this.lockBadgeEl.hidden = false;
     } else {
-      this.lockBadgeEl.classList.add('hidden');
+      this.lockBadgeEl.hidden = true;
     }
 
     this.pasteBtn.disabled = locked;
@@ -622,9 +631,7 @@ export class CellDialog extends HTMLElement {
       const clip = globalThis.navigator?.clipboard;
       if (typeof clip?.readText !== 'function') throw new Error('Clipboard read unavailable');
       const text = await clip.readText();
-      const start = this.textareaEl.selectionStart ?? this.textareaEl.value.length;
-      const end = this.textareaEl.selectionEnd ?? start;
-      this.textareaEl.setRangeText(text, start, end, 'end');
+      insertAtCursor(this.textareaEl, text);
       this._onTextInput();
       this.textareaEl.focus();
       this.pasteBtn.flash('on', 1200);
@@ -666,7 +673,7 @@ export class CellDialog extends HTMLElement {
   }
 
   _handleKeyDown(event) {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || isImeComposing(event)) return;
     const sheet = getSheet();
     if (!sheet) return;
 
@@ -690,10 +697,7 @@ export class CellDialog extends HTMLElement {
     if (ctrlDown && event.key === ';' && !sheet.df.lock) {
       event.preventDefault();
       event.stopPropagation();
-      const todayStr = getTodayIsoDate();
-      const start = this.textareaEl.selectionStart ?? this.textareaEl.value.length;
-      const end = this.textareaEl.selectionEnd ?? start;
-      this.textareaEl.setRangeText(todayStr, start, end, 'end');
+      insertAtCursor(this.textareaEl, getTodayIsoDate());
       this._onTextInput();
     }
   }
@@ -706,7 +710,7 @@ export class CellDialog extends HTMLElement {
     dom.contextMenu?.hide();
     if (DialogManager.isBusy) DialogManager.close();
 
-    this.classList.toggle('open', true);
+    this.toggleAttribute('open', true);
     this.syncFromSheet({ draftValue });
 
     const shouldFocusTextarea = !env.isMobile || draftValue !== undefined;
@@ -726,7 +730,7 @@ export class CellDialog extends HTMLElement {
     if (!this.isOpen) return;
     this._savedValue = '';
     this.textareaEl.value = '';
-    this.classList.toggle('open', false);
+    this.toggleAttribute('open', false);
     getSheet()?._syncDormantEditor?.();
   }
 
@@ -736,3 +740,211 @@ export class CellDialog extends HTMLElement {
 }
 
 defineEl('ui-cell-dialog', CellDialog);
+
+// --- Open Remote CSV URL Dialog & Error Fallback Dialog ---
+
+export class OpenUrlDialog {
+  static show(initialUrl = '') {
+    const csvHandle = getCsvHandle();
+    const prefill = initialUrl || csvHandle?.remoteUrl || '';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'remote-dialog-wrap';
+    wrap.innerHTML = `
+      <form class="remote-dialog-panel" novalidate>
+        <h2 class="remote-dialog-title">Open CSV from URL</h2>
+        <p class="remote-dialog-desc">
+          Fetch a public CSV directly in your browser—100% client-side, zero proxy. Multi-GB hosts supporting HTTP byte ranges (Hugging Face, S3, R2) preview in <code>O(1)</code>.
+        </p>
+        <input
+          type="url"
+          class="remote-url-input"
+          placeholder="https://example.com/dataset.csv"
+          spellcheck="false"
+          autocomplete="off"
+          aria-label="Remote CSV URL"
+        />
+        <div class="remote-url-hint" hidden></div>
+        <div class="remote-dialog-actions">
+          <button type="button" class="remote-action-btn" data-action="copy-link" title="Copy shareable /app/?link= URL">Copy ?link= URL</button>
+          <button type="submit" class="remote-action-btn remote-action-primary">Open CSV</button>
+        </div>
+      </form>
+    `;
+
+    const form = wrap.querySelector('form');
+    const input = wrap.querySelector('.remote-url-input');
+    const hint = wrap.querySelector('.remote-url-hint');
+    const copyLinkBtn = wrap.querySelector('[data-action="copy-link"]');
+    input.value = prefill;
+
+    const syncHint = (showError = false) => {
+      const val = input.value.trim();
+      if (!val) {
+        hint.hidden = !showError;
+        hint.classList.toggle('is-error', showError);
+        hint.textContent = showError ? 'Enter an http:// or https:// CSV URL.' : '';
+        return null;
+      }
+      const norm = normalizeRemoteCsvUrl(val, { allowImplicitScheme: true });
+      if (!norm) {
+        hint.hidden = !showError;
+        hint.classList.toggle('is-error', showError);
+        hint.textContent = showError ? 'Invalid URL. Only public http:// and https:// URLs are supported.' : '';
+        return null;
+      }
+      hint.classList.remove('is-error');
+      if (norm.rewritten) {
+        hint.hidden = false;
+        hint.textContent = `Auto-resolving to raw CSV: ${norm.url}`;
+      } else {
+        hint.hidden = true;
+        hint.textContent = '';
+      }
+      return norm;
+    };
+
+    input.addEventListener('input', () => syncHint(false));
+
+    copyLinkBtn.addEventListener('click', async () => {
+      const norm = syncHint(true);
+      if (!norm) {
+        input.focus();
+        return;
+      }
+      const shareUrl = buildNanoCellLink(norm.url, globalThis.location?.origin);
+      if (await copyToClipboard(shareUrl)) {
+        Notification.quick('Copied shareable NanoCell ?link= URL', 2500, 'success');
+      } else {
+        Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
+      }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const norm = syncHint(true);
+      if (!norm) {
+        input.focus();
+        return;
+      }
+      DialogManager.close();
+      getCsvHandle()?.loadUrl(norm.url, false, { updateLocation: true });
+    });
+
+    syncHint(false);
+    DialogManager.open(wrap);
+    setTimeout(() => {
+      input.focus();
+      if (prefill) input.select();
+    }, 0);
+  }
+}
+
+export class RemoteErrorDialog {
+  static show({ code = 'unknown', url = '', status = null, statusText = '', message = '', onRetry = null } = {}) {
+    const modKey = env.isMac ? '⌘O' : 'Ctrl+O';
+    let title = 'Could Not Open Remote CSV';
+    let desc = message || 'An unexpected error occurred while loading the remote CSV file.';
+    let linkLabel = 'Download CSV &#8599;';
+
+    if (code === 'cors_or_network') {
+      title = 'Direct Browser Access Blocked (CORS)';
+      desc = `This remote host blocks cross-origin browser requests (CORS). Because NanoCell runs 100% locally with zero backend proxy, your browser cannot read the file automatically. Download it in one click below, then drag & drop it into NanoCell (or press ${modKey}).`;
+    } else if (code === 'offline') {
+      title = 'No Internet Connection';
+      desc = 'Cannot load a remote CSV URL while offline. Reconnect to the internet and retry, or open a local CSV file.';
+    } else if (code === 'http_error') {
+      const statusLabel = status ? `HTTP ${status}${statusText ? ` ${statusText}` : ''}` : 'HTTP Error';
+      title = `Remote Server Error (${statusLabel})`;
+      desc = (status === 401 || status === 403)
+        ? `The server returned ${statusLabel}. If this file requires an authenticated browser session, download it directly below and drag it into NanoCell.`
+        : `The remote server responded with ${statusLabel}. Verify that the URL points to a publicly accessible CSV file.`;
+    } else if (code === 'html_response') {
+      title = 'URL Returned a Web Page (HTML)';
+      desc = 'This URL served an HTML webpage instead of raw CSV data (for example, a viewer or cloud-share page). Open the link below to download the raw CSV file, then drag & drop it into NanoCell.';
+      linkLabel = 'Open Link &#8599;';
+    } else if (code === 'unsupported_archive') {
+      title = 'Unsupported Archive Contents';
+      desc = message || 'This archive could not be extracted into a CSV or TSV file. Download it below to inspect its contents locally.';
+    }
+
+    const safeUrl = /^https?:\/\//i.test(String(url || '')) ? url : '';
+    const wrap = document.createElement('div');
+    wrap.className = 'remote-dialog-wrap';
+    wrap.innerHTML = `
+      <div class="remote-dialog-panel" role="alertdialog" aria-label="${escapeHtml(title)}">
+        <h2 class="remote-dialog-title">${escapeHtml(title)}</h2>
+        <p class="remote-dialog-desc">${escapeHtml(desc)}</p>
+        ${safeUrl ? `<div class="remote-url-box" data-selectable title="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</div>` : ''}
+        <div class="remote-dialog-actions">
+          ${safeUrl ? `<button type="button" class="remote-action-btn" data-action="copy-url">Copy URL</button>` : ''}
+          ${typeof onRetry === 'function' ? `<button type="button" class="remote-action-btn" data-action="retry">Retry</button>` : ''}
+          ${safeUrl && code !== 'offline' ? `<a class="remote-action-btn remote-action-primary" target="_blank" rel="noopener noreferrer">${linkLabel}</a>` : ''}
+        </div>
+      </div>
+    `;
+
+    const downloadLink = wrap.querySelector('a.remote-action-primary');
+    if (downloadLink && safeUrl) {
+      downloadLink.href = safeUrl;
+    }
+
+    wrap.querySelector('[data-action="copy-url"]')?.addEventListener('click', async () => {
+      if (await copyToClipboard(safeUrl)) {
+        Notification.quick('Copied URL to clipboard');
+      } else {
+        Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
+      }
+    });
+
+    wrap.querySelector('[data-action="retry"]')?.addEventListener('click', () => {
+      DialogManager.close();
+      onRetry?.();
+    });
+
+    DialogManager.open(wrap);
+  }
+}
+
+export class LargeFileEditDialog {
+  static show({ fileSize = null, onConfirm = null } = {}) {
+    const sizeText = fileSize != null ? formatCompactBytes(fileSize) : 'large';
+    const title = 'Load Full File in Edit Mode?';
+    const desc = `Loading a ${sizeText} file in full may use significant memory. NanoCell can't guarantee all edit features behave safely.`;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'remote-dialog-wrap';
+    wrap.innerHTML = `
+      <div class="remote-dialog-panel" role="alertdialog" aria-label="${escapeHtml(title)}">
+        <h2 class="remote-dialog-title">${escapeHtml(title)}</h2>
+        <p class="remote-dialog-desc">${escapeHtml(desc)}</p>
+        <details class="large-load-details">
+          <summary>More</summary>
+          <p>For edits on very large files, we recommend dedicated big-data tools such as DuckDB, Polars, pandas, csvkit, or Miller (mlr).</p>
+        </details>
+        <label class="large-load-checkbox">
+          <input type="checkbox" data-field="dont-ask" />
+          <span>Don't ask again</span>
+        </label>
+        <div class="remote-dialog-actions">
+          <button type="button" class="remote-action-btn" data-action="cancel">Cancel</button>
+          <button type="button" class="remote-action-btn remote-action-primary" data-action="confirm">Load Full File in Edit Mode</button>
+        </div>
+      </div>
+    `;
+
+    const dontAskEl = wrap.querySelector('[data-field="dont-ask"]');
+    wrap.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
+      DialogManager.close();
+    });
+    wrap.querySelector('[data-action="confirm"]')?.addEventListener('click', () => {
+      if (dontAskEl?.checked) {
+        settings.skipLargeEditPrompt = true;
+      }
+      DialogManager.close();
+      onConfirm?.();
+    });
+
+    DialogManager.open(wrap);
+  }
+}

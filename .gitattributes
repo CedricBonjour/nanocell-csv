@@ -1,0 +1,12 @@
+# Auto-detect text files and normalize line endings to LF in Git
+* text=auto eol=lf
+
+# Explicitly mark binary assets
+*.png binary -eol
+*.webp binary -eol
+*.ico binary -eol
+*.ttf binary -eol
+*.woff binary -eol
+*.woff2 binary -eol
+*.zip binary -eol
+*.gz binary -eol

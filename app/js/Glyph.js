@@ -21,7 +21,7 @@ function getGlyphUrl(name) {
 
 export class Glyph extends HTMLElement {
   static get observedAttributes() {
-    return ['icon', 'variant', 'title', 'disabled'];
+    return ['icon', 'variant', 'title', 'disabled', 'checked'];
   }
 
   constructor(iconName = '', options = {}) {
@@ -35,6 +35,7 @@ export class Glyph extends HTMLElement {
       }
     }
     if (iconName) this.icon = iconName;
+    if (options.checked != null) this.toggleAttribute('checked', Boolean(options.checked));
     if (options.variant) this.variant = options.variant;
     if (options.size) this.size = options.size;
     if (options.title || options.label) this.label = options.title || options.label;
@@ -60,7 +61,10 @@ export class Glyph extends HTMLElement {
         e.stopPropagation();
         return;
       }
-      if (this.isToggle) {
+      if (this.variant === 'checkbox') {
+        this.checked = !this.checked;
+        this.onToggle?.(this.checked, e);
+      } else if (this.isToggle) {
         this.active = !this.active;
         this.onToggle?.(this.active, e);
       }
@@ -99,9 +103,18 @@ export class Glyph extends HTMLElement {
       this._applyIcon(newVal);
     } else if (name === 'variant' || name === 'disabled') {
       this._syncAccessibilityRole();
+    } else if (name === 'checked') {
+      if (this.variant === 'checkbox') this._syncCheckboxState();
     } else if (name === 'title' && newVal && this.getAttribute('aria-label') !== newVal) {
       this.setAttribute('aria-label', newVal);
     }
+  }
+
+  _syncCheckboxState() {
+    const isChecked = this.checked;
+    this.setAttribute('aria-checked', String(isChecked));
+    const iconName = isChecked ? 'checkbox_on' : 'checkbox_off';
+    if (this.icon !== iconName) this._applyIcon(iconName);
   }
 
   _syncAccessibilityRole() {
@@ -109,16 +122,24 @@ export class Glyph extends HTMLElement {
     if (v === 'static') {
       this.setAttribute('aria-hidden', 'true');
       this.removeAttribute('tabindex');
-    } else if (v === 'status') {
+      return;
+    }
+    if (v === 'status') {
       this.setAttribute('role', 'img');
       this.removeAttribute('tabindex');
-    } else if (this.disabled) {
-      if (!this.hasAttribute('role')) this.setAttribute('role', 'button');
+      return;
+    }
+    if (v === 'checkbox') {
+      this.setAttribute('role', 'checkbox');
+      this._syncCheckboxState();
+    } else if (!this.hasAttribute('role')) {
+      this.setAttribute('role', 'button');
+    }
+    if (this.disabled) {
       this.setAttribute('aria-disabled', 'true');
       if (this.getAttribute('tabindex') === '0') this.removeAttribute('tabindex');
     } else {
       this.removeAttribute('aria-disabled');
-      if (!this.hasAttribute('role')) this.setAttribute('role', 'button');
       if (!this.hasAttribute('tabindex')) {
         this.setAttribute('tabindex', this._explicitTabIndex ?? '0');
       }
@@ -153,7 +174,6 @@ export class Glyph extends HTMLElement {
   get label() { return this.getAttribute('title') || this.getAttribute('aria-label') || ''; }
   set label(text) {
     const str = String(text ?? '');
-    this.title = str;
     this.setAttribute('title', str);
     this.setAttribute('aria-label', str);
   }
@@ -169,6 +189,9 @@ export class Glyph extends HTMLElement {
       this.setAttribute('aria-pressed', String(isActive));
     }
   }
+
+  get checked() { return this.hasAttribute('checked'); }
+  set checked(val) { this.toggleAttribute('checked', Boolean(val)); }
 
   get expanded() { return this.hasAttribute('expanded'); }
   set expanded(val) { this.toggleAttribute('expanded', Boolean(val)); }

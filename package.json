@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vite-node test/run_all.ts",
+    "metrics": "vite-node test/appMetrics.ts",
     "generate:test": "vite-node test/generate_test_file.ts",
     "generate:testFiles": "vite-node test/generate_test_file.ts",
     "clean": "git clean -X -d -f"

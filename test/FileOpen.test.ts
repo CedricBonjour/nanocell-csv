@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import { loadCsv, loadCsvViewOnly, abortCsvRead } from '../app/js/csvWorker.js';
 import { getSheet, setSheet } from '../app/js/state.js';
-import { Dataframe, QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
+import { Dataframe, QUOTED_EMPTY_CELL, PREVIEW_GAP_CELL } from '../app/core/Dataframe.js';
 
 if (typeof globalThis.HTMLElement === 'undefined') {
   (globalThis as any).HTMLElement = class {
@@ -24,6 +24,7 @@ if (typeof globalThis.HTMLElement === 'undefined') {
     getAttribute() { return null; }
     hasAttribute() { return false; }
     removeAttribute() {}
+    toggleAttribute(_name: string, force?: boolean) { return Boolean(force); }
     addEventListener() {}
     removeEventListener() {}
     remove() {
@@ -1016,12 +1017,12 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     // Chunk 1: 2 rows (header + row 1)
     assert.deepStrictEqual(data[0], ['ID', 'Région', 'Statut']);
     assert.deepStrictEqual(data[1], ['1', 'Zürich_1', 'Vérifié_1']);
-    // Chunk 2: starts with '! [...] !' banner row followed by 2 sampled middle rows
-    assert.deepStrictEqual(data[2], ['! [...] !', '! [...] !', '! [...] !']);
+    // Chunk 2: starts with preview gap row followed by 2 sampled middle rows
+    assert.deepStrictEqual(data[2], [PREVIEW_GAP_CELL, PREVIEW_GAP_CELL, PREVIEW_GAP_CELL]);
     assert.strictEqual(data[3].length, 3);
     assert.ok(data[3][1].startsWith('Zürich_'));
-    // Chunk 3: starts with '! [...] !' banner row followed by last 2 rows (29 and 30)
-    assert.deepStrictEqual(data[5], ['! [...] !', '! [...] !', '! [...] !']);
+    // Chunk 3: starts with preview gap row followed by last 2 rows (29 and 30)
+    assert.deepStrictEqual(data[5], [PREVIEW_GAP_CELL, PREVIEW_GAP_CELL, PREVIEW_GAP_CELL]);
     assert.deepStrictEqual(data[6], ['29', 'Zürich_29', 'Vérifié_29']);
     assert.deepStrictEqual(data[7], ['30', 'Zürich_30', 'Vérifié_30']);
 

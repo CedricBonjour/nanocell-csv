@@ -1,0 +1,13 @@
+invoice_id,vendor,country,raw_amount,invoice_date
+INV-2026-01,Helvetia Cloud AG,CH,CHF 4'500.-,2026-03-01
+INV-2026-02,Parisian Tech SAS,FR,"€1.234,56",2026-03-04
+INV-2026-03,Stripe Atlas Inc.,US,"($3,200.50)",2026-03-07
+INV-2026-04,London Data Ltd,UK,"£2,340.50",2026-03-12
+INV-2026-05,Tokyo Compute KK,JP,"¥185,000",2026-03-15
+INV-2026-06,Bengaluru Labs,IN,"₹1,23,456.78",2026-03-19
+INV-2026-07,Berlin Analytics GmbH,DE,"(€1.420,00)",2026-03-22
+INV-2026-08,Toronto AI Corp,CA,"CA$ 4,800.00",2026-03-26
+INV-2026-09,Geneva Security SA,CH,SFr. 2'400.-,2026-04-02
+INV-2026-10,Nordic Metrics AB,SE,"kr. 12 500,00",2026-04-05
+INV-2026-11,Rio Commerce Ltda,BR,"R$ 3.450,00",2026-04-09
+INV-2026-12,Lyon SaaS SAS,FR,"15 400,50 EUR",2026-04-14

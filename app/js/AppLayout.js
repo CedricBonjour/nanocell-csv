@@ -7,10 +7,11 @@
 
 import { cycleFocus, escapeHtml, formatCellHtml, formatThousands, formatCompactBytes, copyToClipboard } from './utils.js';
 import { Glyph } from './Glyph.js';
+import { UiButton } from './Control.js';
 import './Menus.js';
 import { dom, getSheet, getCsvHandle, pwa, formatShortcut, settings, env } from './state.js';
 import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
-import { ACTION_BAR_SECTIONS, ACTION_BAR_ALWAYS_VISIBLE_MID, parseCellNumber, isNumeric } from '../core/catalog.js';
+import { ACTION_BAR_SECTIONS, parseCellNumber, isNumeric } from '../core/catalog.js';
 import { DialogManager, SettingDialog } from './Dialogs.js';
 import { Notification, triggerAppInstall } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
@@ -97,12 +98,23 @@ function initFooterEvents() {
   });
   lock.addEventListener('click', () => getSheet()?.unlock());
   if (dom.footer.filter) {
+    let filterClickTimer = null;
     dom.footer.filter.addEventListener('click', (e) => {
-      if (e.target.closest('.footer-filter-clear')) {
-        e.stopPropagation();
-        dom.filterPane?.clearAll?.();
+      if (e.detail === 0) {
+        dom.filterPane?.togglePause?.();
         return;
       }
+      clearTimeout(filterClickTimer);
+      if (e.detail >= 2) return;
+      filterClickTimer = setTimeout(() => {
+        filterClickTimer = null;
+        dom.filterPane?.togglePause?.();
+      }, 220);
+    });
+    dom.footer.filter.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      clearTimeout(filterClickTimer);
+      filterClickTimer = null;
       dom.filterPane?.open?.();
     });
   }
@@ -302,27 +314,21 @@ export function updateFooter(sheet = getSheet()) {
   }
 
   const filterStatus = dom.filterPane?.getStatus?.();
-  const showFilterPill = Boolean(filterStatus && (filterStatus.active || filterStatus.paused));
+  const hasFilters = Boolean(filterStatus && (filterStatus.active || filterStatus.paused));
   if (dom.filterBtn) {
-    dom.filterBtn.active = showFilterPill;
+    dom.filterBtn.active = hasFilters;
   }
   if (footer.filter) {
-    footer.filter.hidden = !showFilterPill;
-    footer.filter.classList.toggle('paused', Boolean(filterStatus?.paused));
-    if (showFilterPill) {
-      const labelText = filterStatus.paused
-        ? `Paused (${filterStatus.activeRuleCount})`
-        : String(filterStatus.activeRuleCount);
-      footer.filter.title = filterStatus.paused
-        ? `${filterStatus.activeRuleCount} paused filter${filterStatus.activeRuleCount === 1 ? '' : 's'} — click to open Filter pane`
-        : `${filterStatus.activeRuleCount} active filter${filterStatus.activeRuleCount === 1 ? '' : 's'} (${formatThousands(filterStatus.matchCount)} of ${formatThousands(filterStatus.totalDataRows)} rows) — click to open Filter pane`;
-      footer.filter.innerHTML = `
-        <ui-glyph icon="filter" variant="static" size="xs"></ui-glyph>
-        <span>${labelText}</span>
-        <ui-glyph icon="off" size="xs" variant="close" class="footer-filter-clear" title="Clear all filters"></ui-glyph>
-      `;
-    } else if (footer.filter.innerHTML) {
-      footer.filter.innerHTML = '';
+    footer.filter.hidden = !hasFilters;
+    const isFilterActive = Boolean(filterStatus?.active);
+    footer.filter.active = isFilterActive;
+    footer.filter.setAttribute('aria-pressed', String(isFilterActive));
+    if (hasFilters) {
+      const count = filterStatus.activeRuleCount;
+      const plural = count === 1 ? '' : 's';
+      footer.filter.label = filterStatus.paused
+        ? `${count} paused filter${plural} — click to activate, double-click to open Filter pane`
+        : `${count} active filter${plural} (${formatThousands(filterStatus.matchCount)} of ${formatThousands(filterStatus.totalDataRows)} rows) — click to pause, double-click to open Filter pane`;
     }
   }
 
@@ -380,7 +386,7 @@ export function updateFooter(sheet = getSheet()) {
 
   footer.lock.icon = lockIcon;
   footer.lock.label = lockTitle;
-  footer.lock.variant = isLocked ? 'warning' : 'status';
+  footer.lock.variant = isLocked ? 'warning' : 'static';
   updateFooterPreview(sheet);
   SideDrawerPane.active?.refresh?.();
 }
@@ -489,23 +495,23 @@ function updateFooterPreview(sheet = getSheet()) {
     actions.push(`<span class="footer-preview-source" title="Source domain: ${escapeHtml(info.sourceDomain)}">${escapeHtml(info.sourceDomain)}</span>`);
   }
   if (isInterrupted && safeDownloadUrl) {
-    actions.push(`<button type="button" class="footer-preview-btn" data-action="retry" title="Retry loading remote CSV"><ui-glyph icon="reload_file" variant="static" size="xs"></ui-glyph><span>Retry</span></button>`);
+    actions.push(`<ui-button icon="reload_file" size="sm" data-action="retry" title="Retry loading remote CSV">Retry</ui-button>`);
   }
   if (safeDownloadUrl) {
     const dlTitle = info.sourceDomain
       ? `Download full data file from ${info.sourceDomain}`
       : 'Download full data file';
-    actions.push(`<a class="footer-preview-btn footer-preview-download" href="${escapeHtml(safeDownloadUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(dlTitle)}"><ui-glyph icon="save" variant="static" size="xs"></ui-glyph><span>Download full file</span></a>`);
+    actions.push(`<ui-button icon="save" size="sm" href="${escapeHtml(safeDownloadUrl)}" target="_blank" title="${escapeHtml(dlTitle)}">Download full file</ui-button>`);
   } else if (!info.isRemote) {
-    actions.push(`<button type="button" class="footer-preview-btn" data-action="settings" title="Adjust editable file size limit and preview rows"><ui-glyph icon="settings" variant="static" size="xs"></ui-glyph><span>Settings</span></button>`);
-    actions.push(`<button type="button" class="footer-preview-btn footer-preview-primary" data-action="load-full" title="Stream full file from disk in Read-Only mode"><ui-glyph icon="save" variant="static" size="xs"></ui-glyph><span>Load Full File</span></button>`);
+    actions.push(`<ui-button icon="settings" size="sm" data-action="settings" title="Adjust editable file size limit and preview rows">Settings</ui-button>`);
+    actions.push(`<ui-button icon="save" size="sm" data-action="load-full" title="Stream full file from disk in Read-Only mode">Load Full File</ui-button>`);
   }
 
   el.classList.toggle('is-interrupted', isInterrupted);
   el.innerHTML = `
     <div class="footer-preview-main">
       <span class="footer-preview-badge" title="${isInterrupted ? 'Incomplete load (connection interrupted)' : 'Partial file preview (View-Only)'}">
-        <ui-glyph icon="lock" variant="static" size="xs"></ui-glyph>
+        <ui-glyph icon="lock" variant="static"></ui-glyph>
         <span class="footer-preview-size">${escapeHtml(sizeLabel)}</span>
       </span>
       <span class="footer-preview-text">${escapeHtml(summaryText)}</span>
@@ -523,9 +529,7 @@ function buildMenu(commands) {
       const command = commands[itemId];
       const shortcut = formatShortcut(command);
       const label = command.label || command.description || itemId;
-      const isMidOnly = cls === 'header-center' && !ACTION_BAR_ALWAYS_VISIBLE_MID.has(itemId);
       const glyph = new Glyph(command.icon || itemId, {
-        cls: isMidOnly ? 'header-mid' : '',
         title: shortcut ? `${label} (${shortcut})` : label,
         onClick: () => command.run(),
       });
@@ -536,12 +540,14 @@ function buildMenu(commands) {
     return el;
   });
 
-  const installBtn = document.createElement('button');
   const installTitle = env.isMobile ? 'Install App' : 'Install Desktop App';
-  installBtn.type = 'button';
-  installBtn.id = 'menu-install-btn';
-  installBtn.className = 'menu-install-btn';
-  installBtn.title = installTitle;
+  const installBtn = new UiButton('', {
+    id: 'menu-install-btn',
+    cls: 'menu-install-btn',
+    size: 'sm',
+    title: installTitle,
+    onClick: () => triggerAppInstall(),
+  });
   installBtn.setAttribute('aria-label', installTitle);
   installBtn.innerHTML = `
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -551,7 +557,6 @@ function buildMenu(commands) {
     </svg>
     <span>Install</span>
   `;
-  installBtn.addEventListener('click', () => triggerAppInstall());
   pwa.subscribe((state) => { installBtn.hidden = !state.canInstall; });
   sectionEls[2].appendChild(installBtn);
 }

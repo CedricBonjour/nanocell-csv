@@ -228,7 +228,7 @@ function onKeyDown(event) {
     return;
   }
   if (inInput) return;
-  if (!ctrlDown && !alt && activeEl?.closest('ui-list, ui-num, ui-bool, ui-tags, ui-glyph, button, select, a[href]')) {
+  if (!ctrlDown && !alt && activeEl?.closest('ui-list, ui-num, ui-tabs, ui-button, ui-glyph, button, select, a[href]')) {
     return;
   }
 

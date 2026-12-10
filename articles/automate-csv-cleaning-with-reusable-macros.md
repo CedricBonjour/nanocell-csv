@@ -21,7 +21,7 @@ faq:
   - q: "Can I undo an entire multi-step macro run?"
     a: "Yes. Every Multi-Step Macro executes atomically—pressing Ctrl+Z once reverts the entire macro pipeline cleanly."
   - q: "Are custom macros saved locally?"
-    a: "Yes. Custom macros and pinned cleaning rules are saved locally in your browser/app storage with zero cloud sync or telemetry."
+    a: "Yes. Custom macros are saved locally in your browser/app storage with zero cloud sync or telemetry."
 ---
 # How to Automate Recurring CSV Cleanup with Reusable Macros
 

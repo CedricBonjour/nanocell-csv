@@ -12,8 +12,6 @@ import {
   COMMA_REPLACEMENTS,
   BOOLEAN_FORMATS,
   DEFAULT_MACROS,
-  VALIDATION_RULE_DEFS,
-  formatRuleLabel,
 } from '../core/catalog.js';
 
 let activeSheet = null;
@@ -62,7 +60,6 @@ export const dom = {};
  * @property {boolean} copyIncludeHeaders
  * @property {string} commaReplacement
  * @property {string} booleanFormat
- * @property {string[]} pinnedValidations
  * @property {Array<{ id: string, title: string, description: string, steps: string[] }>} macros
  * @property {boolean} hideCompatNotice
  */
@@ -81,18 +78,12 @@ function cloneArrayValue(arr) {
 
 function coerceSettingValue(val, defaultVal) {
   if (Array.isArray(defaultVal)) {
-    const isObjectArray = defaultVal.length > 0 && typeof defaultVal[0] === 'object' && defaultVal[0] !== null;
-    if (Array.isArray(val)) {
-      return isObjectArray ? cloneArrayValue(val) : val.map(String);
-    }
+    if (Array.isArray(val)) return cloneArrayValue(val);
     if (typeof val === 'string' && val.trim()) {
       try {
         const parsed = JSON.parse(val);
-        if (Array.isArray(parsed)) {
-          return isObjectArray ? cloneArrayValue(parsed) : parsed.map(String);
-        }
+        if (Array.isArray(parsed)) return cloneArrayValue(parsed);
       } catch {}
-      if (!isObjectArray) return val.split(',').map(s => s.trim()).filter(Boolean);
     }
     return cloneArrayValue(defaultVal);
   }
@@ -253,15 +244,8 @@ Setting.list = [
   { key: 'copyIncludeHeaders', defaultValue: false, name: 'Always include header/title row of selected cells' },
 
   { title: 'Macros' },
-  { key: 'booleanFormat', defaultValue: 'true/false', name: 'Boolean target format', list: [...BOOLEAN_FORMATS], onChange: () => {
-    globalThis.document?.querySelectorAll('ui-tags').forEach(el => el.render());
-    refreshMacroPane();
-  } },
-  { key: 'commaReplacement', defaultValue: '-', name: 'Text comma replacement character', list: [...COMMA_REPLACEMENTS], onChange: () => {
-    globalThis.document?.querySelectorAll('ui-tags').forEach(el => el.render());
-    refreshMacroPane();
-  } },
-  { key: 'pinnedValidations', defaultValue: [], name: 'Pinned single-step macros', tags: VALIDATION_RULE_DEFS.map(r => ({ value: r.id, get label() { return formatRuleLabel(r, { booleanFormat: settings.booleanFormat, commaReplacement: settings.commaReplacement }); } })), onChange: refreshMacroPane },
+  { key: 'booleanFormat', defaultValue: 'true/false', name: 'Boolean target format', list: [...BOOLEAN_FORMATS], onChange: refreshMacroPane },
+  { key: 'commaReplacement', defaultValue: '-', name: 'Text comma replacement character', list: [...COMMA_REPLACEMENTS], onChange: refreshMacroPane },
   { key: 'macros', defaultValue: DEFAULT_MACROS, hidden: true, preserveOnReset: true, onChange: refreshMacroPane },
   { key: 'hideCompatNotice', defaultValue: false, hidden: true },
   { key: 'skipLargeEditPrompt', defaultValue: false, hidden: true },

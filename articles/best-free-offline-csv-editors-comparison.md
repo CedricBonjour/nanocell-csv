@@ -19,7 +19,7 @@ faq:
   - q: "Which tool is best for editing a 5 GB CSV file in place?"
     a: "For full read-write editing of multi-gigabyte CSVs, native disk-streaming C++ editors like Tablecruncher or EmEditor are purpose-built. For instant O(1) previewing plus on-demand Read-Only full-file disk streaming without loading gigabytes into RAM (and full editing with background chunked saves under the editable threshold), NanoCell CSV opens 5 GB+ files in milliseconds."
   - q: "Is NanoCell CSV completely free?"
-    a: "NanoCell CSV is source-available under PolyForm Strict 1.0.0: free for personal, academic, nonprofit, research, and public-sector use. Commercial workplace use by for-profit companies requires a commercial license."
+    a: "NanoCell CSV is source-available under PolyForm Strict 1.0.0 with additional commercial permissions: free for personal, educational, nonprofit, public research, and government use. For commercial or workplace use, start with a free 30-day workplace evaluation (no sign-up or prior approval needed), then send a good-faith notification to nanocell.csv@gmail.com explaining your organization, team size, and use case—until you get an answer, you can keep using NanoCell for free (internally, within the use case described), and if relevant for your scale, we'll get back to you with a fair offer."
   - q: "Can I use NanoCell CSV without installing any software?"
     a: "Yes. Unlike traditional desktop-only CSV editors, NanoCell runs full-featured directly in your browser tab or installs as an offline Desktop PWA without administrator privileges."
 ---
@@ -39,7 +39,7 @@ Here is how the leading offline and local-first tools compare in practice.
 
 | Editor | Verbatim Text | Large Files (1 GB+) | Platform & License |
 | :--- | :--- | :--- | :--- |
-| **NanoCell CSV** | **Yes** (100% raw text) | **Instant `O(1)` preview + full-file disk streaming** (Read-Only); background chunked save | Web / Win / macOS / Linux (**zero-admin PWA** + MS Store); source-available (free noncommercial; paid commercial) |
+| **NanoCell CSV** | **Yes** (100% raw text) | **Instant `O(1)` preview + full-file disk streaming** (Read-Only); background chunked save | Web / Win / macOS / Linux (**zero-admin PWA** + MS Store); source-available (free noncommercial; 30-day workplace eval + good-faith notice) |
 | **Microsoft Excel** | **No** (auto-casts) | **1,048,576 row limit** | Win / macOS / Web; paid Microsoft 365 |
 | **LibreOffice Calc** | **Partial** (import dialog) | **1,048,576 row limit** | Win / macOS / Linux; free open source (MPL-2.0) |
 | **Modern CSV** | **Yes** | Fast read-only (Pro gated) | Win / macOS / Linux; freemium + Pro |

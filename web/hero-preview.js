@@ -5,7 +5,6 @@ import { formatShortcut, env } from '../app/js/platform.js';
 import {
   THEMES,
   ACTION_BAR_SECTIONS,
-  ACTION_BAR_ALWAYS_VISIBLE_MID,
   buildCommandCatalog,
   classifyCell,
 } from '../app/core/catalog.js';
@@ -174,9 +173,7 @@ function buildHeader() {
       const cmd = COMMAND_CATALOG[itemId];
       const shortcut = formatShortcut(cmd);
       const label = cmd?.label || cmd?.description || itemId;
-      const isMidOnly = cls === 'header-center' && !ACTION_BAR_ALWAYS_VISIBLE_MID.has(itemId);
       sectionEl.appendChild(new Glyph(cmd?.icon || itemId, {
-        cls: isMidOnly ? 'header-mid' : '',
         title: shortcut ? `${label} (${shortcut})` : label,
       }));
     }

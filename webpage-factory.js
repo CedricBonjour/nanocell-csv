@@ -901,6 +901,10 @@ export function buildWebpages(defaults = {}) {
   if (existsSync(p('dist/web/articles.html'))) {
     renameSync(p('dist/web/articles.html'), p('dist/articles.html'));
   }
+  if (existsSync(p('dist/web/brand.html'))) {
+    mkdirSync(p('dist/brand'), { recursive: true });
+    renameSync(p('dist/web/brand.html'), p('dist/brand/index.html'));
+  }
   rmSync(p('dist/web'), { recursive: true, force: true });
   writeFileSync(p('dist/terms_of_use_and_license.html'), renderTermsHtml(defaults), 'utf-8');
 

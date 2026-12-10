@@ -425,7 +425,18 @@ export function createRecentFilesStore(options = {}) {
     return { removedCount: toRemove.length, keptPinnedCount };
   }
 
-  async function clearAll() {
+  async function clearAll({ includePinned = true } = {}) {
+    if (!includePinned) {
+      const existing = await idbGetAll();
+      const toRemove = existing.filter((e) => !e.pinned);
+      const keptPinnedCount = existing.length - toRemove.length;
+      if (toRemove.length > 0) {
+        await idbDeleteMany(toRemove.map((e) => e.id));
+        notifyAll();
+      }
+      return { removedCount: toRemove.length, keptPinnedCount };
+    }
+
     const db = await openDb();
     if (!db) {
       const removedCount = memoryFallback.size;
@@ -433,10 +444,10 @@ export function createRecentFilesStore(options = {}) {
         memoryFallback.clear();
         notifyAll();
       }
-      return { removedCount };
+      return { removedCount, keptPinnedCount: 0 };
     }
     const existing = await idbGetAll();
-    if (existing.length === 0) return { removedCount: 0 };
+    if (existing.length === 0) return { removedCount: 0, keptPinnedCount: 0 };
     const ok = await new Promise((resolve) => {
       try {
         const tx = db.transaction(RECENT_STORE_NAME, 'readwrite');
@@ -449,7 +460,7 @@ export function createRecentFilesStore(options = {}) {
       }
     });
     if (ok) notifyAll();
-    return { removedCount: ok ? existing.length : 0 };
+    return { removedCount: ok ? existing.length : 0, keptPinnedCount: 0 };
   }
 
   function subscribe(listener) {

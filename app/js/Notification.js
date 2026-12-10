@@ -25,7 +25,6 @@ export class Notification extends HTMLElement {
       this.dontShowGlyph = new Glyph('', {
         variant: 'checkbox',
         checked: Boolean(options.dontShowAgain),
-        size: 'xs',
         cls: 'ui-toast-check-glyph',
         title: labelText,
         onToggle: (checked) => options.onDontShowAgain(checked),
@@ -41,7 +40,7 @@ export class Notification extends HTMLElement {
     }
 
     this.closeBtn = new Glyph('off', {
-      variant: 'close',
+      variant: 'reject',
       title: this.hasButtons ? (options.cancelText || 'Cancel') : 'Dismiss notification',
       onClick: () => (this.hasButtons ? this.resolve(false) : this.dismiss()),
     });

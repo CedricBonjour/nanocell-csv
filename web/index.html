@@ -84,7 +84,8 @@
         "offers": {
           "@type": "Offer",
           "price": "0",
-          "priceCurrency": "USD"
+          "priceCurrency": "USD",
+          "description": "Free for personal, educational, nonprofit, public research, and government use; free 30-day workplace evaluation and good-faith notification commercial licensing for businesses"
         },
         "featureList": [
           "Instant O(1) preview, disk-backed full-file streaming, and off-thread chunked saving for multi-gigabyte CSV and TSV files",
@@ -144,7 +145,7 @@
             "name": "My colleagues keep messing up company CSV files — how can NanoCell help?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Set NanoCell as the default app for .csv and .tsv files across your company (via Microsoft Store, winget install 9NCS78MC780R, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell protects files with verbatim plain-text editing (preserving leading zeros, dates, IDs, and original encoding/delimiter/EOL), optional Open in read-only mode to prevent accidental edits, visual warnings on non-compliant delimiters/quotes/newlines, Save-Strict mode to abort saves when cells contain delimiters, quotes, or line breaks, Always force save with defaults to standardize team exports, and 100% local offline execution so sensitive data never leaves the machine."
+              "text": "Set NanoCell as the default app for .csv and .tsv files across your company (via Microsoft Store, winget install 9NCS78MC780R, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell protects files with verbatim plain-text editing (preserving leading zeros, dates, IDs, and original encoding/delimiter/EOL), optional Open in read-only mode to prevent accidental edits, visual warnings on non-compliant delimiters/quotes/newlines, Save-Strict mode to abort saves when cells contain delimiters, quotes, or line breaks, Always force save with defaults to standardize team exports, and 100% local offline execution so sensitive data never leaves the machine. Start with the free 30-day workplace evaluation (no sign-up or prior approval needed), then send a good-faith notification to nanocell.csv@gmail.com explaining your organization, team size, and use case—until you get an answer, you can keep using NanoCell for free (internally, within the use case described), and if relevant for your scale, we'll get back to you with a fair offer to work out a commercial agreement."
             }
           },
           {
@@ -152,7 +153,7 @@
             "name": "Is NanoCell open source? Can I use it for free? I don't understand the license.",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "NanoCell is source-available rather than OSI open source—its full source code is public on GitHub under the PolyForm Strict License 1.0.0. In plain English: it is free for personal, academic, nonprofit, research, and public-sector use; you can audit the code and submit bug fixes or pull requests on GitHub, but you cannot redistribute copies or publish modified derivatives; and for-profit businesses using NanoCell for commercial operations require a commercial license (contact nanocell.csv@gmail.com for team licensing or a 30-day workplace evaluation)."
+              "text": "NanoCell is source-available rather than OSI open source—its full source code is public on GitHub under the PolyForm Strict License 1.0.0 with additional commercial permissions in the Terms & License. In non-legal terms: it is free for personal, educational, nonprofit, public research, and government use; you can audit the code and submit bug fixes or pull requests on GitHub, but you cannot redistribute copies or publish modified derivatives. For commercial or workplace use: (1) start with the free 30-day workplace evaluation (no sign-up or prior approval needed); (2) send a good-faith notification to nanocell.csv@gmail.com explaining your organization, team size, and use case; (3) until you get an answer, you can keep using NanoCell for free (internally, within the use case described); and (4) if relevant for your scale, we'll get back to you with a fair offer to work out a commercial agreement."
             }
           }
         ]
@@ -305,7 +306,6 @@
             <h3>One-Click Data Cleaning Transformations</h3>
             <ul>
               <li>Preview exact <code>old &rarr; new</code> diffs before validation</li>
-              <li>Pin most used transformations</li>
               <li>Combine items to build your custom, multi-step cleanup macros</li>
             </ul>
           </div>
@@ -496,7 +496,7 @@
             <div class="faq-question">My colleagues keep messing up company CSV files — how can NanoCell help?</div>
             <div class="faq-body">
               <div class="faq-body-inner">
-                <p>Set NanoCell as the default app for <code>.csv</code> and <code>.tsv</code> files across your company (via the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>, <code>winget install 9NCS78MC780R</code>, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell adds built-in guardrails: <strong>verbatim plain-text editing</strong> (preserving leading zeros, dates, IDs, and original dialect), <strong>Open in read-only mode</strong> to prevent accidental edits, <strong>visual warnings</strong> on cells with stray delimiters, quotes, or line breaks, <strong>Save-Strict</strong> mode to abort saves when cells contain delimiters, quotes, or line breaks, <strong>Always force save with defaults</strong> to enforce a standard company encoding/delimiter/EOL, and <strong>100% local offline</strong> execution so sensitive files never leave the machine. Read our <a href="/article/stop-colleagues-corrupting-csv-files.html">team CSV guardrails guide</a>.</p>
+                <p>Set NanoCell as the default app for <code>.csv</code> and <code>.tsv</code> files across your company (via the <a href="https://apps.microsoft.com/detail/9NCS78MC780R" target="_blank" rel="noopener">Microsoft Store</a>, <code>winget install 9NCS78MC780R</code>, or browser PWA) so double-clicking a file stops routing through Excel. NanoCell adds built-in guardrails: <strong>verbatim plain-text editing</strong> (preserving leading zeros, dates, IDs, and original dialect), <strong>Open in read-only mode</strong> to prevent accidental edits, <strong>visual warnings</strong> on cells with stray delimiters, quotes, or line breaks, <strong>Save-Strict</strong> mode to abort saves when cells contain delimiters, quotes, or line breaks, <strong>Always force save with defaults</strong> to enforce a standard company encoding/delimiter/EOL, and <strong>100% local offline</strong> execution so sensitive files never leave the machine. Start with the free <strong>30-day workplace evaluation</strong> (no sign-up or prior approval needed), then send a <strong>good-faith notification</strong> to <a href="mailto:nanocell.csv@gmail.com">nanocell.csv@gmail.com</a> explaining your organization, team size, and use case—until you get an answer, you can <strong>keep using NanoCell for free</strong> (internally, within the use case described), and <strong>if relevant for your scale, we'll get back to you with a fair offer</strong> to work out a commercial agreement. Read our <a href="/article/stop-colleagues-corrupting-csv-files.html">team CSV guardrails guide</a>.</p>
               </div>
             </div>
           </div>
@@ -505,7 +505,7 @@
             <div class="faq-question">Is NanoCell open source? Can I use it for free? I don't understand the license.</div>
             <div class="faq-body">
               <div class="faq-body-inner">
-                <p>NanoCell is <strong>source-available</strong> (not OSI open source)—its full source code is public on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> under the <strong>PolyForm Strict License 1.0.0</strong>. In plain English: it is <strong>free</strong> for personal, academic, nonprofit, public research, and government use; you can audit the code and fork on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> solely to submit fixes or pull requests, but you may not redistribute copies or ship modified derivatives; and <strong>for-profit businesses</strong> using NanoCell for commercial operations need a commercial license (contact <a href="mailto:nanocell.csv@gmail.com">nanocell.csv@gmail.com</a> for team seats or a 30-day workplace evaluation). Read the full <a href="/terms_of_use_and_license.html">Terms &amp; License</a>.</p>
+                <p>NanoCell is <strong>source-available</strong> (not OSI open source)—its full source code is public on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> under the <strong>PolyForm Strict License 1.0.0</strong> with additional commercial permissions in the <a href="/terms_of_use_and_license.html">Terms &amp; License</a>. In non-legal terms: it is <strong>free</strong> for personal, educational, nonprofit, public research, and government use; you can audit the code and fork on <a href="https://github.com/CedricBonjour/nanocell-csv" target="_blank" rel="noopener">GitHub</a> solely to submit fixes or pull requests, but you may not redistribute copies or ship modified derivatives. For <strong>commercial / workplace use</strong>: (1) start with the free <strong>30-day workplace evaluation</strong> (no sign-up or prior approval needed); (2) send a <strong>good-faith notification</strong> to <a href="mailto:nanocell.csv@gmail.com">nanocell.csv@gmail.com</a> explaining your organization, team size, and use case; (3) until you get an answer, you can <strong>keep using NanoCell for free</strong> (internally, within the use case described); and (4) <strong>if relevant for your scale, we'll get back to you with a fair offer</strong> to work out a commercial agreement.</p>
               </div>
             </div>
           </div>

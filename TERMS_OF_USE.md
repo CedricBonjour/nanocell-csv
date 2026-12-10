@@ -4,11 +4,17 @@ Welcome to NanoCell CSV! These Terms of Use ("Terms") govern your access to the 
 
 ### I - Software License & Commercial Licensing
 
-The Software is licensed under the **[PolyForm Strict License 1.0.0](https://polyformproject.org/licenses/strict/1.0.0)** (included in full below), which governs your copyright and patent permissions in the Software:
+The Software is licensed under the **[PolyForm Strict License 1.0.0](https://polyformproject.org/licenses/strict/1.0.0)** (included in full below):
 
-- **Free Noncommercial, Academic, Nonprofit & Public-Sector Use:** Free for personal use, study, public research, educational institutions, charitable organizations, public research organizations, public health/safety or environmental organizations, and government institutions.
-- **No Redistribution or Derivative Works:** You may not redistribute copies of the Software or make or distribute modified versions or derivative works.
-- **Commercial Workplace Licensing:** Use by or on behalf of for-profit businesses for commercial operations requires a separate commercial license. For commercial workplace seats, team licensing, OEM inquiries, or a 30-day workplace evaluation, contact **nanocell.csv@gmail.com**.
+- **Free Noncommercial, Academic, Nonprofit & Public-Sector Use:** Free for personal use, study, public research, educational institutions, charitable organizations, public research organizations, public health/safety or environmental organizations, and government institutions under the PolyForm Strict License 1.0.0.
+- **No Redistribution or Derivative Works:** You may not redistribute copies of the Software or make or distribute modified versions or derivative works without explicit written permission.
+
+Separate from and in addition to that license, Cedric Bonjour expressly grants the following limited permissions, which govern commercial evaluation and good-faith notification use (subject to the disclaimers and limitations in these Terms):
+
+- **30-Day Commercial Workplace Evaluation (Additional Permission):** For-profit businesses and commercial organizations are expressly granted a free, non-transferable, internal-use-only license to evaluate the Software in the workplace for up to **30 calendar days** without prior approval.
+- **Good-Faith Notification & Provisional Continued Use (Additional Permission):** Before the 30-day evaluation ends, send a **good-faith notification** to **nanocell.csv@gmail.com** from a valid work email honestly describing your organization, approximate number of users, and intended internal use case. From the time you send that good-faith notification, you are expressly permitted to continue using the Software internally for free **strictly within the use case and scope described** for as long as Cedric Bonjour has not replied.
+- **Commercial Agreement & Scope Changes:** If Cedric Bonjour responds to propose a commercial agreement tailored to your use case, you have **30 calendar days** from that response to enter into an agreement or discontinue commercial use. Any material expansion in user count or use case requires a new good-faith notification.
+- **Exclusions:** Neither the 30-day evaluation nor provisional continued use grants any right to redistribute, resell, white-label, embed in a SaaS/OEM product, or distribute modified/derivative works—all of which require a separate signed written agreement.
 
 ### II - Acceptable Use & Trademarks
 

@@ -64,9 +64,14 @@ const devServerRoutingPlugin = () => ({
         res.end();
         return;
       }
-      if (url === '/brand') {
+      if (url === '/brand' || url === '/brand.html') {
         res.writeHead(302, { Location: '/brand/' + query });
         res.end();
+        return;
+      }
+      if (url === '/brand/' || url === '/brand/index.html') {
+        req.url = '/web/brand.html' + query;
+        next();
         return;
       }
       if (serveWebpageDev(url, res, pageDefaults)) return;
@@ -86,7 +91,7 @@ const htmlVersionPlugin = () => ({
   name: 'html-version-transform',
   transformIndexHtml(html, ctx) {
     const file = (ctx?.filename || '').replace(/\\/g, '/');
-    const active = file.endsWith('/brand/index.html') ? 'brand'
+    const active = file.endsWith('/web/brand.html') ? 'brand'
       : file.endsWith('/web/articles.html') ? 'articles'
       : 'article';
     return html
@@ -126,7 +131,7 @@ export default defineConfig(({ command }) => ({
         // Points to index.html inside the app folder (/app/)
         app: p('app/index.html'),
         // Points to official brand page (/brand/)
-        brand: p('brand/index.html')
+        brand: p('web/brand.html')
       }
     }
   },

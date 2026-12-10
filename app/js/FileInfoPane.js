@@ -5,8 +5,8 @@
 
 import { getSheet, getCsvHandle, settings, env, formatShortcut } from './state.js';
 import { copyToClipboard, defineEl, escapeHtml, formatCompactBytes } from './utils.js';
-import './Glyph.js';
-import { BoolInput, ListInput, NumInput } from './Control.js';
+import { Glyph } from './Glyph.js';
+import { ListInput, NumInput } from './Control.js';
 import { Notification } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
 import {
@@ -59,8 +59,9 @@ function buildToggleableInfoRow(labelText, controlEl, isEditableFn) {
   row.append(label, valueEl, controlEl);
 
   row.addEventListener('click', (e) => {
-    if (isEditableFn() && !controlEl.disabled && controlEl.focus && !controlEl.contains(e.target)) {
-      controlEl.focus();
+    if (isEditableFn() && !controlEl.disabled && !controlEl.contains(e.target)) {
+      controlEl.focus?.();
+      if (controlEl.variant === 'checkbox') controlEl.click();
     }
   });
 
@@ -133,28 +134,13 @@ export class FileInfoPane extends SideDrawerPane {
       </div>
       <div class="drawer-actions" hidden>
         <div class="drawer-btn-row">
-          <button type="button" class="drawer-btn" data-action="reparse" title="Reload and re-parse file using current Encoding and Delimiter">
-            <ui-glyph icon="reload_file" variant="static" size="xs"></ui-glyph>
-            <span>Reload</span>
-          </button>
-          <button type="button" class="drawer-btn" hidden data-action="copy-link" title="Copy shareable NanoCell ?link= URL">
-            <ui-glyph icon="copy" variant="static" size="xs"></ui-glyph>
-            <span>Copy Link</span>
-          </button>
-          <button type="button" class="drawer-btn" hidden data-action="share" title="Share file via native OS share sheet">
-            <ui-glyph icon="open" variant="static" size="xs"></ui-glyph>
-            <span>Share</span>
-          </button>
+          <ui-button icon="reload_file" data-action="reparse" title="Reload and re-parse file using current Encoding and Delimiter">Reload</ui-button>
+          <ui-button icon="copy" hidden data-action="copy-link" title="Copy shareable NanoCell ?link= URL">Copy Link</ui-button>
+          <ui-button icon="share" hidden data-action="share" title="Share file via native OS share sheet">Share</ui-button>
         </div>
         <div class="drawer-btn-row">
-          <button type="button" class="drawer-btn" data-action="set-defaults" title="Set Read &amp; Write Settings to global defaults (does not save)">
-            <ui-glyph icon="reset_settings" variant="static" size="xs"></ui-glyph>
-            <span>Set defaults</span>
-          </button>
-          <button type="button" class="drawer-btn" data-action="save">
-            <ui-glyph icon="save" variant="static" size="xs"></ui-glyph>
-            <span>Save</span>
-          </button>
+          <ui-button icon="reset_settings" data-action="set-defaults" title="Set Read &amp; Write Settings to global defaults (does not save)">Set defaults</ui-button>
+          <ui-button icon="save" data-action="save">Save</ui-button>
         </div>
       </div>
     `;
@@ -182,11 +168,31 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.encodingInput = new ListInput([...ENCODING_OPTIONS]);
     this.delimiterInput = new ListInput([...DELIMITER_OPTIONS]);
-    this.hasHeaderInput = new BoolInput(false);
+    this.hasHeaderInput = new Glyph('', {
+      variant: 'checkbox',
+      title: 'Header Row',
+      onToggle: (checked) => {
+        const sheet = getSheet();
+        if (sheet) sheet.setHasHeader(checked);
+        else getCsvHandle()?.setHasHeader?.(checked);
+      },
+    });
     this.eolInput = new ListInput([...EOL_OPTIONS]);
-    this.bomInput = new BoolInput(false);
+    this.bomInput = new Glyph('', {
+      variant: 'checkbox',
+      title: 'Byte Order Mark (BOM)',
+      onToggle: (checked) => {
+        getCsvHandle()?.updateDialect({ hasBom: checked });
+      },
+    });
     this.fixedWidthInput = new NumInput(0, 0, 100);
-    this.strictInput = new BoolInput(false);
+    this.strictInput = new Glyph('', {
+      variant: 'checkbox',
+      title: 'Save-Strict',
+      onToggle: (checked) => {
+        getCsvHandle()?.updateDialect({ isStrict: checked });
+      },
+    });
 
     this.encodingRow = buildToggleableInfoRow('Encoding', this.encodingInput, isEditable);
     this.delimiterRow = buildToggleableInfoRow('Delimiter', this.delimiterInput, isEditable);
@@ -219,23 +225,11 @@ export class FileInfoPane extends SideDrawerPane {
     this.delimiterInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ delimiter: this.delimiterInput.value });
     });
-    this.hasHeaderInput.addEventListener('change', () => {
-      const next = Boolean(this.hasHeaderInput.value);
-      const sheet = getSheet();
-      if (sheet) sheet.setHasHeader(next);
-      else getCsvHandle()?.setHasHeader?.(next);
-    });
     this.eolInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ lineTerminator: this.eolInput.value });
     });
-    this.bomInput.addEventListener('change', () => {
-      getCsvHandle()?.updateDialect({ hasBom: this.bomInput.value });
-    });
     this.fixedWidthInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ fixedWidth: this.fixedWidthInput.value });
-    });
-    this.strictInput.addEventListener('change', () => {
-      getCsvHandle()?.updateDialect({ isStrict: this.strictInput.value });
     });
 
     this.nameRow.addEventListener('click', () => {
@@ -446,13 +440,13 @@ export class FileInfoPane extends SideDrawerPane {
     // Update interactive controls
     this.encodingInput.value = dialect.encoding;
     this.delimiterInput.value = formatDelimiterOption(dialect.delimiter);
-    this.hasHeaderInput.value = hasHeaderVal;
+    this.hasHeaderInput.checked = hasHeaderVal;
     this.eolInput.value = eolOpt;
     this.bomInput.disabled = !bomSupported;
-    this.bomInput.value = bomValue;
+    this.bomInput.checked = bomValue;
     this.bomRow.row.title = bomSupported ? '' : 'BOM is only supported for UTF-8 and UTF-16 encodings';
     this.fixedWidthInput.value = fixedWidthVal;
-    this.strictInput.value = strictVal;
+    this.strictInput.checked = strictVal;
 
     const forceDefault = Boolean(settings.forceDefaultSave);
     const notes = [];

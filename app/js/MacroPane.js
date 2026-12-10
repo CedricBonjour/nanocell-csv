@@ -7,6 +7,7 @@
 import { getSheet, settings, formatShortcut } from './state.js';
 import { defineEl, escapeHtml, clamp } from './utils.js';
 import './Glyph.js';
+import './Control.js';
 import { renderRuleCardsHtml as buildRuleCardsHtml } from './Menus.js';
 import { Notification } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
@@ -54,7 +55,6 @@ function getValidationOptions(extra) {
 
 function renderRuleCardsHtml(showDesc = true) {
   return buildRuleCardsHtml(VALIDATION_RULES, {
-    pinnedIds: settings.pinnedValidations,
     ruleOptions: getValidationOptions(),
     showArrow: true,
     showDesc,
@@ -123,7 +123,7 @@ export class MacroPane extends SideDrawerPane {
           <div class="drawer-section" data-section="multi">
             <div class="drawer-section-header">
               <span class="drawer-label">Multi-Step</span>
-              <ui-glyph icon="add" size="xs" class="macro-add-btn" title="New multi-step macro"></ui-glyph>
+              <ui-glyph icon="add" class="macro-add-btn" title="New multi-step macro"></ui-glyph>
             </div>
             <div class="validation-rules-view" id="macro-list-view"></div>
           </div>
@@ -145,10 +145,7 @@ export class MacroPane extends SideDrawerPane {
           </div>
           <div class="drawer-section-header">
             <span class="drawer-label">Steps</span>
-            <button type="button" class="drawer-btn-sm macro-add-step-btn">
-              <ui-glyph icon="add" variant="static" size="xs"></ui-glyph>
-              <span>Add Step</span>
-            </button>
+            <ui-button icon="add" size="sm" class="macro-add-step-btn">Add Step</ui-button>
           </div>
           <div class="validation-columns-view macro-steps-list"></div>
         </div>
@@ -902,13 +899,13 @@ export class MacroPane extends SideDrawerPane {
         <div class="validation-col-card macro-step-card" draggable="true" data-step-idx="${stepIdx}">
           <div class="validation-col-info">
             <span class="ui-badge">${stepIdx + 1}</span>
-            <ui-glyph icon="${icon}" variant="static" size="sm"></ui-glyph>
+            <ui-glyph icon="${icon}" variant="static"></ui-glyph>
             <span class="validation-rule-title truncate">${escapeHtml(label)}</span>
           </div>
           <div class="btn-group">
-            <ui-glyph icon="arrow_up" size="sm" class="step-up-btn" title="Move step up" data-step-idx="${stepIdx}" ${stepIdx === 0 ? 'disabled' : ''}></ui-glyph>
-            <ui-glyph icon="arrow_down" size="sm" class="step-down-btn" title="Move step down" data-step-idx="${stepIdx}" ${stepIdx === steps.length - 1 ? 'disabled' : ''}></ui-glyph>
-            <ui-glyph icon="bin" size="sm" variant="reject" class="step-del-btn" title="Remove step" data-step-idx="${stepIdx}"></ui-glyph>
+            <ui-glyph icon="arrow_up" class="step-up-btn" title="Move step up" data-step-idx="${stepIdx}" ${stepIdx === 0 ? 'disabled' : ''}></ui-glyph>
+            <ui-glyph icon="arrow_down" class="step-down-btn" title="Move step down" data-step-idx="${stepIdx}" ${stepIdx === steps.length - 1 ? 'disabled' : ''}></ui-glyph>
+            <ui-glyph icon="bin" variant="reject" class="step-del-btn" title="Remove step" data-step-idx="${stepIdx}"></ui-glyph>
           </div>
         </div>
       `;

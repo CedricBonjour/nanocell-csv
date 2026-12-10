@@ -162,10 +162,12 @@ export function formatShortcut(command, isMac = env.isMac) {
   return `${command.ctrl ? mod : ''}${command.alt ? alt : ''}${command.shift ? shift : ''}${keyLabel}`;
 }
 
+export const GITHUB_REPO_URL = 'https://github.com/CedricBonjour/nanocell-csv';
+
 export function getNewIssueUrl(appVersion, customEnv = env) {
   const version = appVersion || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v1.0.1-dev');
   const body = `### Environment\n- **App Version:** \`${version}\`\n- **Browser / OS:** ${customEnv.browserInfo}\n- **User Agent:** \`${customEnv.userAgent}\`\n\n---\n\n### Description\n<!-- Please describe the issue or unexpected behavior below -->\n`;
-  return `https://github.com/CedricBonjour/nanocell-csv/issues/new?body=${encodeURIComponent(body)}`;
+  return `${GITHUB_REPO_URL}/issues/new?body=${encodeURIComponent(body)}`;
 }
 
 export function createPwaManager(options = {}) {

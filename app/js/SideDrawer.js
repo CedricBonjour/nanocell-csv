@@ -53,7 +53,7 @@ export class SideDrawerPane extends HTMLElement {
         </div>
         <div class="btn-group">
           ${actionsHtml}
-          <ui-glyph icon="off" variant="close" class="close-btn" title="Close"></ui-glyph>
+          <ui-glyph icon="off" variant="reject" class="close-btn" title="Close"></ui-glyph>
         </div>
       </div>
       <div class="drawer-content scroll">${bodyHtml}</div>

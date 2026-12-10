@@ -337,10 +337,6 @@ export const ACTION_BAR_SECTIONS: readonly { readonly cls: string; readonly item
   { cls: 'header-right', items: ['about', 'settings', 'shortcuts'] },
 ];
 
-export const ACTION_BAR_ALWAYS_VISIBLE_MID: ReadonlySet<string> = new Set([
-  'fixTop', 'displayAllCols', 'sortAscending', 'sortDescending', 'filter', 'find',
-]);
-
 // --- Pure Cell Syntax & Canonical WYSIWYG Type Helpers ---
 
 export const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

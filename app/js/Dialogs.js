@@ -4,11 +4,11 @@
  * and Cell Preview / Editor layover dialog (<ui-cell-dialog>).
  */
 
-import { dom, getSheet, getCsvHandle, Setting, settings, pwa, getNewIssueUrl, env } from './state.js';
-import { defineEl, bindOverlayKeys, getFocusableElements, copyToClipboard, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
+import { dom, getSheet, getCsvHandle, Setting, settings, pwa, GITHUB_REPO_URL, getNewIssueUrl, env } from './state.js';
+import { defineEl, bindOverlayKeys, getFocusableElements, emitChange, copyToClipboard, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
 import { QUOTED_EMPTY_CELL, displayCellValue, isUrl } from '../core/Dataframe.js';
 import { Glyph } from './Glyph.js';
-import { BoolInput, ListInput, NumInput, TagInput } from './Control.js';
+import { ListInput, NumInput } from './Control.js';
 import { Notification } from './Notification.js';
 import { recentFilesStore, RECENT_DB_NAME } from './RecentFilesStore.js';
 
@@ -36,7 +36,7 @@ export class DialogManager {
     if (closeButton) {
       this.container.appendChild(new Glyph('off', {
         id: 'close-dialog',
-        variant: 'close',
+        variant: 'reject',
         title: 'Close (Esc)',
         onClick: () => this.close(),
       }));
@@ -75,19 +75,34 @@ export class SettingDialog {
     row.appendChild(label);
 
     let input;
-    if (setting.tags) input = new TagInput(setting.tags, settings[setting.key]);
-    else if (setting.list) input = new ListInput(setting.list);
-    else if (typeof setting.defaultValue === 'number') input = new NumInput(settings[setting.key] ?? setting.defaultValue, setting.min ?? 0, setting.max ?? Infinity, setting.stepMode);
-    else if (typeof setting.defaultValue === 'boolean') input = new BoolInput(settings[setting.key]);
-
-    const isInteractive = Boolean(input);
-    if (isInteractive) {
-      input.value = settings[setting.key];
-      input.onchange = (e) => { settings[setting.key] = e.target.value; };
-      row.addEventListener('click', (e) => { if (input.focus && !input.contains(e.target)) input.focus(); });
+    if (typeof setting.defaultValue === 'boolean') {
+      input = new Glyph('', {
+        variant: 'checkbox',
+        checked: Boolean(settings[setting.key]),
+        title: setting.name,
+        onToggle: (checked) => {
+          settings[setting.key] = checked;
+          emitChange(input);
+        },
+      });
+      row.addEventListener('click', (e) => {
+        if (!input.contains(e.target)) {
+          input.focus();
+          input.click();
+        }
+      });
     } else {
-      input = document.createElement('span');
-      input.textContent = settings[setting.key];
+      if (setting.list) input = new ListInput(setting.list);
+      else if (typeof setting.defaultValue === 'number') input = new NumInput(settings[setting.key] ?? setting.defaultValue, setting.min ?? 0, setting.max ?? Infinity, setting.stepMode);
+
+      if (input) {
+        input.value = settings[setting.key];
+        input.onchange = (e) => { settings[setting.key] = e.target.value; };
+        row.addEventListener('click', (e) => { if (input.focus && !input.contains(e.target)) input.focus(); });
+      } else {
+        input = document.createElement('span');
+        input.textContent = settings[setting.key];
+      }
     }
 
     row.appendChild(input);
@@ -177,12 +192,15 @@ export class AboutDialog extends HTMLElement {
       <div class="about-footer">
         <div class="about-footer-glyphs">
           <ui-glyph icon="copy" class="about-copy-btn" title="Copy version"></ui-glyph>
-          <a href="${getNewIssueUrl(this.version)}" target="_blank" title="Bug Report">
+          <a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" title="GitHub Repository">
+            <ui-glyph icon="github-logo" title="GitHub Repository" tabindex="-1"></ui-glyph>
+          </a>
+          <a href="${getNewIssueUrl(this.version)}" target="_blank" rel="noopener noreferrer" title="Bug Report">
             <ui-glyph icon="bug" title="Bug Report" tabindex="-1"></ui-glyph>
           </a>
           <ui-glyph icon="reload_file" class="about-reset-btn" title="Clear cache & reload latest version"></ui-glyph>
         </div>
-        <a href="https://www.nanocell-csv.com/" target="_blank">https://www.nanocell-csv.com/</a>
+        <ui-button href="https://www.nanocell-csv.com/" target="_blank">www.nanocell-csv.com</ui-button>
       </div>
     `;
 
@@ -425,7 +443,7 @@ export class CellDialog extends HTMLElement {
               <a class="cell-dialog-url-link" hidden target="_blank" rel="noopener noreferrer" title="Open URL in new tab">Open link &#8599;</a>
             </div>
           </div>
-          <ui-glyph icon="off" variant="close" class="cell-dialog-close" title="Close (Esc)"></ui-glyph>
+          <ui-glyph icon="off" variant="reject" class="cell-dialog-close" title="Close (Esc)"></ui-glyph>
         </div>
         <div class="cell-dialog-body">
           <textarea class="cell-dialog-textarea" spellcheck="false" aria-label="Cell value"></textarea>
@@ -766,8 +784,8 @@ export class OpenUrlDialog {
         />
         <div class="remote-url-hint" hidden></div>
         <div class="remote-dialog-actions">
-          <button type="button" class="remote-action-btn" data-action="copy-link" title="Copy shareable /app/?link= URL">Copy ?link= URL</button>
-          <button type="submit" class="remote-action-btn remote-action-primary">Open CSV</button>
+          <ui-button data-action="copy-link" title="Copy shareable /app/?link= URL">Copy ?link= URL</ui-button>
+          <ui-button type="submit">Open CSV</ui-button>
         </div>
       </form>
     `;
@@ -877,14 +895,14 @@ export class RemoteErrorDialog {
         <p class="remote-dialog-desc">${escapeHtml(desc)}</p>
         ${safeUrl ? `<div class="remote-url-box" data-selectable title="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</div>` : ''}
         <div class="remote-dialog-actions">
-          ${safeUrl ? `<button type="button" class="remote-action-btn" data-action="copy-url">Copy URL</button>` : ''}
-          ${typeof onRetry === 'function' ? `<button type="button" class="remote-action-btn" data-action="retry">Retry</button>` : ''}
-          ${safeUrl && code !== 'offline' ? `<a class="remote-action-btn remote-action-primary" target="_blank" rel="noopener noreferrer">${linkLabel}</a>` : ''}
+          ${safeUrl ? `<ui-button data-action="copy-url">Copy URL</ui-button>` : ''}
+          ${typeof onRetry === 'function' ? `<ui-button data-action="retry">Retry</ui-button>` : ''}
+          ${safeUrl && code !== 'offline' ? `<ui-button target="_blank" data-action="download">${linkLabel}</ui-button>` : ''}
         </div>
       </div>
     `;
 
-    const downloadLink = wrap.querySelector('a.remote-action-primary');
+    const downloadLink = wrap.querySelector('[data-action="download"]');
     if (downloadLink && safeUrl) {
       downloadLink.href = safeUrl;
     }
@@ -927,8 +945,8 @@ export class LargeFileEditDialog {
           <span>Don't ask again</span>
         </label>
         <div class="remote-dialog-actions">
-          <button type="button" class="remote-action-btn" data-action="cancel">Cancel</button>
-          <button type="button" class="remote-action-btn remote-action-primary" data-action="confirm">Load Full File in Edit Mode</button>
+          <ui-button data-action="cancel">Cancel</ui-button>
+          <ui-button data-action="confirm">Load Full File in Edit Mode</ui-button>
         </div>
       </div>
     `;

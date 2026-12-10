@@ -44,7 +44,7 @@ export class FinderDialog extends HTMLElement {
         <div class="btn-group">
           <ui-glyph icon="arrow_left" class="prev-btn" title="Previous Match (${prevKey})"></ui-glyph>
           <ui-glyph icon="arrow_right" class="next-btn" title="Next Match (Enter)"></ui-glyph>
-          <ui-glyph icon="off" class="close-btn" variant="close" title="Close (Escape)"></ui-glyph>
+          <ui-glyph icon="off" class="close-btn" variant="reject" title="Close (Escape)"></ui-glyph>
         </div>
       </div>
       <div class="finder-row replace-row" hidden>

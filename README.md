@@ -6,15 +6,15 @@
 
 # NanoCell CSV
 
-### **The CSV Editor That Never Corrupts Your Data.**
 
-**100% plain-text accuracy—no unwanted type conversions, no surprises.**
+
+**CSV File Editor • 100% Plain-Text Accuracy • Fast File Preview**
 
 [![Launch Live Editor](https://img.shields.io/badge/Launch_Live_Editor-nanocell--csv.com-48a741?style=for-the-badge&logo=googlechrome&logoColor=white)](https://www.nanocell-csv.com/app/)
 [![Try with Sample CSV](https://img.shields.io/badge/Try_Sample_CSV-Interactive_Demo-2563eb?style=for-the-badge)](https://www.nanocell-csv.com/app/?sample=base-sample.csv)
 
 
-[![100% Offline & Local](https://img.shields.io/badge/Privacy-100%25_Offline_%26_Zero_Telemetry-10b981?style=flat-square)](https://www.nanocell-csv.com)
+[![No Signup • Offline • No Telemetry](https://img.shields.io/badge/Privacy-No_Signup_%E2%80%A2_Offline_%E2%80%A2_No_Telemetry-10b981?style=flat-square)](https://www.nanocell-csv.com)
 [![RFC 4180 Compliant](https://img.shields.io/badge/Spec-Strict_RFC_4180-6366f1?style=flat-square)](https://www.nanocell-csv.com)
 [![Desktop PWA](https://img.shields.io/badge/Install-PWA-0ea5e9?style=flat-square)](https://www.nanocell-csv.com/app/)
 
@@ -34,118 +34,85 @@
 
 ## Install
 
-- **Windows (Microsoft Store):** Download [NanoCell CSV on the Microsoft Store](https://apps.microsoft.com/detail/9NCS78MC780R), or install via `winget`:
+### Default (Recommended for all platforms)
+Open [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/) in Chrome, Edge, or Brave and click **Install** for an offline desktop app with native `.csv`/`.tsv` file associations (no admin rights required).
+
+### Alternatives
+- **Windows**: Download [NanoCell CSV on the Microsoft Store](https://apps.microsoft.com/detail/9NCS78MC780R), or install via `winget`:
   ```powershell
   winget install 9NCS78MC780R
   ```
-- **Windows, macOS & Linux (Desktop PWA):** Open [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/) in Chrome, Edge, or Brave and click **Install** for an offline desktop app with native `.csv`/`.tsv` file associations (no admin rights required).
+
+- **macOS** & **Linux**: Work in progress for executables and packaging for stores.
 
 ## The Killer Feature
-After install, **double-click a 5GB file to preview it instantly** using a regular interval sampling of the data (including header and footer).
+After install, **double-click a 5 GB+ file to preview it instantly** using regular-interval sampling of the data (header, evenly spaced slices, and footer) without loading it into RAM. Need to inspect every row? Click **Load Full File** to **stream the entire file on demand straight from disk** in Read-Only mode—no row limit, no freeze.
+
+## Best At
+- **Verbatim Text Accuracy:** Every cell is handled as raw text. Leading zeros, `+` signs, dates, SKUs, and 64-bit IDs are never auto-converted, rounded, or silently rewritten.
+- **Privacy First, Community Backed:** No server-side logic, zero tracking, zero telemetry. Everything runs 100% offline in your device's memory.
+- **Open Anything, Save to Your Standard:** Auto-detects encodings, delimiters, and header rows. Defaults to strict RFC 4180 while letting you customize read and write settings to your liking.
+- **File Cleanup for Database Import:** Turn messy spreadsheets into SQL-ready tables in seconds. Fix dirty headers, locale numbers, and dates individually—or chain rules into reusable one-click macros.
 
 ## Who it's for
 - Data professionals (Data Engineers, Data Scientists, Data Analysts).
 - Database pipeline import / export workflows (ETL).
-- People who think excel is overkill for their use case.
+- People who think Excel is overkill for their use case.
 - People who want a fast, lightweight, simple, reliable spreadsheet editor.
 
-## Core Architecture & Visual Tour
-
-### 1. Instant `O(1)` Multi-Gigabyte File Preview
-
-Need to know what is inside a **5 GB+ CSV or TSV dump** before spinning up `pandas`, `PySpark`, or `DuckDB`?
-NanoCell samples the **header**, **evenly spaced interval chunks**, and the **footer** inside a background Web Worker in milliseconds—without loading the entire file into RAM—while engaging a safe **View-Only lock** so massive files never freeze your machine.
+## Screenshots
 
 <div align="center">
   <img src="public/screenshot/nanocell-large-file-sampling-screenshot.webp" alt="Instant O(1) Large CSV File Sampling in NanoCell" width="100%" />
+  <p><em>Instant <code>O(1)</code> multi-gigabyte preview</em></p>
 </div>
-
----
-
-### 2. Import-Ready in One Click (19+ Cleaners & RFC 4180 Validator)
-
-Turn messy vendor exports into clean, database-ready tables in seconds. Open the **Validation & Cleaning Pane** to inspect and fix structural or formatting issues across an entire column or table with a single click:
-
-- **SQL Header Sanitizer**: Converts messy headers (`"Customer Name (USD)!"`) into clean `snake_case` SQL identifiers (`customer_name_usd`).
-- **Currency & ISO-4217 Splitter**: Strips or splits `$`, `€`, `£`, `CHF`, and currency codes away from numeric columns.
-- **Locale & Accounting Number Normalizer**: Converts `1.234,56`, `1'234.56`, and `(450.00)` accounting negatives into standard decimal notation.
-- **Duplicate Row Detector & Null/Error Cleaner**: Highlights duplicate records and cleans `#N/A`, `null`, `NaN`, or stray whitespace.
-- **Strict RFC 4180 Save Guard**: Visually highlights unescaped quotes and delimiters in purple and guarantees strict RFC 4180 compliance on save.
-
-Combine steps to build and save your own one-click cleanup macros
 
 <div align="center">
   <img src="public/screenshot/nanocell-filter-validation-screenshot.webp" alt="Column Filtering and RFC 4180 Data Validation in NanoCell CSV" width="100%" />
+  <p><em>Filtering, RFC 4180 validation &amp; one-click cleanup macros</em></p>
 </div>
-
----
-
-### 3. Keyboard-First Fuzzy Command Palette & Multi-Format Export
-
-Everything in NanoCell is accessible without lifting your hands from the keyboard. Trigger the **Fuzzy Command Palette** to run transforms, jump to coordinates, switch encodings (`UTF-8`, `UTF-16LE/BE`, `Shift-JIS`, `GB18030`, `Windows-1251/1252`), auto-detect delimiters (`,`, `;`, `TAB`, `|`), transpose matrices, or export directly to **JSON**, **GitHub Markdown tables**, or **TSV**.
 
 <div align="center">
   <img src="public/screenshot/nanocell-fuzzy-command-screenshot.webp" alt="Fuzzy Command Palette in NanoCell CSV" width="100%" />
+  <p><em>Keyboard-first fuzzy command palette</em></p>
 </div>
 
----
+
+## License & Terms
+
+Copyright © 2021–2026 Cedric Bonjour. Licensed under the **[PolyForm Strict License 1.0.0](LICENSE.md)** with additional commercial permissions in [TERMS_OF_USE.md](TERMS_OF_USE.md).
+
+In non-legal terms:
+
+**Free for personal, educational, nonprofit, public research, and government use.**
+
+**Commercial / workplace use**
+1. Free **30-day workplace evaluation** (no sign-up or prior approval needed).
+2. Send a **good-faith notification** to `nanocell.csv@gmail.com` explaining your organization, team size, and use case.
+3. Until you get an answer, you can **keep using NanoCell for free** (internally, within the use case you described).
+4. **If relevant for your scale, I'll get back to you with a fair offer** to work out a commercial agreement (unlikely for small to medium-sized companies).
+
+> Take the good-faith notification opportunity to give feedback or show support for the project. It will definitely contribute to shaping NanoCell's future.
+
+## Builder Story
+
+> **At first, I just wanted a double-click, instant preview of large CSV files.**
+
+As a data engineer at a multinational insurance company, I constantly received random .csv or .xlsx files containing financial data with all its flaws and inconsistencies. 
+A big part of my job was formatting that data to fit into databases. 
+I had many big data handling tools to play with (Python, R, Spark, SQL, Excel, Power Query, Power BI, and more).
+None of these would give me the double-click, instant preview I needed before deciding which script to run, or which data pipeline to drop it into. 
+From that pain point, NanoCell was born. 
+It then grew to cover more and more of my real-world use cases. 
+
+I started work on this project in 2020 (pre-AI, COVID spare time) and have poured my heart and soul into it since.
+In recent years, AI has helped transition it into a professional, production-grade app.
+
+From coding the core by hand, to polishing the UI with infinite attention to detail, to pitching the product, I fell in love with the journey.
+To this day, I keep building and improving NanoCell because I believe in the product.
+I wish it to become as widely adopted as the CSV standard itself. 
 
 
-
-
-## Complete Feature Arsenal
-
-### Files, Dialects & Performance
-- Instant `O(1)` Multi-GB Preview
-- Auto Encoding & BOM Detection (8 encodings)
-- Auto Delimiter & EOL Detection (`,`, `;`, `TAB`, `|`)
-- File Info & Live Dialect Re-Parse
-- Strict RFC 4180 Save Guard
-- `""` vs `NULL` Round-Trip Preservation for database imports
-- Read-Only & Large-File View-Only Lock
-- Offline Desktop/Mobile PWA & Native Share
-
-### Data Cleaning & Validation (19 Rules)
-- SQL Header Sanitizer
-- Currency Splitter & Inline Normalizer (ISO-4217)
-- Locale & Accounting Number Normalizer
-- Date (`YYYY-MM-DD`) & Boolean Standardizer
-- RFC 4180 Text, Case & Accent Sanitizers
-- Duplicate Row Detector
-- Null, Error & Invisible-Cell Cleaner
-- Empty Row & Column Trimmer
-- Reusable Cleanup Macros
-
-### Editing & Transformation
-- Multi-Line Cell Inspector & Editor
-- Find & Bulk Replace (Sheet or Column)
-- Matrix Transposition
-- In-Place Integer & Decimal Rounding
-- Series Auto-Expansion
-- Row/Column Shift & 4-Way Insert
-- Instant ISO Date Stamp
-- Multi-Step Undo & Redo
-
-### Navigation, Filtering & Display
-- Fuzzy Command Palette
-- Fast Column Sorting & Filtering
-- Frozen Header Row (with Auto-Detection)
-- Coordinate & Value-Occurrence Jumper
-- Smart Cell Syntax Highlighting
-- Smart & Fit-All Column Sizing
-- 7 Built-In Themes (Dark & Light)
-
-### Export & Clipboard
-- Export to JSON, Markdown & TSV
-- Multi-Format Copy (CSV, TSV, JSON, Markdown, HTML)
-- Copy Selection Distinct Values
-
----
-
-
-## 📄 License & Terms
-
-Copyright © 2021–2026 Cedric Bonjour. Licensed under the **[PolyForm Strict License 1.0.0](LICENSE.md)** — free for personal, educational, nonprofit, public research, and government use. For commercial workplace licensing, OEM inquiries, or a 30-day workplace evaluation, contact `nanocell.csv@gmail.com`. See [LICENSE.md](LICENSE.md) and [TERMS_OF_USE.md](TERMS_OF_USE.md) for full details.
 
 <div align="center">
   <br />

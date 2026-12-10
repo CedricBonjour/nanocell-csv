@@ -315,8 +315,8 @@ function compileOrderedRule(
     return { compiled: null, diagnostic: { ruleId: id, active: false, error: invalidError } };
   }
 
-  const minInc = rule.minInclusive !== false;
-  const maxInc = rule.maxInclusive !== false;
+  const minInc = rule.kind === 'date' || rule.minInclusive !== false;
+  const maxInc = rule.kind === 'date' || rule.maxInclusive !== false;
   const isOutside = op === 'outside';
 
   let warning: string | undefined;

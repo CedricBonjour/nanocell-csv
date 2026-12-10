@@ -11,19 +11,15 @@ import { Glyph } from './Glyph.js';
 import { formatShortcut } from './platform.js';
 import { formatRuleLabel, formatRuleDescription } from '../core/catalog.js';
 
-export function renderRuleCardsHtml(rules, { pinnedIds = [], ruleOptions, showArrow = true, showDesc = true } = {}) {
-  const pinnedSet = new Set(Array.isArray(pinnedIds) ? pinnedIds : []);
-  const orderedRules = pinnedSet.size > 0
-    ? [...rules.filter(r => pinnedSet.has(r.id)), ...rules.filter(r => !pinnedSet.has(r.id))]
-    : rules;
-  return orderedRules.map(rule => `
-    <div class="validation-rule-card${pinnedSet.has(rule.id) ? ' pinned' : ''}" data-rule-id="${rule.id}">
+export function renderRuleCardsHtml(rules, { ruleOptions, showArrow = true, showDesc = true } = {}) {
+  return rules.map(rule => `
+    <div class="validation-rule-card" data-rule-id="${rule.id}">
       <ui-glyph icon="${rule.icon}" variant="static"></ui-glyph>
       <div class="validation-rule-body">
         <div class="validation-rule-title truncate">${escapeHtml(formatRuleLabel(rule, ruleOptions))}</div>
         ${showDesc ? `<div class="validation-rule-desc">${escapeHtml(formatRuleDescription(rule, ruleOptions))}</div>` : ''}
       </div>
-      ${showArrow ? '<ui-glyph icon="arrow_right" variant="static" size="xs" class="glyph-dim"></ui-glyph>' : ''}
+      ${showArrow ? '<ui-glyph icon="arrow_right" variant="static" class="glyph-dim"></ui-glyph>' : ''}
     </div>
   `).join('');
 }
@@ -53,7 +49,7 @@ export class CommandPalette extends HTMLElement {
       <div class="cmd-palette-modal floating-panel">
         <div class="cmd-palette-header">
           <input type="text" class="cmd-palette-input" placeholder="Type a command or search..." />
-          <ui-glyph icon="off" variant="close" class="cmd-palette-close" title="Close (Esc)"></ui-glyph>
+          <ui-glyph icon="off" variant="reject" class="cmd-palette-close" title="Close (Esc)"></ui-glyph>
         </div>
         <ul class="cmd-palette-list" role="listbox"></ul>
         <div class="cmd-palette-footer shortcut-hints">
@@ -296,7 +292,6 @@ export class ContextMenu extends HTMLElement {
     this.headerEl = document.createElement('div');
     this.headerEl.className = 'cmenu-header';
     this.backGlyph = new Glyph('arrow_left', {
-      size: 'xs',
       cls: 'cmenu-back-glyph',
       title: 'Back',
     });
@@ -341,7 +336,6 @@ export class ContextMenu extends HTMLElement {
 
       const actionEntries = def.actions.map((action) => {
         const glyph = new Glyph(action.icon, {
-          size: 'sm',
           cls: 'cmenu-glyph',
           title: action.title,
           onClick: (e) => {
@@ -381,7 +375,6 @@ export class ContextMenu extends HTMLElement {
       actionsEl.className = 'cmenu-actions';
 
       const glyph = new Glyph(item.icon, {
-        size: 'sm',
         cls: 'cmenu-glyph',
         title: item.label,
         onClick: (e) => {

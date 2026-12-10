@@ -37,7 +37,7 @@ export function emitChange(el, isUserAction = true) {
   if (isUserAction) el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-const FOCUSABLE_SELECTOR = 'ui-list, ui-num, ui-bool, ui-tags, a[href]:not([tabindex="-1"]), button:not([tabindex="-1"]), input:not([tabindex="-1"]), select:not([tabindex="-1"]), textarea:not([tabindex="-1"]), [tabindex="0"]';
+const FOCUSABLE_SELECTOR = 'ui-list, ui-num, ui-button:not([href]), a[href]:not([tabindex="-1"]), button:not([tabindex="-1"]), input:not([tabindex="-1"]), select:not([tabindex="-1"]), textarea:not([tabindex="-1"]), [tabindex="0"]';
 
 export function getFocusableElements(root) {
   if (!root) return [];
@@ -59,7 +59,7 @@ export function cycleFocus(event, focusableElements, fallbackElement = null) {
     : (index === -1 || index >= focusableElements.length - 1 ? 0 : index + 1);
   const nextEl = focusableElements[nextIndex];
   nextEl.focus();
-  (nextEl.closest('.setting-row, .file-info-row, .recent-file-card') || nextEl).scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  (nextEl.closest('.setting-row, .file-info-row, .recent-file-item') || nextEl).scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 /**
@@ -89,7 +89,7 @@ export function bindOverlayKeys(
   if (resumeOnMouseDown) {
     el.addEventListener('mousedown', (event) => {
       if (event.target.closest('[data-selectable]')) return;
-      if (!event.target.closest('input, select, textarea, button, a, ui-glyph, ui-num, ui-list, ui-bool, ui-tags, [tabindex]')) {
+      if (!event.target.closest('input, select, textarea, button, a, ui-glyph, ui-num, ui-list, ui-tabs, ui-button, [tabindex]')) {
         event.preventDefault();
         if (!el.contains(document.activeElement)) {
           const last = el.lastFocused;

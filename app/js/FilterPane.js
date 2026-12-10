@@ -9,7 +9,7 @@
 import { dom, getSheet, getCsvHandle, formatShortcut } from './state.js';
 import { defineEl, formatThousands, clamp, isImeComposing } from './utils.js';
 import { Glyph } from './Glyph.js';
-import { ListInput } from './Control.js';
+import { ListInput, UiButton } from './Control.js';
 import { Notification } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
 import {
@@ -58,16 +58,9 @@ export class FilterPane extends SideDrawerPane {
         <div class="filter-pane-body">
           <div class="filter-paused-bar" hidden>
             <span class="filter-paused-text">Filters paused — sheet is editable</span>
-            <button type="button" class="filter-resume-btn">Resume</button>
+            <ui-button size="sm" class="filter-resume-btn">Resume</ui-button>
           </div>
           <div class="drawer-section filter-rules-section">
-            <div class="drawer-section-header">
-              <span class="drawer-label">Rules (AND)</span>
-              <button type="button" class="drawer-btn-sm filter-add-btn">
-                <ui-glyph icon="add" variant="static" size="xs"></ui-glyph>
-                <span>Add</span>
-              </button>
-            </div>
             <div class="filter-rules-list"></div>
           </div>
         </div>
@@ -78,7 +71,6 @@ export class FilterPane extends SideDrawerPane {
     this.clearBtn = this.querySelector('.filter-clear-btn');
     this.pausedBar = this.querySelector('.filter-paused-bar');
     this.resumeBtn = this.querySelector('.filter-resume-btn');
-    this.addBtn = this.querySelector('.filter-add-btn');
     this.rulesListEl = this.querySelector('.filter-rules-list');
 
     // Sticky actions footer below scrollable contentContainer
@@ -86,29 +78,16 @@ export class FilterPane extends SideDrawerPane {
     this.actionsFooter.className = 'drawer-actions filter-actions-footer';
     this.actionsFooter.hidden = true;
     this.actionsFooter.innerHTML = `
-      <button type="button" class="drawer-btn filter-edit-row-btn" hidden data-action="edit-row" title="Pause filters and jump to this row in editable mode">
-        <ui-glyph icon="edit_square" variant="static" size="xs"></ui-glyph>
+      <ui-button icon="edit_square" hidden data-action="edit-row" title="Pause filters and jump to this row in editable mode">
         <span class="filter-edit-row-label">Edit Row</span>
-      </button>
+      </ui-button>
       <div class="drawer-btn-row">
-        <button type="button" class="drawer-btn" data-action="extract" title="Open matching rows in a new editable NanoCell window">
-          <ui-glyph icon="new" variant="static" size="xs"></ui-glyph>
-          <span>Extract</span>
-        </button>
-        <button type="button" class="drawer-btn" data-action="export" title="Save or download matching rows as a CSV file">
-          <ui-glyph icon="save" variant="static" size="xs"></ui-glyph>
-          <span>Export CSV</span>
-        </button>
+        <ui-button icon="new" data-action="extract" title="Open matching rows in a new editable NanoCell window">Extract</ui-button>
+        <ui-button icon="save" data-action="export" title="Save or download matching rows as a CSV file">Export CSV</ui-button>
       </div>
       <div class="drawer-btn-row">
-        <button type="button" class="drawer-btn" data-action="keep" title="Crop current sheet to matching rows only (undoable)">
-          <ui-glyph icon="trim" variant="static" size="xs"></ui-glyph>
-          <span>Keep Matching</span>
-        </button>
-        <button type="button" class="drawer-btn filter-delete-btn" data-action="delete" title="Delete matching rows from current sheet (undoable)">
-          <ui-glyph icon="bin" variant="static" size="xs"></ui-glyph>
-          <span>Delete Matching</span>
-        </button>
+        <ui-button icon="trim" data-action="keep" title="Crop current sheet to matching rows only (undoable)">Keep Matching</ui-button>
+        <ui-button icon="bin" variant="reject" data-action="delete" title="Delete matching rows from current sheet (undoable)">Delete Matching</ui-button>
       </div>
     `;
     this.appendChild(this.actionsFooter);
@@ -124,10 +103,6 @@ export class FilterPane extends SideDrawerPane {
     this.clearBtn.onClick = () => this.clearAll();
     this.resumeBtn.addEventListener('click', () => {
       if (this.paused) this.togglePause();
-    });
-    this.addBtn.addEventListener('click', () => {
-      const sheet = getSheet();
-      this.addRule(sheet ? sheet.x : 0, { focus: true });
     });
 
     this.editRowBtn.addEventListener('click', () => this.editFocusedRow());
@@ -545,19 +520,44 @@ export class FilterPane extends SideDrawerPane {
     this._cardMap.clear();
     this.rulesListEl.innerHTML = '';
 
+    const createAddGlyph = () => new Glyph('add', {
+      title: 'Add filter',
+      onClick: () => {
+        const sheet = getSheet();
+        this.addRule(sheet ? sheet.x : 0, { focus: true });
+      },
+    });
+
     if (this.rules.length === 0) {
       this.rulesListEl.innerHTML = `
-        <div class="empty-state">No filters yet. Click <strong>+ Add</strong> to filter a column.</div>
+        <div class="empty-state">No filters yet. Click <strong>+</strong> to filter a column.</div>
       `;
+      const sep = document.createElement('div');
+      sep.className = 'filter-rule-sep';
+      sep.appendChild(createAddGlyph());
+      this.rulesListEl.appendChild(sep);
       return;
     }
 
     const colOpts = this._getColOptions();
-    for (const rule of this.rules) {
+    const lastIdx = this.rules.length - 1;
+    this.rules.forEach((rule, idx) => {
       const entry = this._buildRuleCard(rule, colOpts);
       this._cardMap.set(rule.id, entry);
       this.rulesListEl.appendChild(entry.card);
-    }
+
+      const sep = document.createElement('div');
+      sep.className = 'filter-rule-sep';
+      sep.append(
+        new Glyph('off', {
+          variant: 'reject',
+          title: 'Remove rule',
+          onClick: () => this.removeRule(rule.id),
+        }),
+        idx === lastIdx ? createAddGlyph() : new Glyph('add', { variant: 'static' })
+      );
+      this.rulesListEl.appendChild(sep);
+    });
     this._syncAllCardDiagnostics();
   }
 
@@ -565,41 +565,21 @@ export class FilterPane extends SideDrawerPane {
     const card = document.createElement('div');
     card.className = 'filter-rule-card';
     card.dataset.ruleId = rule.id;
-    card.classList.toggle('disabled', !rule.enabled);
 
-    // Row 1: Enable checkbox + Column selector + Remove button
+    // Row 1: Column selector
     const topRow = document.createElement('div');
-    topRow.className = 'filter-rule-row filter-rule-top';
-
-    const enableGlyph = new Glyph('', {
-      variant: 'checkbox',
-      checked: rule.enabled,
-      cls: 'filter-enable-btn',
-      title: rule.enabled ? 'Disable rule' : 'Enable rule',
-      onToggle: (checked) => {
-        rule.enabled = checked;
-        enableGlyph.label = checked ? 'Disable rule' : 'Enable rule';
-        card.classList.toggle('disabled', !checked);
-        this._flushEvaluate();
-      },
-    });
+    topRow.className = 'filter-rule-row';
 
     const colSelect = new ListInput(colOpts, 'sm');
     colSelect.classList.add('filter-col-select');
     colSelect.value = String(rule.col);
     colSelect.setAttribute('aria-label', 'Filter column');
 
-    const removeGlyph = new Glyph('off', {
-      variant: 'reject',
-      title: 'Remove rule',
-      onClick: () => this.removeRule(rule.id),
-    });
-
-    topRow.append(enableGlyph, colSelect, removeGlyph);
+    topRow.append(colSelect);
 
     // Row 2: Kind + Operator
     const typeRow = document.createElement('div');
-    typeRow.className = 'filter-rule-row filter-rule-type-row';
+    typeRow.className = 'filter-rule-row';
 
     const kindSelect = new ListInput([...FILTER_KIND_OPTIONS], 'sm');
     kindSelect.classList.add('filter-kind-select');
@@ -795,40 +775,37 @@ export class FilterPane extends SideDrawerPane {
     const buildBound = (side) => {
       const isMin = side === 'min';
       const group = document.createElement('div');
-      group.className = isDate ? 'filter-bound-group filter-date-row' : 'filter-bound-group';
-
-      const opBtn = document.createElement('button');
-      opBtn.type = 'button';
-      opBtn.className = 'filter-bound-op';
-
-      const syncOpBtn = () => {
-        const inc = isMin ? rule.minInclusive !== false : rule.maxInclusive !== false;
-        let sym;
-        if (isOutside) {
-          sym = isMin ? (inc ? '<' : '≤') : (inc ? '>' : '≥');
-        } else {
-          sym = isMin ? (inc ? '≥' : '>') : (inc ? '≤' : '<');
-        }
-        opBtn.textContent = sym;
-        opBtn.title = `Bound operator (${sym}) — click to toggle inclusive/exclusive`;
-      };
-      syncOpBtn();
-
-      opBtn.addEventListener('click', () => {
-        if (isMin) rule.minInclusive = rule.minInclusive === false;
-        else rule.maxInclusive = rule.maxInclusive === false;
-        syncOpBtn();
-        this._flushEvaluate();
-      });
+      group.className = isDate ? 'filter-rule-row filter-date-row' : 'filter-bound-group';
 
       const input = document.createElement('input');
       input.type = 'text';
-      input.className = 'filter-input filter-bound-input';
+      input.className = isDate ? 'filter-input' : 'filter-input filter-bound-input';
       if (isDate) {
         input.placeholder = isMin ? 'From (yyyy-mm-dd)' : 'To (yyyy-mm-dd)';
         input.maxLength = 10;
         input.setAttribute('aria-label', isMin ? 'Start date (yyyy-mm-dd)' : 'End date (yyyy-mm-dd)');
       } else {
+        const opBtn = new UiButton('', { cls: 'filter-bound-op' });
+        const syncOpBtn = () => {
+          const inc = isMin ? rule.minInclusive !== false : rule.maxInclusive !== false;
+          let sym;
+          if (isOutside) {
+            sym = isMin ? (inc ? '<' : '≤') : (inc ? '>' : '≥');
+          } else {
+            sym = isMin ? (inc ? '≥' : '>') : (inc ? '≤' : '<');
+          }
+          opBtn.textContent = sym;
+          opBtn.title = `Bound operator (${sym}) — click to toggle inclusive/exclusive`;
+        };
+        syncOpBtn();
+        opBtn.addEventListener('click', () => {
+          if (isMin) rule.minInclusive = rule.minInclusive === false;
+          else rule.maxInclusive = rule.maxInclusive === false;
+          syncOpBtn();
+          this._flushEvaluate();
+        });
+        group.appendChild(opBtn);
+
         input.inputMode = 'decimal';
         const hintVal = isMin ? hints.minHint : hints.maxHint;
         const baseLabel = isMin ? 'Min' : 'Max';
@@ -849,7 +826,7 @@ export class FilterPane extends SideDrawerPane {
       });
       input.addEventListener('keydown', onEnterKey);
 
-      group.append(opBtn, input);
+      group.appendChild(input);
       if (isDate) {
         this._attachDatePicker(group, input, (isoDate) => {
           if (isMin) rule.min = isoDate;

@@ -19,7 +19,7 @@ faq:
   - q: "Can I use NanoCell CSV completely offline or on an air-gapped machine?"
     a: "Yes. After loading once—or installing as a Desktop PWA / Microsoft Store app—its Service Worker caches the application shell locally so it launches and edits CSVs with zero internet connection."
   - q: "Is NanoCell CSV open source? Can security teams audit the code?"
-    a: "NanoCell is source-available under the PolyForm Strict License 1.0.0. Its complete source code is public on GitHub for security auditing and pull requests, and it is free for personal, academic, nonprofit, research, and public-sector use (commercial business operations require a commercial license)."
+    a: "NanoCell is source-available under the PolyForm Strict License 1.0.0 with additional commercial permissions. Its complete source code is public on GitHub for security auditing and pull requests, and it is free for personal, educational, nonprofit, public research, and government use. For commercial or workplace use, start with the free 30-day workplace evaluation (no sign-up or prior approval needed), then send a good-faith notification to nanocell.csv@gmail.com explaining your organization, team size, and use case—until you get an answer, you can keep using NanoCell for free (internally, within the use case described), and if relevant for your scale, we'll get back to you with a fair offer."
   - q: "Can I run NanoCell on a corporate laptop without admin permissions?"
     a: "Yes. You can run it directly in a browser tab with no installation, or install it as a sandboxed browser PWA without .exe or .msi administrator privileges."
 ---
@@ -60,8 +60,8 @@ Despite running strictly client-side, NanoCell covers the full inspect → filte
 
 ## Licensing Transparency: Source-Available (PolyForm Strict 1.0.0)
 
-NanoCell CSV is **source-available** rather than OSI open source—its complete source code is public on [GitHub](https://github.com/CedricBonjour/nanocell-csv) under the **PolyForm Strict License 1.0.0**:
+NanoCell CSV is **source-available** rather than OSI open source—its complete source code is public on [GitHub](https://github.com/CedricBonjour/nanocell-csv) under the **PolyForm Strict License 1.0.0** with additional commercial permissions in the [Terms & License](/terms_of_use_and_license.html):
 
-- **Free** for personal, educational, nonprofit, academic research, and government/public-sector use.
+- **Free** for personal, educational, nonprofit, public research, and government use.
 - **Auditable** by anyone; bug reports and pull requests are welcome on GitHub (redistribution or shipping modified copies is not permitted).
-- **Commercial teams** using NanoCell in for-profit business operations can request team seats or a 30-day workplace evaluation by emailing `nanocell.csv@gmail.com`. Read our [Team CSV Guardrails Guide](/article/stop-colleagues-corrupting-csv-files.html) or the full [Terms & License](/terms_of_use_and_license.html).
+- **Commercial / workplace use:** Start with the free **30-day workplace evaluation** (no sign-up or prior approval needed), then send a **good-faith notification** to `nanocell.csv@gmail.com` explaining your organization, team size, and use case. Until you get an answer, you can **keep using NanoCell for free** (internally, within the use case you described), and **if relevant for your scale, we'll get back to you with a fair offer** to work out a commercial agreement. Read our [Team CSV Guardrails Guide](/article/stop-colleagues-corrupting-csv-files.html) or the full [Terms & License](/terms_of_use_and_license.html).

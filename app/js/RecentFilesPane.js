@@ -3,7 +3,7 @@
  * Recent Files side drawer (<ui-recent-files-pane>) built on SideDrawerPane.
  * Splits history into Local (FileSystemFileHandle) and Online (remote URL) views,
  * with pinning, sorting (date/name/size/domain), fuzzy search, single removal,
- * and pinned-safe view-level Clear All.
+ * and pinned-safe Clear All.
  */
 
 import { getCsvHandle, env, formatShortcut } from './state.js';
@@ -18,7 +18,7 @@ import {
   isImeComposing,
 } from './utils.js';
 import './Glyph.js';
-import { ListInput } from './Control.js';
+import { ListInput, TabInput } from './Control.js';
 import { Notification } from './Notification.js';
 import { OpenUrlDialog } from './Dialogs.js';
 import { SideDrawerPane } from './SideDrawer.js';
@@ -80,17 +80,10 @@ export class RecentFilesPane extends SideDrawerPane {
     this.clearBtn = this.querySelector('.recent-clear-btn');
     this.bodyEl = this.querySelector('.recent-pane-body');
 
-    // Sticky view switcher, sort toolbar, and search bar above scrollable drawer-content
+    // Sticky view switcher and search bar above scrollable drawer-content
     this.controlsEl = document.createElement('div');
     this.controlsEl.className = 'recent-controls';
     this.controlsEl.innerHTML = `
-      <div class="recent-tabs" role="tablist" aria-label="Recent file sources">
-        <button type="button" class="recent-tab" role="tab" data-view="local" aria-selected="true">Local</button>
-        <button type="button" class="recent-tab" role="tab" data-view="online" aria-selected="false">Online</button>
-      </div>
-      <div class="recent-toolbar" hidden>
-        <div class="recent-sort-host"></div>
-      </div>
       <div class="recent-search-wrap" hidden>
         <input
           type="search"
@@ -104,21 +97,33 @@ export class RecentFilesPane extends SideDrawerPane {
     `;
     this.contentContainer.before(this.controlsEl);
 
-    this.localTabBtn = this.controlsEl.querySelector('[data-view="local"]');
-    this.onlineTabBtn = this.controlsEl.querySelector('[data-view="online"]');
-    this.toolbarEl = this.controlsEl.querySelector('.recent-toolbar');
-    this.sortHostEl = this.controlsEl.querySelector('.recent-sort-host');
-    this.searchWrapEl = this.controlsEl.querySelector('.recent-search-wrap');
-    this.searchInputEl = this.controlsEl.querySelector('.recent-search-input');
+    this.tabsInput = new TabInput(
+      [
+        { value: 'local', label: 'Local' },
+        { value: 'online', label: 'Online' },
+      ],
+      this.activeView
+    );
+    this.tabsInput.classList.add('recent-tabs');
+    this.tabsInput.setAttribute('aria-label', 'Recent file sources');
+    this.controlsEl.prepend(this.tabsInput);
 
+    // Sticky sort selector at the bottom of the drawer
     this.sortInput = new ListInput(RECENT_SORT_OPTIONS_LOCAL, 'sm');
     this.sortInput.value = this._sortBy.local;
     this.sortInput.classList.add('recent-sort-select');
     this.sortInput.setAttribute('aria-label', 'Sort recent files');
-    this.sortHostEl.appendChild(this.sortInput);
 
-    this.localTabBtn.addEventListener('click', () => this.switchView('local', true));
-    this.onlineTabBtn.addEventListener('click', () => this.switchView('online', true));
+    this.footerEl = document.createElement('div');
+    this.footerEl.className = 'recent-footer';
+    this.footerEl.hidden = true;
+    this.footerEl.appendChild(this.sortInput);
+    this.appendChild(this.footerEl);
+
+    this.searchWrapEl = this.controlsEl.querySelector('.recent-search-wrap');
+    this.searchInputEl = this.controlsEl.querySelector('.recent-search-input');
+
+    this.tabsInput.addEventListener('change', () => this.switchView(this.tabsInput.value, true));
 
     this.sortInput.addEventListener('change', () => {
       const val = this.sortInput.value;
@@ -241,12 +246,11 @@ export class RecentFilesPane extends SideDrawerPane {
   _syncControlsChrome() {
     if (!this._initialized) return;
     const isLocal = this.activeView === 'local';
-    this.localTabBtn.setAttribute('aria-selected', String(isLocal));
-    this.onlineTabBtn.setAttribute('aria-selected', String(!isLocal));
-    this.localTabBtn.classList.toggle('is-active', isLocal);
-    this.onlineTabBtn.classList.toggle('is-active', !isLocal);
+    this.tabsInput.value = this.activeView;
 
-    const totalCount = this._entries.local.length + this._entries.online.length;
+    const allEntries = [...this._entries.local, ...this._entries.online];
+    const unpinnedCount = allEntries.filter((e) => !e.pinned).length;
+    const pinnedCount = allEntries.length - unpinnedCount;
     const activeList = this._entries[this.activeView];
     const activeCount = activeList.length;
     this.updateHeader({
@@ -266,7 +270,7 @@ export class RecentFilesPane extends SideDrawerPane {
       this.sortInput.value = desiredSort;
     }
 
-    this.toolbarEl.hidden = activeCount === 0;
+    this.footerEl.hidden = activeCount === 0;
     const showSearch = activeCount > SEARCH_THRESHOLD;
     this.searchWrapEl.hidden = !showSearch;
     if (!showSearch && this._searchQuery) {
@@ -274,8 +278,10 @@ export class RecentFilesPane extends SideDrawerPane {
       this.searchInputEl.value = '';
     }
 
-    this.clearBtn.hidden = totalCount === 0;
-    this.clearBtn.label = 'Clear all recent files';
+    this.clearBtn.hidden = unpinnedCount === 0;
+    this.clearBtn.label = pinnedCount > 0
+      ? 'Clear unpinned recent files (keeps pinned)'
+      : 'Clear all recent files';
   }
 
   _isEntryActive(entry) {
@@ -349,10 +355,7 @@ export class RecentFilesPane extends SideDrawerPane {
           <div class="recent-empty-state">
             <ui-glyph icon="history" variant="static" class="recent-empty-icon"></ui-glyph>
             <p class="recent-empty-text">${escapeHtml(desc)}</p>
-            <button type="button" class="drawer-btn recent-empty-cta" data-action="open-local">
-              <ui-glyph icon="open" variant="static" size="xs"></ui-glyph>
-              <span>Open Local File${openKey ? ` (${escapeHtml(openKey)})` : ''}</span>
-            </button>
+            <ui-button icon="open" class="recent-empty-cta" data-action="open-local">Open Local File${openKey ? ` (${escapeHtml(openKey)})` : ''}</ui-button>
           </div>
         `;
       } else {
@@ -361,10 +364,7 @@ export class RecentFilesPane extends SideDrawerPane {
           <div class="recent-empty-state">
             <ui-glyph icon="history" variant="static" class="recent-empty-icon"></ui-glyph>
             <p class="recent-empty-text">No recent online CSVs yet. Open any public CSV URL to access it here.</p>
-            <button type="button" class="drawer-btn recent-empty-cta" data-action="open-url">
-              <ui-glyph icon="open" variant="static" size="xs"></ui-glyph>
-              <span>Open from URL${urlKey ? ` (${escapeHtml(urlKey)})` : ''}</span>
-            </button>
+            <ui-button icon="open" class="recent-empty-cta" data-action="open-url">Open from URL${urlKey ? ` (${escapeHtml(urlKey)})` : ''}</ui-button>
           </div>
         `;
       }
@@ -376,17 +376,17 @@ export class RecentFilesPane extends SideDrawerPane {
       this.bodyEl.innerHTML = `
         <div class="recent-empty-state">
           <p class="recent-empty-text">No recent files match "${escapeHtml(this._searchQuery.trim())}".</p>
-          <button type="button" class="drawer-btn-sm recent-empty-cta" data-action="clear-search">Clear filter</button>
+          <ui-button size="sm" class="recent-empty-cta" data-action="clear-search">Clear filter</ui-button>
         </div>
       `;
       return;
     }
 
-    const cardsHtml = filtered.map((entry) => {
+    const itemsHtml = filtered.map((entry) => {
       const isActive = this._isEntryActive(entry);
       const isMissing = this._missingIds.has(entry.id);
       const cls = [
-        'recent-file-card',
+        'recent-file-item',
         entry.pinned ? 'pinned' : '',
         isActive ? 'is-active' : '',
         isMissing ? 'is-missing' : '',
@@ -400,28 +400,28 @@ export class RecentFilesPane extends SideDrawerPane {
 
       return `
         <div class="${cls}" role="button" tabindex="0" data-entry-id="${escapeHtml(entry.id)}" title="${escapeHtml(hoverTitle)}">
-          <div class="recent-card-top">
-            <div class="recent-card-title-wrap">
-              <span class="recent-card-name truncate">${escapeHtml(entry.name)}</span>
+          <div class="recent-item-top">
+            <div class="recent-item-title-wrap">
+              <span class="recent-item-name truncate">${escapeHtml(entry.name)}</span>
               ${isActive ? '<span class="recent-pill recent-pill-active">Active</span>' : ''}
               ${isMissing ? '<span class="recent-pill recent-pill-missing">Missing</span>' : ''}
             </div>
-            <div class="recent-card-actions">
+            <div class="recent-item-actions">
               <ui-glyph icon="pin" class="recent-pin-btn"${entry.pinned ? ' active' : ''} data-action="pin" title="${pinTitle}"></ui-glyph>
               <ui-glyph icon="off" variant="reject" class="recent-remove-btn" data-action="remove" title="Remove from history"></ui-glyph>
             </div>
           </div>
           ${hasBottom ? `
-            <div class="recent-card-bottom">
-              ${metaParts.length > 0 ? `<div class="recent-card-meta truncate">${metaParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span class="recent-meta-sep">·</span>')}</div>` : ''}
-              ${domain ? `<span class="recent-card-domain truncate" role="button" tabindex="0" data-action="copy-url" title="Click to copy URL&#10;${escapeHtml(entry.url || domain)}">${escapeHtml(domain)}</span>` : ''}
+            <div class="recent-item-bottom">
+              ${metaParts.length > 0 ? `<div class="recent-item-meta truncate">${metaParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span class="recent-meta-sep">·</span>')}</div>` : ''}
+              ${domain ? `<span class="recent-item-domain truncate" role="button" tabindex="0" data-action="copy-url" title="Click to copy URL&#10;${escapeHtml(entry.url || domain)}">${escapeHtml(domain)}</span>` : ''}
             </div>
           ` : ''}
         </div>
       `;
     }).join('');
 
-    this.bodyEl.innerHTML = `<div class="recent-file-list">${cardsHtml}</div>`;
+    this.bodyEl.innerHTML = `<div class="recent-file-list">${itemsHtml}</div>`;
   }
 
   _findEntry(id) {
@@ -452,8 +452,8 @@ export class RecentFilesPane extends SideDrawerPane {
         this._renderActiveList();
         return;
       }
-      const card = cta.closest('.recent-file-card[data-entry-id]');
-      const entry = this._findEntry(card?.dataset.entryId);
+      const item = cta.closest('.recent-file-item[data-entry-id]');
+      const entry = this._findEntry(item?.dataset.entryId);
       if (!entry) return;
       event.stopPropagation();
       if (action === 'pin') {
@@ -467,9 +467,9 @@ export class RecentFilesPane extends SideDrawerPane {
       return;
     }
 
-    const card = event.target.closest('.recent-file-card[data-entry-id]');
-    if (!card) return;
-    const entry = this._findEntry(card.dataset.entryId);
+    const item = event.target.closest('.recent-file-item[data-entry-id]');
+    if (!item) return;
+    const entry = this._findEntry(item.dataset.entryId);
     if (!entry) return;
 
     if (entry.kind === 'online' && (event.ctrlKey || event.metaKey)) {
@@ -481,9 +481,9 @@ export class RecentFilesPane extends SideDrawerPane {
 
   _handleBodyAuxClick(event) {
     if (event.button !== 1) return;
-    const card = event.target.closest('.recent-file-card[data-entry-id]');
-    if (!card) return;
-    const entry = this._findEntry(card.dataset.entryId);
+    const item = event.target.closest('.recent-file-item[data-entry-id]');
+    if (!item) return;
+    const entry = this._findEntry(item.dataset.entryId);
     if (entry?.kind === 'online' && entry.url) {
       event.preventDefault();
       this._openOnlineInNewTab(entry);
@@ -492,20 +492,20 @@ export class RecentFilesPane extends SideDrawerPane {
 
   _handleBodyKeyDown(event) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
-    const copyDomain = event.target.closest('.recent-card-domain[data-action="copy-url"]');
+    const copyDomain = event.target.closest('.recent-item-domain[data-action="copy-url"]');
     if (copyDomain) {
-      const card = copyDomain.closest('.recent-file-card[data-entry-id]');
-      const entry = this._findEntry(card?.dataset.entryId);
+      const item = copyDomain.closest('.recent-file-item[data-entry-id]');
+      const entry = this._findEntry(item?.dataset.entryId);
       if (!entry?.url) return;
       event.preventDefault();
       event.stopPropagation();
       this._copyEntryUrl(entry.url);
       return;
     }
-    const card = event.target.closest('.recent-file-card[data-entry-id]');
-    if (!card || event.target !== card) return;
+    const item = event.target.closest('.recent-file-item[data-entry-id]');
+    if (!item || event.target !== item) return;
     event.preventDefault();
-    const entry = this._findEntry(card.dataset.entryId);
+    const entry = this._findEntry(item.dataset.entryId);
     if (!entry) return;
     if (entry.kind === 'online' && (event.ctrlKey || event.metaKey)) {
       this._openOnlineInNewTab(entry);
@@ -599,10 +599,17 @@ export class RecentFilesPane extends SideDrawerPane {
   }
 
   async _handleClearAll() {
-    if (this._entries.local.length + this._entries.online.length === 0) return;
-    this._missingIds.clear();
-    await recentFilesStore.clearAll();
-    Notification.quick('Cleared all recent files');
+    const allEntries = [...this._entries.local, ...this._entries.online];
+    const unpinned = allEntries.filter((e) => !e.pinned);
+    if (unpinned.length === 0) return;
+    for (const entry of unpinned) this._missingIds.delete(entry.id);
+    const { removedCount, keptPinnedCount } = await recentFilesStore.clearAll({ includePinned: false });
+    if (removedCount === 0) return;
+    Notification.quick(
+      keptPinnedCount > 0
+        ? `Cleared recent files (${keptPinnedCount} pinned kept)`
+        : 'Cleared all recent files'
+    );
   }
 }
 

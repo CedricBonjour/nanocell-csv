@@ -21,7 +21,7 @@ faq:
   - q: "How does NanoCell prevent teams from exporting inconsistent delimiters or encodings?"
     a: "Enable Always force save with defaults in Settings (Ctrl+,) so Ctrl+S always writes your standardized company dialect (e.g., UTF-8, Comma, LF/CRLF), and turn on Save-Strict to block saves containing unescaped delimiters, quotes, or newlines."
   - q: "What license applies when using NanoCell CSV at a for-profit company?"
-    a: "NanoCell is source-available under the PolyForm Strict License 1.0.0: free for personal, academic, nonprofit, research, and government use, while for-profit businesses using it in commercial operations need a commercial license (email nanocell.csv@gmail.com for team seats or a 30-day evaluation)."
+    a: "NanoCell is source-available under the PolyForm Strict License 1.0.0 with additional commercial permissions: free for personal, educational, nonprofit, public research, and government use. For commercial or workplace use, start with the free 30-day workplace evaluation (no sign-up or prior approval needed), then send a good-faith notification to nanocell.csv@gmail.com explaining your organization, team size, and use case—until you get an answer, you can keep using NanoCell for free (internally, within the use case described), and if relevant for your scale, we'll get back to you with a fair offer."
 ---
 # How to Stop Your Team from Breaking Company CSV Files
 
@@ -59,8 +59,13 @@ Unlike online CSV viewers or cloud spreadsheets, NanoCell runs **100% client-sid
 
 ## Team & Commercial Licensing (PolyForm Strict 1.0.0)
 
-NanoCell CSV is **source-available** on [GitHub](https://github.com/CedricBonjour/nanocell-csv) under the **PolyForm Strict License 1.0.0**:
-- **Free** for personal, educational, nonprofit, public research, and government/public-sector organizations.
-- **Commercial teams:** For-profit businesses deploying NanoCell for commercial operations require a commercial license. Email `nanocell.csv@gmail.com` for straightforward team licensing or a **30-day workplace evaluation**.
+NanoCell CSV is **source-available** on [GitHub](https://github.com/CedricBonjour/nanocell-csv) under the **PolyForm Strict License 1.0.0** with additional commercial permissions in the [Terms & License](/terms_of_use_and_license.html):
+
+- **Free** for personal, educational, nonprofit, public research, and government use.
+- **Commercial / workplace use:**
+  1. Free **30-day workplace evaluation** (no sign-up or prior approval needed).
+  2. Send a **good-faith notification** to `nanocell.csv@gmail.com` explaining your organization, team size, and use case.
+  3. Until you get an answer, you can **keep using NanoCell for free** (internally, within the use case you described).
+  4. **If relevant for your scale, we'll get back to you with a fair offer** to work out a commercial agreement.
 
 Want to compare NanoCell against Excel, LibreOffice, and desktop CSV editors before standardizing? Read our [2026 Free & Offline CSV Editors Comparison](/article/best-free-offline-csv-editors-comparison.html) or test NanoCell live with our [Leading-Zeros & SKUs Sample CSV](/app/?sample=leading-zeros-skus.csv).

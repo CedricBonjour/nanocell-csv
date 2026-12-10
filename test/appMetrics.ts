@@ -1296,7 +1296,7 @@ export function printAppMetricsReport(report: AppMetricsReport): void {
   );
   console.log(
     paint(
-      '  Excluded: Outside app/ (web/, brand/, articles/, public/, test/, dist/) + unreferenced app/ files',
+      '  Excluded: Outside app/ (web/, articles/, public/, test/, dist/) + unreferenced app/ files',
       ANSI.dim
     )
   );

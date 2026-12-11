@@ -31,21 +31,41 @@
       <div class="br-sec-head">
         <h2>Meta Banner Image</h2>
       </div>
-      <button type="button" class="br-banner-card" id="meta-banner-card" aria-label="Copy meta banner image to clipboard">
+      <div class="br-banner-card" id="meta-banner-card" role="region" aria-roledescription="carousel" aria-label="Meta banner images">
         <div class="br-banner-head">
           <div class="br-banner-title">
-            <code>nanocell_meta_image_banner.webp</code>
+            <code id="meta-banner-file">nanocell_meta_image_banner.webp</code>
             <span class="br-chip" id="meta-banner-dims">1200&times;675</span>
+            <span class="br-chip" id="meta-banner-counter">1 / 2</span>
           </div>
-          <span class="br-copy-status" id="meta-banner-status">
+          <button type="button" class="br-banner-copy-btn br-copy-status" id="meta-banner-status" aria-label="Copy current banner image to clipboard">
             <svg class="br-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             <span>Copy image</span>
-          </span>
+          </button>
         </div>
-        <div class="br-banner-stage">
-          <img id="meta-banner-img" src="/nanocell_meta_image_banner.webp" alt="NanoCell CSV meta banner image" width="1200" height="675" decoding="async">
+        <div class="br-banner-stage" id="meta-banner-stage">
+          <div class="br-banner-track" id="meta-banner-track">
+            <button type="button" class="br-banner-slide" data-slide-idx="0" aria-label="Copy nanocell_meta_image_banner.webp to clipboard">
+              <img src="/nanocell_meta_image_banner.webp" alt="NanoCell CSV meta banner image" width="1200" height="675" decoding="async">
+            </button>
+            <button type="button" class="br-banner-slide" data-slide-idx="1" aria-label="Copy nanocell_cyberpunk_image_banner.webp to clipboard">
+              <img src="/nanocell_cyberpunk_image_banner.webp" alt="NanoCell CSV cyberpunk banner image" width="1200" height="675" decoding="async">
+            </button>
+          </div>
         </div>
-      </button>
+        <div class="br-carousel-controls">
+          <button type="button" class="br-carousel-nav" id="meta-banner-prev" aria-label="Previous banner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <div class="br-carousel-dots" id="meta-banner-dots" role="tablist" aria-label="Select banner image">
+            <button type="button" class="br-carousel-dot is-active" role="tab" aria-selected="true" data-slide-to="0" aria-label="Banner 1: nanocell_meta_image_banner.webp"></button>
+            <button type="button" class="br-carousel-dot" role="tab" aria-selected="false" data-slide-to="1" aria-label="Banner 2: nanocell_cyberpunk_image_banner.webp"></button>
+          </div>
+          <button type="button" class="br-carousel-nav" id="meta-banner-next" aria-label="Next banner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+      </div>
     </section>
 
     <section class="br-section" id="assets">
@@ -378,18 +398,57 @@
       } catch {}
     });
 
-    const bannerCard = document.getElementById('meta-banner-card');
-    const bannerImg = document.getElementById('meta-banner-img');
-    const bannerDims = document.getElementById('meta-banner-dims');
-    const bannerStatus = document.getElementById('meta-banner-status');
+    const BANNERS = [
+      { file: 'nanocell_meta_image_banner.webp', src: '/nanocell_meta_image_banner.webp' },
+      { file: 'nanocell_cyberpunk_image_banner.webp', src: '/nanocell_cyberpunk_image_banner.webp' }
+    ];
 
-    function syncBannerDims() {
-      if (bannerImg?.naturalWidth && bannerImg?.naturalHeight && bannerDims) {
-        bannerDims.textContent = `${bannerImg.naturalWidth}×${bannerImg.naturalHeight}`;
+    const bannerCard = document.getElementById('meta-banner-card');
+    const bannerTrack = document.getElementById('meta-banner-track');
+    const bannerStage = document.getElementById('meta-banner-stage');
+    const bannerFile = document.getElementById('meta-banner-file');
+    const bannerDims = document.getElementById('meta-banner-dims');
+    const bannerCounter = document.getElementById('meta-banner-counter');
+    const bannerStatus = document.getElementById('meta-banner-status');
+    const bannerPrev = document.getElementById('meta-banner-prev');
+    const bannerNext = document.getElementById('meta-banner-next');
+    const bannerDots = Array.from(document.querySelectorAll('#meta-banner-dots .br-carousel-dot'));
+    const bannerSlides = Array.from(document.querySelectorAll('#meta-banner-track .br-banner-slide'));
+    const bannerImgs = bannerSlides.map((slide) => slide.querySelector('img'));
+    let activeBannerIdx = 0;
+
+    function syncBannerDims(idx = activeBannerIdx) {
+      const img = bannerImgs[idx];
+      if (img?.naturalWidth && img?.naturalHeight && bannerDims) {
+        bannerDims.textContent = `${img.naturalWidth}×${img.naturalHeight}`;
       }
     }
-    if (bannerImg?.complete) syncBannerDims();
-    bannerImg?.addEventListener('load', syncBannerDims);
+
+    function setActiveBanner(nextIdx) {
+      activeBannerIdx = ((nextIdx % BANNERS.length) + BANNERS.length) % BANNERS.length;
+      const current = BANNERS[activeBannerIdx];
+      if (bannerTrack) bannerTrack.style.transform = `translateX(-${activeBannerIdx * 100}%)`;
+      if (bannerFile) bannerFile.textContent = current.file;
+      if (bannerCounter) bannerCounter.textContent = `${activeBannerIdx + 1} / ${BANNERS.length}`;
+      syncBannerDims(activeBannerIdx);
+      bannerDots.forEach((dot, idx) => {
+        const active = idx === activeBannerIdx;
+        dot.classList.toggle('is-active', active);
+        dot.setAttribute('aria-selected', String(active));
+      });
+      bannerSlides.forEach((slide, idx) => {
+        slide.tabIndex = idx === activeBannerIdx ? 0 : -1;
+        slide.setAttribute('aria-hidden', String(idx !== activeBannerIdx));
+      });
+    }
+
+    bannerImgs.forEach((img, idx) => {
+      if (img?.complete && idx === activeBannerIdx) syncBannerDims(idx);
+      img?.addEventListener('load', () => {
+        if (idx === activeBannerIdx) syncBannerDims(idx);
+      });
+    });
+    setActiveBanner(0);
 
     async function copyRasterImage(imgEl) {
       if (!imgEl.complete) {
@@ -408,19 +467,67 @@
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
     }
 
-    bannerCard?.addEventListener('click', async () => {
-      if (!bannerImg) return;
+    async function copyActiveBanner() {
+      const img = bannerImgs[activeBannerIdx];
+      const meta = BANNERS[activeBannerIdx];
+      if (!img || !meta) return;
       try {
         if (navigator.clipboard?.write && typeof ClipboardItem === 'function') {
-          await copyRasterImage(bannerImg);
+          await copyRasterImage(img);
           flashStatus(bannerCard, bannerStatus, 'Image copied!');
           return;
         }
       } catch {}
       try {
-        await navigator.clipboard.writeText(manifest['text-meta-image'] || bannerImg.src);
+        const fallbackUrl = activeBannerIdx === 0
+          ? (manifest['text-meta-image'] || `https://www.nanocell-csv.com${meta.src}`)
+          : `https://www.nanocell-csv.com${meta.src}`;
+        await navigator.clipboard.writeText(fallbackUrl);
         flashStatus(bannerCard, bannerStatus, 'URL copied!');
       } catch {}
+    }
+
+    let touchStartX = null;
+    let suppressSlideClick = false;
+    bannerStage?.addEventListener('touchstart', (e) => {
+      touchStartX = e.touches[0]?.clientX ?? null;
+      suppressSlideClick = false;
+    }, { passive: true });
+    bannerStage?.addEventListener('touchend', (e) => {
+      if (touchStartX == null) return;
+      const endX = e.changedTouches[0]?.clientX;
+      if (typeof endX === 'number') {
+        const dx = endX - touchStartX;
+        if (Math.abs(dx) > 40) {
+          suppressSlideClick = true;
+          setActiveBanner(activeBannerIdx + (dx < 0 ? 1 : -1));
+        }
+      }
+      touchStartX = null;
+    }, { passive: true });
+
+    bannerStatus?.addEventListener('click', copyActiveBanner);
+    bannerSlides.forEach((slide) => slide.addEventListener('click', () => {
+      if (suppressSlideClick) {
+        suppressSlideClick = false;
+        return;
+      }
+      copyActiveBanner();
+    }));
+    bannerPrev?.addEventListener('click', () => setActiveBanner(activeBannerIdx - 1));
+    bannerNext?.addEventListener('click', () => setActiveBanner(activeBannerIdx + 1));
+    bannerDots.forEach((dot) => {
+      dot.addEventListener('click', () => setActiveBanner(Number(dot.dataset.slideTo || 0)));
+    });
+
+    bannerCard?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setActiveBanner(activeBannerIdx - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setActiveBanner(activeBannerIdx + 1);
+      }
     });
 
     renderAssets('asset-grid', ALL_SVGS);

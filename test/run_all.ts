@@ -11,6 +11,7 @@ import { runDataValidatorTests } from './DataValidator.test.js';
 import { runEnvAndPwaTests } from './EnvAndPwa.test.js';
 import { runFileOpenTests } from './FileOpen.test.js';
 import { runSortIconsTests } from './SortIcons.test.js';
+import { runSecondaryNavTests } from './SecondaryNav.test.js';
 
 interface SuiteResult {
   name: string;
@@ -55,6 +56,7 @@ const suites: SuiteResult[] = [
   await runSuite('EnvAndPwa', runEnvAndPwaTests),
   await runSuite('FileOpen', runFileOpenTests),
   await runSuite('SortIcons', runSortIconsTests),
+  await runSuite('SecondaryNav', runSecondaryNavTests),
 ];
 
 const durationMs = performance.now() - startTime;

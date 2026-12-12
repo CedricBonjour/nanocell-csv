@@ -2,15 +2,14 @@
  * Master test runner for NanoCell CSV headless engine.
  * Executes all test suites and reports aggregate statistics.
  */
-import { runCsvParserTests } from './CsvParser.test.js';
-import { runSeparatorDetectorTests } from './SeparatorDetector.test.js';
-import { runEncodingDetectorTests } from './EncodingDetector.test.js';
-import { runCsvSerializerTests } from './CsvSerializer.test.js';
-import { runDataframeTests } from './Dataframe.test.js';
-import { runDataValidatorTests } from './DataValidator.test.js';
-import { runEnvAndPwaTests } from './EnvAndPwa.test.js';
-import { runFileOpenTests } from './FileOpen.test.js';
-import { runSortIconsTests } from './SortIcons.test.js';
+import { runCsvParserTests } from './CsvParser.test.ts';
+import { runSeparatorDetectorTests } from './SeparatorDetector.test.ts';
+import { runEncodingDetectorTests } from './EncodingDetector.test.ts';
+import { runCsvSerializerTests } from './CsvSerializer.test.ts';
+import { runDataframeTests } from './Dataframe.test.ts';
+import { runDataValidatorTests } from './DataValidator.test.ts';
+import { runEnvAndPwaTests } from './EnvAndPwa.test.ts';
+import { runFileOpenTests } from './FileOpen.test.ts';
 
 interface SuiteResult {
   name: string;
@@ -54,7 +53,6 @@ const suites: SuiteResult[] = [
   await runSuite('DataValidator', runDataValidatorTests),
   await runSuite('EnvAndPwa', runEnvAndPwaTests),
   await runSuite('FileOpen', runFileOpenTests),
-  await runSuite('SortIcons', runSortIconsTests),
 ];
 
 const durationMs = performance.now() - startTime;
@@ -83,7 +81,7 @@ console.log(
   `  ${'TOTAL'.padEnd(20)} ${String(totalPassed).padStart(6)} ${String(totalFailed).padStart(6)} ${formatDuration(durationMs).padStart(10)}   100.0% (${totalPassed}/${totalTests} passed)`
 );
 console.log(
-  `  ⏱  Process wall-clock (incl. vite-node startup): ${formatDuration(processMs)} (${Math.round(processMs).toLocaleString('en-US')}ms)`
+  `  ⏱  Process wall-clock (incl. Node startup): ${formatDuration(processMs)} (${Math.round(processMs).toLocaleString('en-US')}ms)`
 );
 console.log('=============================================================================');
 

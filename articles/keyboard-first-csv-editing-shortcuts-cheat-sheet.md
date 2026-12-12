@@ -52,8 +52,8 @@ Type `sql`, `currency`, `utf`, `transpose`, or `markdown` below to preview how N
 | `Ctrl+H` | **Recent Files** (reopen, pin, sort & fuzzy-search local file history with zero byte duplication) |
 | `Ctrl+S` / `Ctrl+Shift+S` | **Save / Save As** |
 | `Ctrl+R` | **Reload File** from last save |
-| `Ctrl+I` | **File Info** (inspect & live-reparse encoding, delimiter, EOL, BOM) |
-| `Ctrl+,` | **Settings** (defaults, Read-Only, `""` preservation, Save-Strict) |
+| `Ctrl+I` | **File Info** (inspect & edit Read & Write / Save-Only dialect, `""` preservation, escape standard, EOL, BOM) |
+| `Ctrl+,` | **Settings** (Appearance, File Open, CSV File Defaults, Clipboard & Macros) |
 | `Alt+T` / `Ctrl+M` | **Cycle Theme** (7 themes) / **Toggle Menu Bar** |
 
 ### Filtering, Search & Navigation

@@ -6,7 +6,7 @@
  * ZERO browser/DOM imports.
  */
 
-import { CellRange, CellValue, normalizeCellValue, orderRange } from './Dataframe.js';
+import { type CellRange, type CellValue, normalizeCellValue, orderRange } from './Dataframe.ts';
 
 export interface IndexedDataframeOptions {
   readonly stride?: number;
@@ -83,7 +83,7 @@ export class IndexedDataframe {
 
   /**
    * Returns only the pinned/cached first block so legacy callers inspecting `.data`
-   * (such as HeaderDetector) never materialize the entire file in memory.
+   * (such as detectHasHeader) never materialize the entire file in memory.
    */
   get data(): string[][] {
     const block0 = this._blockCache.get(0);

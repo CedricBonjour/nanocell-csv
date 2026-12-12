@@ -5,7 +5,17 @@
  * action bar layout, and pure cell syntax classifiers.
  */
 
-export const THEMES = ['nord', 'light', 'slate', 'dark', 'solarized', 'night', 'dracula'] as const;
+export const THEME_BG1: Readonly<Record<string, string>> = {
+  nord: '#242933',
+  light: '#e7e7e7',
+  slate: '#f1f5f9',
+  dark: '#111111',
+  solarized: '#eee8d5',
+  night: '#0d0d0d',
+  dracula: '#21222c',
+};
+
+export const THEMES = Object.keys(THEME_BG1) as readonly string[];
 
 export const ENCODING_OPTIONS: readonly { readonly value: string; readonly label: string }[] = [
   { value: 'utf-8', label: 'UTF-8' },
@@ -35,6 +45,21 @@ export const DELIMITER_META: readonly DelimiterMeta[] = [
 
 export const DELIMITER_OPTIONS = DELIMITER_META.map(d => d.option) as readonly (',' | ';' | 'TAB' | '|')[];
 export const EOL_OPTIONS = ['CRLF', 'LF'] as const;
+
+export type EscapeMode = 'rfc' | 'backslash';
+
+export const ESCAPE_MODE_OPTIONS: readonly { readonly value: EscapeMode; readonly label: string }[] = [
+  { value: 'rfc', label: 'RFC 4180' },
+  { value: 'backslash', label: 'Backslash' },
+];
+
+export type NumberSortMode = 'before' | 'after' | 'as_text';
+
+export const NUMBER_SORT_OPTIONS: readonly { readonly value: NumberSortMode; readonly label: string }[] = [
+  { value: 'before', label: 'Before text' },
+  { value: 'after', label: 'After text' },
+  { value: 'as_text', label: 'As text' },
+];
 
 export function formatDelimiterDisplay(sep?: string | null): string {
   if (!sep) return ', (Comma)';
@@ -93,6 +118,9 @@ export const CURRENCY_ALPHA_ENTRIES: readonly (readonly [string, string])[] = [
   ['RM', 'MYR'], ['Rp', 'IDR'], ['Ft', 'HUF'],
 ];
 
+export const CURRENCY_SYMBOL_ALT = CURRENCY_SYMBOL_ENTRIES.map(([k]) => escapeRegex(k)).join('|');
+export const CURRENCY_ALPHA_ALT = CURRENCY_ALPHA_ENTRIES.map(([k]) => escapeRegex(k)).join('|');
+
 export const WORD_BOOL_TOKENS: ReadonlySet<string> = new Set([
   'true', 'false', 'yes', 'no', 'vrai', 'faux', 'oui', 'non',
   '✓', '✔', '☑', '✅', '🗙', '✗', '✘', '✕', '✖', '☐', '❌',
@@ -107,6 +135,7 @@ export interface ValidationRuleMeta {
   readonly id: string;
   readonly cmdId: string;
   readonly label: string;
+  readonly menuLabel?: string;
   readonly description: string;
   readonly icon: string;
   readonly skipColumns?: boolean;
@@ -118,29 +147,38 @@ export interface ValidationRuleMeta {
 
 export const VALIDATION_RULE_DEFS: readonly ValidationRuleMeta[] = [
   { id: 'headers', cmdId: 'validateHeaders', label: 'Headers & SQL Compliance', description: 'Sanitize column headers for SQL identifier standards and duplicates', icon: 'validate_headers', skipColumns: true, key: 'H', ctrl: true, shift: true },
-  { id: 'dates', cmdId: 'validateDates', label: 'Format Dates', description: 'Standardize date formats across columns to YYYY-mm-dd', icon: 'date_checker' },
-  { id: 'currency_split', cmdId: 'validateCurrencySplit', label: 'Format & Split Currency', description: 'Extract currency symbols/ISO codes to a new column and format numbers', icon: 'decimal' },
-  { id: 'currency_inline', cmdId: 'validateCurrencyInline', label: 'Format Currency (No Split)', description: 'Format currency amounts and normalize symbols/ISO codes in-place (e.g. 1234.56 EUR)', icon: 'decimal' },
-  { id: 'numbers', cmdId: 'validateNumbers', label: 'Format Numbers', description: 'Normalize locale thousand separators, decimal commas, and accounting negatives', icon: '123' },
-  { id: 'integers', cmdId: 'validateIntegers', label: 'Format Integers', description: 'Normalize numbers and round decimal values to whole integers', icon: 'integer' },
-  { id: 'booleans', cmdId: 'validateBooleans', label: 'Format Booleans (true/false)', description: 'Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off, ✓/✕, ✅/❌) to true/false', icon: 'true' },
+  { id: 'dates', cmdId: 'validateDates', label: 'Format Dates', menuLabel: 'Date (yyyy-mm-dd)', description: 'Standardize date formats across columns to YYYY-mm-dd', icon: 'date_checker' },
+  { id: 'currency_split', cmdId: 'validateCurrencySplit', label: 'Format & Split Currency', menuLabel: 'Currency (Split)', description: 'Extract currency symbols/ISO codes to a new column and format numbers', icon: 'decimal' },
+  { id: 'currency_inline', cmdId: 'validateCurrencyInline', label: 'Format Currency (No Split)', menuLabel: 'Currency', description: 'Format currency amounts and normalize symbols/ISO codes in-place (e.g. 1234.56 EUR)', icon: 'decimal' },
+  { id: 'numbers', cmdId: 'validateNumbers', label: 'Format Numbers', menuLabel: 'Number', description: 'Normalize locale thousand separators, decimal commas, and accounting negatives', icon: '123' },
+  { id: 'integers', cmdId: 'validateIntegers', label: 'Format Integers', menuLabel: 'Integer', description: 'Normalize numbers and round decimal values to whole integers', icon: 'integer' },
+  { id: 'booleans', cmdId: 'validateBooleans', label: 'Format Booleans (true/false)', menuLabel: 'Boolean', description: 'Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off, ✓/✕, ✅/❌) to true/false', icon: 'true' },
   { id: 'null_literals', cmdId: 'validateNulls', label: 'Standardize Null Values', description: 'Clear placeholder tokens (NULL, N/A, #N/A, NaN, None, undefined) to empty cells', icon: 'remove' },
   { id: 'clean_empty', cmdId: 'validateCleanEmpty', label: 'Clean Empty Cells', description: 'Clear cells containing only non-visual characters (spaces, line returns, tabs, zero-width spaces) to empty', icon: 'remove' },
   { id: 'empty_rows_cols', cmdId: 'validateEmptyRowsCols', label: 'Trim Empty Rows & Columns', description: 'Detect and remove completely empty rows and columns across the sheet', icon: 'trim', skipColumns: true, key: 'T', ctrl: true, alt: true },
   { id: 'duplicate_rows', cmdId: 'validateDuplicates', label: 'Remove Duplicate Rows', description: 'Detect and remove exact duplicate rows across the sheet', icon: 'dup_rows', skipColumns: true },
-  { id: 'trim_whitespace', cmdId: 'validateWhitespace', label: 'Trim Whitespace', description: 'Remove edge whitespace, non-breaking spaces, and multiple internal spaces', icon: 'trim' },
+  { id: 'trim_whitespace', cmdId: 'validateWhitespace', label: 'Trim Whitespace', menuLabel: 'Trim Whitespace', description: 'Remove edge whitespace, non-breaking spaces, and multiple internal spaces', icon: 'trim' },
   { id: 'strip_accents', cmdId: 'validateAccents', label: 'Strip Accents / Diacritics', description: 'Replace accented and diacritic characters with ASCII equivalents', icon: 'replace' },
   { id: 'line_returns', cmdId: 'validateLineReturns', label: 'Replace Line Returns by Pipe', description: 'Replace embedded newline line breaks with pipe character (|)', icon: 'replace' },
   { id: 'double_quotes', cmdId: 'validateQuotes', label: 'Replace Double Quotes by Single', description: 'Replace double quotation marks (") with single quotes (\')', icon: 'replace' },
   { id: 'text_commas', cmdId: 'validateTextCommas', label: 'Replace Text Commas by Dash', description: 'Replace commas inside text cells with hyphens (-)', icon: 'replace' },
-  { id: 'lowercase', cmdId: 'validateLowercase', label: 'Force Lowercase', description: 'Convert all text cells to lowercase', icon: 'match_case' },
-  { id: 'uppercase', cmdId: 'validateUppercase', label: 'Force Uppercase', description: 'Convert all text cells to UPPERCASE', icon: 'match_case' },
+  { id: 'lowercase', cmdId: 'validateLowercase', label: 'Force Lowercase', menuLabel: 'Lowercase', description: 'Convert all text cells to lowercase', icon: 'match_case' },
+  { id: 'uppercase', cmdId: 'validateUppercase', label: 'Force Uppercase', menuLabel: 'Uppercase', description: 'Convert all text cells to UPPERCASE', icon: 'match_case' },
   { id: 'titlecase', cmdId: 'validateTitleCase', label: 'Format Title Case', description: 'Capitalize the first letter of each word in text cells', icon: 'match_case' },
 ];
 
+const FORMAT_MENU_ORDER = ['dates', 'currency_inline', 'currency_split', 'numbers', 'integers', 'booleans', 'lowercase', 'uppercase', 'trim_whitespace'] as const;
+export const FORMAT_MENU_RULES: readonly ValidationRuleMeta[] = FORMAT_MENU_ORDER
+  .map((id) => VALIDATION_RULE_DEFS.find((r) => r.id === id)!)
+  .filter(Boolean);
+
+function resolveBooleanFormat(opts?: RuleFormatOptions): string {
+  return opts?.booleanFormat && BOOLEAN_FORMAT_PAIRS[opts.booleanFormat] ? opts.booleanFormat : 'true/false';
+}
+
 function formatRuleField(rule: ValidationRuleMeta, field: 'label' | 'description', opts?: RuleFormatOptions): string {
   if (rule.id === 'booleans') {
-    const fmt = opts?.booleanFormat && BOOLEAN_FORMAT_PAIRS[opts.booleanFormat] ? opts.booleanFormat : 'true/false';
+    const fmt = resolveBooleanFormat(opts);
     return field === 'label'
       ? `Format Booleans (${fmt})`
       : `Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off, ✓/✕, ✅/❌) to ${fmt}`;
@@ -157,6 +195,9 @@ function formatRuleField(rule: ValidationRuleMeta, field: 'label' | 'description
 
 export const formatRuleLabel = (rule: ValidationRuleMeta, opts?: RuleFormatOptions): string =>
   formatRuleField(rule, 'label', opts);
+
+export const formatRuleMenuLabel = (rule: ValidationRuleMeta, opts?: RuleFormatOptions): string =>
+  rule.id === 'booleans' ? `Boolean (${resolveBooleanFormat(opts)})` : (rule.menuLabel || rule.label);
 
 export const formatRuleDescription = (rule: ValidationRuleMeta, opts?: RuleFormatOptions): string =>
   formatRuleField(rule, 'description', opts);
@@ -222,13 +263,13 @@ const BASE_COMMAND_DEFS: Record<string, CommandMeta> = {
   openUrl: { label: 'Open CSV from URL', key: 'O', ctrl: true, shift: true, whileEditing: true, description: 'Open a remote CSV file from an HTTP/HTTPS URL' },
   copyShareLink: { label: 'Copy Shareable NanoCell Link', description: 'Copy direct /app/?link=... URL for the current remote CSV' },
   save: { label: 'Save', key: 'S', ctrl: true, whileEditing: true, description: 'Save' },
-  saveWithDefaults: { label: 'Save with Defaults', whileEditing: true, description: 'Save file using global Save (defaults) settings' },
-  setDialectDefaults: { label: 'Set File Settings to Defaults', description: 'Reset file Read & Write Settings to global defaults without saving' },
+  saveWithDefaults: { label: 'Save with Defaults', whileEditing: true, description: 'Save file using global CSV File Defaults settings' },
+  setDialectDefaults: { label: 'Set File Settings to Defaults', description: 'Reset file dialect settings to global CSV File Defaults without saving' },
   saveAs: { label: 'Save As', key: 'S', ctrl: true, shift: true, whileEditing: true, description: 'Save As' },
   reloadFile: { label: 'Reload File', icon: 'reload_file', key: 'R', ctrl: true, whileEditing: true, description: 'Reload file from last save' },
-  reparseFile: { label: 'Re-parse File', icon: 'reload_file', description: 'Re-parse open file using File Info encoding and delimiter' },
+  reparseFile: { label: 'Re-parse File', icon: 'reload_file', description: 'Re-parse open file using File Info Read & Write settings' },
   reparseAuto: { label: 'Auto-Detect Dialect (Re-parse)', description: 'Re-parse open file with automatic encoding and delimiter detection' },
-  fileInfo: { label: 'File Info', icon: 'info', key: 'I', ctrl: true, whileEditing: true, description: 'Show and edit file dialect, encoding, delimiter, EOL, BOM, and dimensions' },
+  fileInfo: { label: 'File Info', icon: 'info', key: 'I', ctrl: true, whileEditing: true, description: 'Show and edit file dialect, encoding, delimiter, escape standard, empty strings, EOL, BOM, and dimensions' },
   expand: { label: 'Expand Row', key: 'E', ctrl: true, description: 'Expand first row to selection' },
   macros: { label: 'Macros', icon: 'macro', key: 'M', ctrl: true, shift: true, description: 'Open Macros pane (Multi-Step & Single-Step)' },
   nextOccurrence: { label: 'Next Occurrence', key: 'D', ctrl: true, description: 'Go to next occurrence of cell value' },
@@ -320,6 +361,20 @@ export function buildCommandCatalog(options?: {
     label: 'Toggle Byte Order Mark (BOM)',
     description: 'Toggle UTF-8 / UTF-16 Byte Order Mark (BOM) for file save',
   };
+  for (const { value, label } of ESCAPE_MODE_OPTIONS) {
+    catalog[`setEscape_${value}`] = {
+      label: `Set Escape Standard: ${label}`,
+      description: `Set file escape character standard to ${label}`,
+    };
+  }
+  catalog.togglePreserveQuotedEmpty = {
+    label: 'Toggle Quoted Empty Strings ("")',
+    description: 'Toggle preserving quoted empty strings ("") distinct from unquoted empty/null cells for this file',
+  };
+  catalog.toggleAllowNewlinesOnSave = {
+    label: 'Toggle Line Returns on Save',
+    description: 'Toggle whether line returns inside cell values are authorized when saving this file',
+  };
 
   if (options?.onRun) {
     const onRun = options.onRun;
@@ -339,7 +394,20 @@ export const ACTION_BAR_SECTIONS: readonly { readonly cls: string; readonly item
 
 // --- Pure Cell Syntax & Canonical WYSIWYG Type Helpers ---
 
-export const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function escapeHtml(text: unknown): string {
+  const s = typeof text === 'string' ? text : String(text ?? '');
+  if (!/[&<>"']/.test(s)) return s;
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 function hasEdgeWhitespace(s: string): boolean {
   const first = s.charCodeAt(0);
@@ -411,10 +479,11 @@ export function isUrl(val: unknown): boolean {
 
 export function classifyCell(
   value: string,
-  options?: { readonly activeSep?: string; readonly highlightNonCompliant?: boolean }
+  options?: { readonly activeSep?: string; readonly escapeMode?: EscapeMode; readonly highlightNonCompliant?: boolean }
 ): string {
   const activeSep = options?.activeSep ?? ',';
   const highlightNonCompliant = options?.highlightNonCompliant ?? true;
+  const isBackslash = options?.escapeMode === 'backslash';
   let cls = '';
   if (value[0] === '!') cls += ' error';
   if (isNumeric(value)) cls += ' num';
@@ -422,7 +491,7 @@ export function classifyCell(
   if (isUrl(value)) cls += ' url';
   if (
     highlightNonCompliant &&
-    (value.includes(activeSep) || value.includes('"') || value.includes('\n') || value.includes('\r'))
+    (value.includes(activeSep) || value.includes('"') || value.includes('\n') || value.includes('\r') || (isBackslash && value.includes('\\')))
   ) {
     cls += ' non-compliant';
   }

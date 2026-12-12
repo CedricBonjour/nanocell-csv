@@ -1,5 +1,5 @@
-import { CsvParser, SeparatorDetector, TextCodec, LineTerminatorDetector, normalizeDelimiter } from '../core/Csv.js';
-import { PREVIEW_GAP_CELL } from '../core/Dataframe.js';
+import { CsvParser, CsvChunkWriter, SeparatorDetector, TextCodec, LineTerminatorDetector, normalizeDelimiter, normalizeEscapeMode } from '../core/Csv.ts';
+import { PREVIEW_GAP_CELL } from '../core/Dataframe.ts';
 import { deriveRemoteFileName, parseContentDispositionFilename, parseContentRange } from './utils.js';
 
 const CHUNK_SIZE = 500 * 1000;
@@ -13,9 +13,11 @@ let activeRunToken = 0;
 let activeAbortController = null;
 let activeIndexSession = null;
 
-function abortCsvRead() {
+function abortCsvRead({ keepIndexSession = false } = {}) {
   activeRunToken++;
-  activeIndexSession = null;
+  if (!keepIndexSession || !activeIndexSession?.isComplete) {
+    activeIndexSession = null;
+  }
   const ctrl = activeAbortController;
   activeAbortController = null;
   try { ctrl?.abort(); } catch {}
@@ -88,8 +90,8 @@ function computeExpectedColCount(rows) {
   return bestCols;
 }
 
-function endsInQuotes(text, startInQuotes = false, escapeChar = '"') {
-  const isBackslashEscape = escapeChar === '\\';
+function endsInQuotes(text, startInQuotes = false, escapeMode = 'rfc') {
+  const isBackslashEscape = normalizeEscapeMode(escapeMode) === 'backslash';
   let inQuotes = startInQuotes;
   for (let i = 0, len = text.length; i < len; i++) {
     const ch = text[i];
@@ -132,7 +134,7 @@ function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, ro
   const rowsA = parse(baseText);
   if (!baseText.includes('"')) return rowsA;
 
-  const esc = parserOpts.escapeChar ?? '"';
+  const esc = parserOpts.escapeMode ?? 'rfc';
   const scoreA = scorePreviewCandidate(rowsA, expectedCols, isEndOfFile);
   const unbalancedA = isEndOfFile ? endsInQuotes(baseText, false, esc) : false;
 
@@ -435,63 +437,100 @@ async function readSliceBytes(slice) {
   return new Uint8Array(0);
 }
 
-async function loadCsv(data, postFn = postWorkerMessage) {
-  if (data.viewOnly) return loadCsvViewOnly(data, postFn);
-  abortCsvRead();
-  const runToken = activeRunToken;
-  const {
-    file, readId, trimUnquoted, preserveQuotedEmpty = false, commentChar = '', escapeChar = '"',
-    encodingOverride = null, delimiterOverride = null
-  } = data;
-  const fileSize = file?.size || 0;
+function buildParserOpts(sep, encoding, opts = {}) {
+  return {
+    delimiter: sep,
+    trimUnquotedWhitespace: Boolean(opts.trimUnquoted),
+    preserveQuotedEmpty: Boolean(opts.preserveQuotedEmpty),
+    commentChar: opts.commentChar ?? '',
+    escapeMode: normalizeEscapeMode(opts.escapeMode),
+    encoding,
+  };
+}
+
+function parseMaxEditableBytes(editMaxFileSize = 10) {
+  const parsedCap = Number(editMaxFileSize);
+  return (Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : 10) * 1_000_000;
+}
+
+function isArchiveResponse(contentType, fileName) {
+  return /\b(?:zip|gzip|x-gzip)\b/i.test(contentType || '') || /\.(?:zip|gz)$/i.test(fileName || '');
+}
+
+function emitProgress(postFn, readId, phase, status, bytesLoaded, totalSize, fileName, lastModified, remoteMode) {
+  postFn({ cmd: 'read_progress', readId, phase, status, bytesLoaded, totalSize, fileName, lastModified, remoteMode });
+}
+
+function emitNetworkError(postFn, readId, url, err, fallbackMsg, activeArchiveType = null) {
+  const isOffline = globalThis.navigator?.onLine === false;
+  const errMsg = String(err?.message || '');
+  const isArchiveError = Boolean(activeArchiveType) && !isOffline && !/network|fetch|connection|socket|abort|offline/i.test(errMsg);
+  postFn({
+    cmd: 'read_error',
+    readId,
+    code: isOffline ? 'offline' : (isArchiveError ? 'unsupported_archive' : 'cors_or_network'),
+    message: err?.message || fallbackMsg,
+    url,
+  });
+}
+
+function createStreamAssembler(data, postFn) {
+  const { readId, encodingOverride = null, delimiterOverride = null } = data;
   const hasExplicitDelimiter = Boolean(delimiterOverride);
   const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
   let sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : ',';
+  let sepDetected = hasExplicitDelimiter;
+  let eol = null;
+  let eolDetected = false;
+  let parser = null;
+  let pendingRows = [];
+  let pendingOffset = 0;
+  let iteration = 0;
+  let totalRowsEmitted = 0;
+  let totalRowsParsed = 0;
+  let headerColCount = 0;
+  let firstChunkEmitted = false;
+  let completionEmitted = false;
 
-  if (!file || fileSize === 0) {
-    postFn({
-      cmd: 'chunk_loaded', readId, status: 1.0, chunk: [[]], chunkId: 1,
-      isFirstChunk: true, isComplete: true, viewOnly: false,
-      sep, encoding: decoder.encoding, hasBom: false, eol: null, rowCount: 0
-    });
-    return;
-  }
+  const createParser = () => new CsvParser(buildParserOpts(sep, decoder.encoding, data));
 
-  let offset = 0, iteration = 0, sepDetected = hasExplicitDelimiter;
-  let eol = null, eolDetected = false;
-  let totalRowsEmitted = 0, firstChunkEmitted = false, completionEmitted = false;
-  let pendingRows = [], pendingOffset = 0, parser = null;
+  const compact = () => {
+    if (pendingOffset >= pendingRows.length) {
+      pendingRows = [];
+      pendingOffset = 0;
+    } else if (pendingOffset > 10000) {
+      pendingRows = pendingRows.slice(pendingOffset);
+      pendingOffset = 0;
+    }
+  };
 
-  const createParser = () => new CsvParser({
-    delimiter: sep,
-    trimUnquotedWhitespace: Boolean(trimUnquoted),
-    preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
-    commentChar,
-    escapeChar,
-    encoding: decoder.encoding,
-  });
-
-  const emitChunk = (rows, isFirst, isComplete, currentStatus) => {
+  const emit = (rows, isFirst, isComplete, currentStatus, extra = null, transfer = null) => {
+    if (isFirst) activeIndexSession = null;
     iteration++;
     totalRowsEmitted += rows.length;
     if (isComplete) completionEmitted = true;
-    postFn({
-      cmd: 'chunk_loaded', readId, status: isComplete ? 1.0 : currentStatus,
-      chunk: rows, chunkId: iteration, isFirstChunk: isFirst,
-      isComplete, viewOnly: false, sep, encoding: decoder.encoding, hasBom: decoder.hasBom, eol, rowCount: totalRowsEmitted
-    });
+    const msg = {
+      cmd: 'chunk_loaded',
+      readId,
+      status: isComplete ? 1.0 : currentStatus,
+      chunk: rows,
+      chunkId: iteration,
+      isFirstChunk: isFirst,
+      isComplete,
+      viewOnly: false,
+      sep,
+      encoding: decoder.encoding,
+      hasBom: decoder.hasBom,
+      eol,
+      rowCount: totalRowsEmitted,
+      ...(extra || {}),
+    };
+    if (transfer) postFn(msg, transfer);
+    else postFn(msg);
   };
 
-  while (offset < fileSize && runToken === activeRunToken) {
-    const nextSize = Math.min(CHUNK_SIZE, fileSize - offset);
-    const slice = file.slice(offset, offset + nextSize);
-    offset += nextSize;
-    const isFileReadComplete = offset >= fileSize;
-
-    const bytes = await readSliceBytes(slice);
-    if (runToken !== activeRunToken) return;
-    const rawText = decoder.decode(bytes, isFileReadComplete);
-
+  const feed = (bytes, isFinal) => {
+    const rawText = decoder.decode(bytes, isFinal);
     if (rawText.length > 0) {
       if (!sepDetected) {
         sep = SeparatorDetector.detect(rawText);
@@ -507,142 +546,247 @@ async function loadCsv(data, postFn = postWorkerMessage) {
       }
     }
     parser ||= createParser();
-
-    const parsedRows = parser.parseChunk(rawText, isFileReadComplete);
+    const parsedRows = parser.parseChunk(rawText, isFinal);
+    if (headerColCount === 0 && parsedRows.length > 0 && parsedRows[0]?.length > 0) {
+      headerColCount = parsedRows[0].length;
+    }
     for (let r = 0; r < parsedRows.length; r++) pendingRows.push(parsedRows[r]);
+    totalRowsParsed += parsedRows.length;
+  };
 
-    const currentStatus = Math.min(1.0, offset / fileSize);
-
+  const flush = (currentStatus, { isFinal = false, firstTarget = FIRST_CHUNK_TARGET, extra = null } = {}) => {
     if (!firstChunkEmitted) {
       const available = pendingRows.length - pendingOffset;
-      if (available >= FIRST_CHUNK_TARGET || isFileReadComplete) {
-        const chunkSize = (!isFileReadComplete && available > FIRST_CHUNK_TARGET) ? FIRST_CHUNK_TARGET : available;
+      if (available >= firstTarget || isFinal) {
+        const chunkSize = (!isFinal && available > firstTarget) ? firstTarget : available;
         const firstChunkRows = pendingRows.slice(pendingOffset, pendingOffset + chunkSize);
         pendingOffset += chunkSize;
         firstChunkEmitted = true;
-        const outRows = (firstChunkRows.length === 0 && isFileReadComplete) ? [[]] : firstChunkRows;
-        emitChunk(outRows, true, isFileReadComplete && pendingOffset >= pendingRows.length, currentStatus);
+        const outRows = (firstChunkRows.length === 0 && isFinal) ? [[]] : firstChunkRows;
+        emit(outRows, true, isFinal && pendingOffset >= pendingRows.length, currentStatus, extra);
       }
     }
 
-    while (firstChunkEmitted && (pendingRows.length - pendingOffset >= STREAM_BATCH_ROWS || (isFileReadComplete && pendingRows.length > pendingOffset))) {
+    while (firstChunkEmitted && (pendingRows.length - pendingOffset >= STREAM_BATCH_ROWS || (isFinal && pendingRows.length > pendingOffset))) {
       const remaining = pendingRows.length - pendingOffset;
-      const chunkSize = isFileReadComplete ? remaining : STREAM_BATCH_ROWS;
+      const chunkSize = isFinal ? remaining : STREAM_BATCH_ROWS;
       const chunkRows = pendingRows.slice(pendingOffset, pendingOffset + chunkSize);
       pendingOffset += chunkSize;
-      emitChunk(chunkRows, false, isFileReadComplete && pendingOffset >= pendingRows.length, currentStatus);
+      emit(chunkRows, false, isFinal && pendingOffset >= pendingRows.length, currentStatus, extra);
     }
 
-    if (isFileReadComplete && !completionEmitted) {
-      emitChunk([], !firstChunkEmitted, true, 1.0);
+    if (isFinal && !completionEmitted) {
+      emit([], !firstChunkEmitted, true, 1.0, extra);
       firstChunkEmitted = true;
     }
 
-    if (pendingOffset >= pendingRows.length) {
+    compact();
+  };
+
+  return {
+    get sep() { return sep; },
+    get encoding() { return decoder.encoding; },
+    get totalRowsParsed() { return totalRowsParsed; },
+    get headerColCount() { return headerColCount; },
+    get firstChunkEmitted() { return firstChunkEmitted; },
+    feed,
+    forceFlushParser() {
+      if (!parser) return;
+      const forced = parser.parseChunk('', true);
+      for (let r = 0; r < forced.length; r++) pendingRows.push(forced[r]);
+      totalRowsParsed += forced.length;
+    },
+    capPending(maxTotalRows) {
+      const allowedPending = Math.max(0, maxTotalRows - totalRowsEmitted);
+      if (pendingRows.length - pendingOffset > allowedPending) {
+        pendingRows = pendingRows.slice(pendingOffset, pendingOffset + allowedPending);
+        pendingOffset = 0;
+      }
+    },
+    drainRemaining() {
+      const remaining = pendingOffset > 0 ? pendingRows.slice(pendingOffset) : pendingRows;
       pendingRows = [];
       pendingOffset = 0;
-    } else if (pendingOffset > 10000) {
-      pendingRows = pendingRows.slice(pendingOffset);
-      pendingOffset = 0;
-    }
+      return remaining;
+    },
+    flush,
+    emit,
+  };
+}
+
+function computeSampleWindow(iteration, totalChunks, fileSize, windowSize, encoding) {
+  let startOffset = iteration === 1
+    ? 0
+    : (iteration === totalChunks
+      ? Math.max(0, fileSize - windowSize)
+      : Math.floor((iteration - 1) * (fileSize / totalChunks)));
+  if (iteration > 1 && (encoding === 'utf-16le' || encoding === 'utf-16be')) {
+    startOffset -= startOffset % 2;
   }
+  const endOffset = (iteration === totalChunks && totalChunks > 1)
+    ? fileSize
+    : Math.min(fileSize, startOffset + windowSize);
+  return { startOffset, endOffset };
+}
+
+function decodeSampleSlice(bytes, startOffset, endOffset, fileSize, decoder, sep, expectedCols, rowsPerChunk, parserData) {
+  const sliceBytes = (startOffset > 0 && decoder.encoding === 'utf-8') ? skipUtf8ContinuationBytes(bytes) : bytes;
+  const isEndOfFile = endOffset >= fileSize;
+  const text = decoder.decodeSlice(sliceBytes, isEndOfFile);
+  const resolvedSep = sep ?? (text ? SeparatorDetector.detect(text) : ',');
+  const eol = text ? LineTerminatorDetector.detect(text) : null;
+  if (!text) return { sep: resolvedSep, eol, matrix: [] };
+  const parserOpts = buildParserOpts(resolvedSep, decoder.encoding, parserData);
+  const matrix = startOffset > 0
+    ? parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, rowsPerChunk)
+    : new CsvParser(parserOpts).parseChunk(text, true);
+  return { sep: resolvedSep, eol, matrix };
+}
+
+function trimSampleChunk(matrix, iteration, totalChunks, rowsPerChunk, fallbackCols = 1) {
+  let rows = iteration === 1
+    ? matrix.slice(0, rowsPerChunk)
+    : (iteration === totalChunks
+      ? matrix.slice(-rowsPerChunk)
+      : (matrix.length > 1 ? matrix.slice(1, rowsPerChunk + 1) : matrix.slice(0, rowsPerChunk)));
+  if (iteration === 1 && rows.length === 0) rows = [[]];
+  else if (iteration !== 1) rows.unshift(new Array(rows[0]?.length || fallbackCols || 1).fill(PREVIEW_GAP_CELL));
+  return rows;
+}
+
+function emitEmptyLocalChunk(postFn, readId, viewOnly, sep, encoding, extra = null) {
+  postFn({
+    cmd: 'chunk_loaded', readId, status: 1.0, chunk: [[]], chunkId: 1,
+    isFirstChunk: true, isComplete: true, viewOnly, sep, encoding, hasBom: false, eol: null, rowCount: 0,
+    ...extra,
+  });
+}
+
+async function loadCsv(data, postFn = postWorkerMessage) {
+  if (data.viewOnly) return loadCsvViewOnly(data, postFn);
+  abortCsvRead();
+  const runToken = activeRunToken;
+  const { file, readId } = data;
+  const fileSize = file?.size || 0;
+  const assembler = createStreamAssembler(data, postFn);
+
+  if (!file || fileSize === 0) {
+    emitEmptyLocalChunk(postFn, readId, false, assembler.sep, assembler.encoding);
+    return;
+  }
+
+  let offset = 0;
+  while (offset < fileSize && runToken === activeRunToken) {
+    const nextSize = Math.min(CHUNK_SIZE, fileSize - offset);
+    const slice = file.slice(offset, offset + nextSize);
+    offset += nextSize;
+    const isFileReadComplete = offset >= fileSize;
+    const bytes = await readSliceBytes(slice);
+    if (runToken !== activeRunToken) return;
+    assembler.feed(bytes, isFileReadComplete);
+    assembler.flush(Math.min(1.0, offset / fileSize), { isFinal: isFileReadComplete });
+  }
+}
+
+async function runSampledPreview(opts) {
+  const { data, fileSize, runToken, postFn, defaultChunks = 1, defaultRows = 100, concurrency = 1, trackRowCount = false, readWindow, buildExtra, onError } = opts;
+  const { readId, previewChunks = defaultChunks, previewRows = defaultRows, encodingOverride = null, delimiterOverride = null } = data;
+  const totalChunks = Math.max(1, Math.floor(Number(previewChunks) || 1));
+  const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
+  const explicitSep = delimiterOverride ? normalizeDelimiter(delimiterOverride) : null;
+  const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
+  let sep = explicitSep ?? ',';
+  let eol = null;
+  let expectedCols = 1;
+  let totalRowsEmitted = 0;
+
+  const parse = (isFirst) => (bytes, s, e) => {
+    const sliceDecoder = (!isFirst && concurrency > 1)
+      ? TextCodec.createDecoder({ encoding: decoder.encoding })
+      : decoder;
+    return decodeSampleSlice(bytes, s, e, fileSize, sliceDecoder, isFirst ? explicitSep : sep, expectedCols, rowsPerChunk, data);
+  };
+
+  const emitChunk = (chunkId, rows) => {
+    const isFirst = chunkId === 1;
+    if (isFirst) activeIndexSession = null;
+    totalRowsEmitted += rows.length;
+    postFn({
+      cmd: 'chunk_loaded', readId, status: chunkId / totalChunks, chunk: rows, chunkId,
+      isFirstChunk: isFirst, isComplete: chunkId === totalChunks, viewOnly: true,
+      sep, encoding: decoder.encoding, hasBom: decoder.hasBom, eol,
+      rowCount: trackRowCount ? totalRowsEmitted : 0,
+      sampledChunks: chunkId, totalChunks, dividerCount: isFirst ? 0 : 1,
+      ...(buildExtra ? buildExtra() : null),
+    });
+  };
+
+  const first = await readWindow(1, totalChunks, rowsPerChunk, decoder.encoding, parse(true));
+  if (!first || first.stop || runToken !== activeRunToken) return first?.result ?? { handled: true };
+
+  ({ sep, eol } = first.parsed);
+  expectedCols = computeExpectedColCount(first.parsed.matrix);
+  const firstRows = trimSampleChunk(first.parsed.matrix, 1, totalChunks, rowsPerChunk);
+  const headerColCount = firstRows[0]?.length || 1;
+  emitChunk(1, firstRows);
+  if (totalChunks === 1 || runToken !== activeRunToken) return { handled: true };
+
+  const pendingQueue = Array.from({ length: totalChunks - 1 }, (_, idx) => idx + 2);
+  const completed = new Map();
+  let nextToEmit = 2;
+  let failedErr = null;
+
+  const workerLoop = async () => {
+    while (pendingQueue.length > 0 && runToken === activeRunToken && !failedErr) {
+      const iter = pendingQueue.shift();
+      try {
+        const res = await readWindow(iter, totalChunks, rowsPerChunk, decoder.encoding, parse(false));
+        if (!res || res.stop || runToken !== activeRunToken || failedErr) return;
+        completed.set(iter, trimSampleChunk(res.parsed.matrix, iter, totalChunks, rowsPerChunk, headerColCount));
+        while (completed.has(nextToEmit) && runToken === activeRunToken) {
+          const rows = completed.get(nextToEmit);
+          completed.delete(nextToEmit);
+          emitChunk(nextToEmit++, rows);
+        }
+      } catch (err) {
+        if (!failedErr) {
+          failedErr = err;
+          onError?.(err);
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, pendingQueue.length) }, workerLoop));
+  return { handled: true, error: failedErr };
 }
 
 async function loadCsvViewOnly(data, postFn = postWorkerMessage) {
   abortCsvRead();
   const runToken = activeRunToken;
-  const {
-    file, readId, previewChunks = 1, previewRows = 100, trimUnquoted, preserveQuotedEmpty = false, commentChar = '', escapeChar = '"',
-    encodingOverride = null, delimiterOverride = null
-  } = data;
+  const { file, readId, encodingOverride = null, delimiterOverride = null } = data;
   const fileSize = file?.size || 0;
-  const hasExplicitDelimiter = Boolean(delimiterOverride);
-  const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
-  let sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : ',';
-  let eol = null;
 
   if (!file || fileSize === 0) {
-    postFn({
-      cmd: 'chunk_loaded', readId, status: 1.0, chunk: [[]], chunkId: 1,
-      isFirstChunk: true, isComplete: true, viewOnly: true, sep, encoding: decoder.encoding, hasBom: false, eol, rowCount: 0,
-      sampledChunks: 0, totalChunks: 0, dividerCount: 0, bytesLoaded: 0,
-    });
+    const sep = delimiterOverride ? normalizeDelimiter(delimiterOverride) : ',';
+    const encoding = TextCodec.createDecoder({ encoding: encodingOverride }).encoding;
+    emitEmptyLocalChunk(postFn, readId, true, sep, encoding, { sampledChunks: 0, totalChunks: 0, dividerCount: 0, bytesLoaded: 0 });
     return;
   }
 
-  const totalChunks = Math.max(1, Math.floor(Number(previewChunks) || 1));
-  const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
   let bytesLoaded = 0;
-  let expectedCols = 1;
-
-  for (let iteration = 1; iteration <= totalChunks && runToken === activeRunToken; iteration++) {
-    let startOffset = iteration === 1
-      ? 0
-      : (iteration === totalChunks
-        ? Math.max(0, fileSize - CHUNK_SIZE)
-        : Math.floor((iteration - 1) * (fileSize / totalChunks)));
-
-    if (iteration > 1 && (decoder.encoding === 'utf-16le' || decoder.encoding === 'utf-16be')) {
-      startOffset -= startOffset % 2;
-    }
-
-    const endOffset = iteration === totalChunks ? fileSize : Math.min(fileSize, startOffset + CHUNK_SIZE);
-    const slice = file.slice(startOffset, endOffset);
-    const bytes = await readSliceBytes(slice);
-    if (runToken !== activeRunToken) return;
-    bytesLoaded += bytes.byteLength;
-
-    let sliceBytes = bytes;
-    if (iteration > 1 && startOffset > 0 && decoder.encoding === 'utf-8') {
-      sliceBytes = skipUtf8ContinuationBytes(sliceBytes);
-    }
-    const isEndOfFile = endOffset >= fileSize;
-    const result = decoder.decodeSlice(sliceBytes, isEndOfFile);
-
-    if (iteration === 1) {
-      sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : SeparatorDetector.detect(result);
-      eol = LineTerminatorDetector.detect(result);
-    }
-
-    const parserOpts = {
-      delimiter: sep,
-      trimUnquotedWhitespace: Boolean(trimUnquoted),
-      preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
-      commentChar,
-      escapeChar,
-      encoding: decoder.encoding,
-    };
-
-    let matrix;
-    if (!result) {
-      matrix = [];
-    } else if (iteration > 1 && startOffset > 0) {
-      matrix = parseJumpedPreviewSlice(result, parserOpts, expectedCols, isEndOfFile, rowsPerChunk);
-    } else {
-      matrix = new CsvParser(parserOpts).parseChunk(result, true);
-    }
-
-    if (iteration === 1) {
-      expectedCols = computeExpectedColCount(matrix);
-    }
-    matrix = iteration === 1
-      ? matrix.slice(0, rowsPerChunk)
-      : (iteration === totalChunks ? matrix.slice(-rowsPerChunk) : matrix.slice(1, rowsPerChunk + 1));
-
-    const dividerCount = iteration !== 1 ? 1 : 0;
-    if (iteration === 1 && matrix.length === 0) {
-      matrix = [[]];
-    } else if (iteration !== 1) {
-      matrix.unshift(new Array(matrix[0]?.length || 1).fill(PREVIEW_GAP_CELL));
-    }
-
-    postFn({
-      cmd: 'chunk_loaded', readId, status: iteration / totalChunks,
-      chunk: matrix, chunkId: iteration, isFirstChunk: iteration === 1,
-      isComplete: iteration === totalChunks, viewOnly: true, sep, encoding: decoder.encoding, hasBom: decoder.hasBom, eol, rowCount: 0,
-      sampledChunks: iteration, totalChunks, dividerCount, bytesLoaded,
-    });
-  }
+  await runSampledPreview({
+    data, fileSize, runToken, postFn, concurrency: 1,
+    readWindow: async (iter, totalChunks, _rowsPerChunk, encoding, parseBytes) => {
+      const { startOffset, endOffset } = computeSampleWindow(iter, totalChunks, fileSize, CHUNK_SIZE, encoding);
+      const bytes = await readSliceBytes(file.slice(startOffset, endOffset));
+      if (runToken !== activeRunToken) return { stop: true };
+      bytesLoaded += bytes.byteLength;
+      return { parsed: parseBytes(bytes, startOffset, endOffset) };
+    },
+    buildExtra: () => ({ bytesLoaded }),
+  });
 }
 
 async function fetchRemoteRange(fetchFn, primaryUrl, fallbackUrl, start, endExclusive, expectedTotal, signal) {
@@ -699,288 +843,97 @@ async function fetchRemoteRange(fetchFn, primaryUrl, fallbackUrl, start, endExcl
 }
 
 async function loadRemoteCsvRange(data, headMeta, runToken, controller, postFn, fetchFn) {
-  const {
-    url, readId, previewChunks = 8, previewRows = 8, trimUnquoted, preserveQuotedEmpty = false,
-    commentChar = '', escapeChar = '"', encodingOverride = null, delimiterOverride = null
-  } = data;
+  const { url, readId, previewRows = 8 } = data;
   const fileSize = headMeta.size;
   const rangeUrl = headMeta.resolvedUrl || url;
-  const totalChunks = Math.max(1, Math.floor(Number(previewChunks) || 1));
-  const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
-  const hasExplicitDelimiter = Boolean(delimiterOverride);
-  let remoteChunkBytes = Math.min(CHUNK_SIZE, Math.max(REMOTE_MIN_RANGE_BYTES, rowsPerChunk * 4096));
+  const rowsPerChunkHint = Math.max(1, Math.floor(Number(previewRows) || 100));
+  let remoteChunkBytes = Math.min(CHUNK_SIZE, Math.max(REMOTE_MIN_RANGE_BYTES, rowsPerChunkHint * 4096));
   let bytesTransferred = 0;
   let fileName = headMeta.fileName;
 
-  postFn({
-    cmd: 'read_progress',
-    readId,
-    phase: 'sampling',
-    status: 0,
-    bytesLoaded: 0,
-    totalSize: fileSize,
-    fileName,
-    lastModified: headMeta.lastModified,
-    remoteMode: 'range',
+  emitProgress(postFn, readId, 'sampling', 0, 0, fileSize, fileName, headMeta.lastModified, 'range');
+
+  const outcome = await runSampledPreview({
+    data,
+    fileSize,
+    runToken,
+    postFn,
+    defaultChunks: 8,
+    defaultRows: 8,
+    concurrency: REMOTE_RANGE_CONCURRENCY,
+    trackRowCount: true,
+    readWindow: async (iter, totalChunks, rowsPerChunk, encoding, parseBytes) => {
+      let { startOffset, endOffset } = computeSampleWindow(iter, totalChunks, fileSize, remoteChunkBytes, encoding);
+      const res = (iter === 1 && headMeta.prefetchedFirst?.bytes?.byteLength === endOffset)
+        ? headMeta.prefetchedFirst
+        : await fetchRemoteRange(fetchFn, rangeUrl, url, startOffset, endOffset, fileSize, controller.signal);
+      if (runToken !== activeRunToken || controller.signal.aborted) return { stop: true, result: { handled: true } };
+      if (!res.ok) {
+        if (iter === 1) return { stop: true, result: { fallbackToStream: true } };
+        throw res.error || new Error(`Range request failed (${res.reason || 'unknown'})`);
+      }
+
+      bytesTransferred += res.bytes.byteLength;
+      if (iter === 1) {
+        const dispName = parseContentDispositionFilename(res.contentDisposition);
+        if (dispName) fileName = dispName;
+        if (looksLikeHtml(res.bytes, res.contentType)) {
+          postFn({ cmd: 'read_error', readId, code: 'html_response', url, contentType: res.contentType });
+          return { stop: true, result: { handled: true } };
+        }
+      }
+
+      let parsed = parseBytes(res.bytes, startOffset, endOffset);
+      const minNeeded = (iter === 1 || iter === totalChunks) ? rowsPerChunk + 1 : rowsPerChunk + 2;
+      const canWiden = remoteChunkBytes < CHUNK_SIZE && (iter === totalChunks && iter > 1 ? startOffset > 0 : endOffset < fileSize);
+      if (parsed.matrix.length < minNeeded && canWiden) {
+        if (iter === 1) remoteChunkBytes = CHUNK_SIZE;
+        ({ startOffset, endOffset } = computeSampleWindow(iter, totalChunks, fileSize, CHUNK_SIZE, encoding));
+        const wide = await fetchRemoteRange(fetchFn, rangeUrl, url, startOffset, endOffset, fileSize, controller.signal);
+        if (runToken !== activeRunToken || controller.signal.aborted) return { stop: true, result: { handled: true } };
+        if (wide.ok) {
+          bytesTransferred += wide.bytes.byteLength;
+          parsed = parseBytes(wide.bytes, startOffset, endOffset);
+        }
+      }
+      return { parsed };
+    },
+    buildExtra: () => ({
+      fileName,
+      totalSize: fileSize,
+      lastModified: headMeta.lastModified,
+      remoteMode: 'range',
+      truncated: false,
+      bytesTransferred,
+    }),
+    onError: () => {
+      if (runToken === activeRunToken && !controller.signal.aborted) {
+        try { controller.abort(); } catch {}
+      }
+    },
   });
 
-  // Chunk 1: validate Range capability + instant first paint + detect dialect
-  let firstEnd = Math.min(fileSize, remoteChunkBytes);
-  let firstFetch = (headMeta.prefetchedFirst && headMeta.prefetchedFirst.bytes?.byteLength === firstEnd)
-    ? headMeta.prefetchedFirst
-    : await fetchRemoteRange(fetchFn, rangeUrl, url, 0, firstEnd, fileSize, controller.signal);
-  if (runToken !== activeRunToken || controller.signal.aborted) return { handled: true };
-  if (!firstFetch.ok) return { fallbackToStream: true };
-
-  bytesTransferred += firstFetch.bytes.byteLength;
-  const dispName = parseContentDispositionFilename(firstFetch.contentDisposition);
-  if (dispName) fileName = dispName;
-
-  if (looksLikeHtml(firstFetch.bytes, firstFetch.contentType)) {
-    postFn({ cmd: 'read_error', readId, code: 'html_response', url, contentType: firstFetch.contentType });
+  if (outcome?.error && runToken === activeRunToken) {
+    emitNetworkError(postFn, readId, url, outcome.error, 'Failed while sampling remote byte ranges.');
     return { handled: true };
   }
-
-  const parseFirst = (bytes, isEndOfFile) => {
-    const dec = TextCodec.createDecoder({ encoding: encodingOverride });
-    const text = dec.decodeSlice(bytes, isEndOfFile);
-    const sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : SeparatorDetector.detect(text);
-    const eol = LineTerminatorDetector.detect(text);
-    const matrix = text
-      ? new CsvParser({
-        delimiter: sep,
-        trimUnquotedWhitespace: Boolean(trimUnquoted),
-        preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
-        commentChar,
-        escapeChar,
-        encoding: dec.encoding,
-      }).parseChunk(text, true)
-      : [];
-    return { dec, sep, eol, matrix };
-  };
-
-  let firstParsed = parseFirst(firstFetch.bytes, firstEnd >= fileSize);
-  // Adaptive widen for wide-row CSVs when 64 KB yielded fewer than rowsPerChunk + 1 rows
-  if (firstParsed.matrix.length < rowsPerChunk + 1 && firstEnd < fileSize && remoteChunkBytes < CHUNK_SIZE) {
-    remoteChunkBytes = CHUNK_SIZE;
-    firstEnd = Math.min(fileSize, remoteChunkBytes);
-    const widened = await fetchRemoteRange(fetchFn, rangeUrl, url, 0, firstEnd, fileSize, controller.signal);
-    if (runToken !== activeRunToken || controller.signal.aborted) return { handled: true };
-    if (widened.ok) {
-      bytesTransferred += widened.bytes.byteLength;
-      firstParsed = parseFirst(widened.bytes, firstEnd >= fileSize);
-    }
-  }
-
-  const { dec: firstDecoder, sep, eol } = firstParsed;
-  const detectedEncoding = firstDecoder.encoding;
-  const hasBom = firstDecoder.hasBom;
-  let firstRows = firstParsed.matrix.slice(0, rowsPerChunk);
-  if (firstRows.length === 0) firstRows = [[]];
-  const headerColCount = firstRows[0]?.length || 1;
-  const expectedCols = computeExpectedColCount(firstParsed.matrix);
-
-  postFn({
-    cmd: 'chunk_loaded',
-    readId,
-    status: 1 / totalChunks,
-    chunk: firstRows,
-    chunkId: 1,
-    isFirstChunk: true,
-    isComplete: totalChunks === 1,
-    viewOnly: true,
-    sep,
-    encoding: detectedEncoding,
-    hasBom,
-    eol,
-    rowCount: firstRows.length,
-    fileName,
-    totalSize: fileSize,
-    lastModified: headMeta.lastModified,
-    remoteMode: 'range',
-    truncated: false,
-    bytesTransferred,
-    sampledChunks: 1,
-    totalChunks,
-    dividerCount: 0,
-  });
-
-  if (totalChunks === 1 || runToken !== activeRunToken) return { handled: true };
-
-  const fetchAndParseIteration = async (iteration) => {
-    const computeOffsets = (windowSize) => {
-      let startOffset = iteration === totalChunks
-        ? Math.max(0, fileSize - windowSize)
-        : Math.floor((iteration - 1) * (fileSize / totalChunks));
-      if (detectedEncoding === 'utf-16le' || detectedEncoding === 'utf-16be') {
-        startOffset -= startOffset % 2;
-      }
-      const endOffset = iteration === totalChunks ? fileSize : Math.min(fileSize, startOffset + windowSize);
-      return { startOffset, endOffset };
-    };
-
-    const parseSlice = (bytes, startOffset, endOffset) => {
-      let sliceBytes = bytes;
-      if (startOffset > 0 && detectedEncoding === 'utf-8') {
-        sliceBytes = skipUtf8ContinuationBytes(sliceBytes);
-      }
-      const chunkDec = TextCodec.createDecoder({ encoding: detectedEncoding });
-      const isEndOfFile = endOffset >= fileSize;
-      const text = chunkDec.decodeSlice(sliceBytes, isEndOfFile);
-      if (!text) return [];
-      const parserOpts = {
-        delimiter: sep,
-        trimUnquotedWhitespace: Boolean(trimUnquoted),
-        preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
-        commentChar,
-        escapeChar,
-        encoding: detectedEncoding,
-      };
-      return startOffset > 0
-        ? parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, rowsPerChunk)
-        : new CsvParser(parserOpts).parseChunk(text, true);
-    };
-
-    let { startOffset, endOffset } = computeOffsets(remoteChunkBytes);
-    let res = await fetchRemoteRange(fetchFn, rangeUrl, url, startOffset, endOffset, fileSize, controller.signal);
-    if (!res.ok) throw res.error || new Error(`Range request failed (${res.reason || 'unknown'})`);
-    let transferred = res.bytes.byteLength;
-    let parsed = parseSlice(res.bytes, startOffset, endOffset);
-
-    const minNeeded = iteration === totalChunks ? rowsPerChunk + 1 : rowsPerChunk + 2;
-    const canWiden = remoteChunkBytes < CHUNK_SIZE && (iteration === totalChunks ? startOffset > 0 : endOffset < fileSize);
-    if (parsed.length < minNeeded && canWiden) {
-      ({ startOffset, endOffset } = computeOffsets(CHUNK_SIZE));
-      const wideRes = await fetchRemoteRange(fetchFn, rangeUrl, url, startOffset, endOffset, fileSize, controller.signal);
-      if (wideRes.ok) {
-        transferred += wideRes.bytes.byteLength;
-        parsed = parseSlice(wideRes.bytes, startOffset, endOffset);
-      }
-    }
-
-    let rows = iteration === totalChunks
-      ? parsed.slice(-rowsPerChunk)
-      : (parsed.length > 1 ? parsed.slice(1, rowsPerChunk + 1) : parsed.slice(0, rowsPerChunk));
-    rows.unshift(new Array(rows[0]?.length || headerColCount || 1).fill(PREVIEW_GAP_CELL));
-    return { iteration, rows, transferred };
-  };
-
-  // Bounded parallel fetch of chunks 2..totalChunks, emitted strictly in order
-  const pendingQueue = [];
-  for (let i = 2; i <= totalChunks; i++) pendingQueue.push(i);
-  const completed = new Map();
-  let nextToEmit = 2;
-  let totalRowsEmitted = firstRows.length;
-  let failedErr = null;
-
-  const flushReady = () => {
-    while (completed.has(nextToEmit) && runToken === activeRunToken) {
-      const item = completed.get(nextToEmit);
-      completed.delete(nextToEmit);
-      totalRowsEmitted += item.rows.length;
-      const isLast = nextToEmit === totalChunks;
-      postFn({
-        cmd: 'chunk_loaded',
-        readId,
-        status: nextToEmit / totalChunks,
-        chunk: item.rows,
-        chunkId: nextToEmit,
-        isFirstChunk: false,
-        isComplete: isLast,
-        viewOnly: true,
-        sep,
-        encoding: detectedEncoding,
-        hasBom,
-        eol,
-        rowCount: totalRowsEmitted,
-        fileName,
-        totalSize: fileSize,
-        lastModified: headMeta.lastModified,
-        remoteMode: 'range',
-        truncated: false,
-        bytesTransferred,
-        sampledChunks: nextToEmit,
-        totalChunks,
-        dividerCount: 1,
-      });
-      nextToEmit++;
-    }
-  };
-
-  const workerLoop = async () => {
-    while (pendingQueue.length > 0 && runToken === activeRunToken && !failedErr) {
-      const iter = pendingQueue.shift();
-      try {
-        const res = await fetchAndParseIteration(iter);
-        if (runToken !== activeRunToken || failedErr) return;
-        bytesTransferred += res.transferred;
-        completed.set(iter, res);
-        flushReady();
-      } catch (err) {
-        if (runToken !== activeRunToken || controller.signal.aborted) return;
-        failedErr = err;
-        try { controller.abort(); } catch {}
-        return;
-      }
-    }
-  };
-
-  const runners = Array.from({ length: Math.min(REMOTE_RANGE_CONCURRENCY, pendingQueue.length) }, () => workerLoop());
-  await Promise.all(runners);
-
-  if (failedErr && runToken === activeRunToken) {
-    const isOffline = globalThis.navigator?.onLine === false;
-    postFn({
-      cmd: 'read_error',
-      readId,
-      code: isOffline ? 'offline' : 'cors_or_network',
-      message: failedErr?.message || 'Failed while sampling remote byte ranges.',
-      url,
-    });
-  }
-  return { handled: true };
+  return outcome;
 }
 
 async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn, fetchFn) {
-  const {
-    url, readId, editMaxFileSize = 10, previewChunks = 8, previewRows = 8,
-    trimUnquoted, preserveQuotedEmpty = false, commentChar = '', escapeChar = '"',
-    encodingOverride = null, delimiterOverride = null
-  } = data;
-
-  const parsedCap = Number(editMaxFileSize);
-  const maxEditableBytes = (Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : 10) * 1_000_000;
-  const hasExplicitDelimiter = Boolean(delimiterOverride);
-  const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
-  let sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : ',';
+  const { url, readId, editMaxFileSize = 10, previewChunks = 8, previewRows = 8 } = data;
+  const maxEditableBytes = parseMaxEditableBytes(editMaxFileSize);
   let fileName = headMeta?.fileName || deriveRemoteFileName(url);
   let lastModified = headMeta?.lastModified ?? null;
 
-  postFn({
-    cmd: 'read_progress',
-    readId,
-    phase: 'streaming',
-    status: -1,
-    bytesLoaded: 0,
-    totalSize: headMeta?.size ?? null,
-    fileName,
-    lastModified,
-    remoteMode: 'stream',
-  });
+  emitProgress(postFn, readId, 'streaming', -1, 0, headMeta?.size ?? null, fileName, lastModified, 'stream');
 
   let res;
   try {
     res = await fetchFn(url, { method: 'GET', signal: controller.signal });
   } catch (err) {
     if (runToken !== activeRunToken || err?.name === 'AbortError' || controller.signal.aborted) return;
-    const isOffline = globalThis.navigator?.onLine === false;
-    postFn({
-      cmd: 'read_error',
-      readId,
-      code: isOffline ? 'offline' : 'cors_or_network',
-      message: err?.message || 'Failed to fetch remote URL.',
-      url,
-    });
+    emitNetworkError(postFn, readId, url, err, 'Failed to fetch remote URL.');
     return;
   }
 
@@ -1019,111 +972,25 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
     (headMeta?.size != null && headMeta.size > maxEditableBytes);
   const targetPreviewRows = Math.max(1, Math.floor(Number(previewChunks) || 1)) * Math.max(1, Math.floor(Number(previewRows) || 100));
 
-  let iteration = 0, sepDetected = hasExplicitDelimiter;
-  let eol = null, eolDetected = false;
-  let totalRowsEmitted = 0, totalRowsParsed = 0, headerColCount = 0;
-  let firstChunkEmitted = false, completionEmitted = false;
-  let pendingRows = [], pendingOffset = 0, parser = null;
+  const assembler = createStreamAssembler(data, postFn);
   let bytesReceived = 0;
   let rawChunks = knownOversized ? null : [];
   let truncated = false;
   let lastProgressAt = 0;
 
-  const createParser = () => new CsvParser({
-    delimiter: sep,
-    trimUnquotedWhitespace: Boolean(trimUnquoted),
-    preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
-    commentChar,
-    escapeChar,
-    encoding: decoder.encoding,
+  const buildStreamExtra = (extra = null) => ({
+    viewOnly: Boolean(extra?.viewOnly),
+    fileName,
+    totalSize: extra?.totalSize !== undefined ? extra.totalSize : knownTotalSize,
+    lastModified,
+    remoteMode: extra?.remoteMode ?? 'stream',
+    truncated: Boolean(extra?.truncated),
+    knownOversized: Boolean(extra?.knownOversized),
+    dividerCount: Number(extra?.dividerCount) || 0,
+    bytesLoaded: bytesReceived,
+    bytesTransferred: bytesReceived,
+    ...(extra?.cachedBytes ? { cachedBytes: extra.cachedBytes } : {}),
   });
-
-  const emitChunk = (rows, isFirst, isComplete, currentStatus, extra = null, transfer = null) => {
-    iteration++;
-    totalRowsEmitted += rows.length;
-    if (isComplete) completionEmitted = true;
-    postFn({
-      cmd: 'chunk_loaded',
-      readId,
-      status: isComplete ? 1.0 : currentStatus,
-      chunk: rows,
-      chunkId: iteration,
-      isFirstChunk: isFirst,
-      isComplete,
-      viewOnly: Boolean(extra?.viewOnly),
-      sep,
-      encoding: decoder.encoding,
-      hasBom: decoder.hasBom,
-      eol,
-      rowCount: totalRowsEmitted,
-      fileName,
-      totalSize: extra?.totalSize !== undefined ? extra.totalSize : knownTotalSize,
-      lastModified,
-      remoteMode: extra?.remoteMode ?? 'stream',
-      truncated: Boolean(extra?.truncated),
-      knownOversized: Boolean(extra?.knownOversized),
-      dividerCount: Number(extra?.dividerCount) || 0,
-      bytesLoaded: bytesReceived,
-      bytesTransferred: bytesReceived,
-      ...(extra?.cachedBytes ? { cachedBytes: extra.cachedBytes } : {}),
-    }, transfer);
-  };
-
-  const processBytes = (bytes, isFinal) => {
-    const rawText = decoder.decode(bytes, isFinal);
-    if (rawText.length > 0) {
-      if (!sepDetected) {
-        sep = SeparatorDetector.detect(rawText);
-        sepDetected = true;
-        if (parser) parser = createParser();
-      }
-      if (!eolDetected) {
-        const detectedEol = LineTerminatorDetector.detect(rawText);
-        if (detectedEol) {
-          eol = detectedEol;
-          eolDetected = true;
-        }
-      }
-    }
-    parser ||= createParser();
-    const parsedRows = parser.parseChunk(rawText, isFinal);
-    if (headerColCount === 0 && parsedRows.length > 0 && parsedRows[0]?.length > 0) {
-      headerColCount = parsedRows[0].length;
-    }
-    for (let r = 0; r < parsedRows.length; r++) pendingRows.push(parsedRows[r]);
-    totalRowsParsed += parsedRows.length;
-  };
-
-  const flushStreamingBatches = () => {
-    const currentStatus = knownTotalSize && knownTotalSize > 0
-      ? Math.min(0.99, bytesReceived / knownTotalSize)
-      : -1;
-
-    if (!firstChunkEmitted) {
-      const available = pendingRows.length - pendingOffset;
-      const firstTarget = knownOversized ? Math.min(FIRST_CHUNK_TARGET, targetPreviewRows) : FIRST_CHUNK_TARGET;
-      if (available >= firstTarget) {
-        const firstChunkRows = pendingRows.slice(pendingOffset, pendingOffset + firstTarget);
-        pendingOffset += firstTarget;
-        firstChunkEmitted = true;
-        emitChunk(firstChunkRows, true, false, currentStatus, { viewOnly: knownOversized, knownOversized });
-      }
-    }
-
-    while (firstChunkEmitted && pendingRows.length - pendingOffset >= STREAM_BATCH_ROWS) {
-      const chunkRows = pendingRows.slice(pendingOffset, pendingOffset + STREAM_BATCH_ROWS);
-      pendingOffset += STREAM_BATCH_ROWS;
-      emitChunk(chunkRows, false, false, currentStatus, { viewOnly: knownOversized, knownOversized });
-    }
-
-    if (pendingOffset >= pendingRows.length) {
-      pendingRows = [];
-      pendingOffset = 0;
-    } else if (pendingOffset > 10000) {
-      pendingRows = pendingRows.slice(pendingOffset);
-      pendingOffset = 0;
-    }
-  };
 
   const hasReader = Boolean(res.body && typeof res.body.getReader === 'function');
   let reader = hasReader ? res.body.getReader() : null;
@@ -1135,9 +1002,7 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
         bufferedDone = true;
         return { value: new Uint8Array(await res.arrayBuffer()), done: false };
       },
-      async cancel() {
-        bufferedDone = true;
-      },
+      async cancel() { bufferedDone = true; },
     };
   }
   let queuedFirstChunk = null;
@@ -1183,17 +1048,7 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
             knownTotalSize = unwrapped.uncompSize ?? null;
             knownOversized = knownTotalSize !== null && knownTotalSize > maxEditableBytes;
             rawChunks = knownOversized ? null : [];
-            postFn({
-              cmd: 'read_progress',
-              readId,
-              phase: 'streaming',
-              status: -1,
-              bytesLoaded: 0,
-              totalSize: knownTotalSize,
-              fileName,
-              lastModified,
-              remoteMode: 'stream',
-            });
+            emitProgress(postFn, readId, 'streaming', -1, 0, knownTotalSize, fileName, lastModified, 'stream');
           }
         } else {
           queuedFirstChunk = value;
@@ -1228,14 +1083,10 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
         if (!knownOversized && bytesReceived > maxEditableBytes) {
           rawChunks = null;
           truncated = true;
-          if (totalRowsParsed === 0) {
+          if (assembler.totalRowsParsed === 0) {
             const allowed = Math.max(1, maxEditableBytes - prevBytes);
-            processBytes(value.subarray(0, Math.min(value.byteLength, allowed)), false);
-            if (totalRowsParsed === 0 && parser) {
-              const forced = parser.parseChunk('', true);
-              for (let r = 0; r < forced.length; r++) pendingRows.push(forced[r]);
-              totalRowsParsed += forced.length;
-            }
+            assembler.feed(value.subarray(0, Math.min(value.byteLength, allowed)), false);
+            if (assembler.totalRowsParsed === 0) assembler.forceFlushParser();
           }
           try { controller.abort(); } catch {}
           try { await reader.cancel(); } catch {}
@@ -1243,38 +1094,29 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
         }
 
         if (rawChunks !== null) rawChunks.push(value);
-        processBytes(value, false);
+        assembler.feed(value, false);
 
-        if (knownOversized && totalRowsParsed >= targetPreviewRows) {
-          const allowedPending = Math.max(0, targetPreviewRows - totalRowsEmitted);
-          const available = pendingRows.length - pendingOffset;
-          if (available > allowedPending) {
-            pendingRows = pendingRows.slice(pendingOffset, pendingOffset + allowedPending);
-            pendingOffset = 0;
-          }
+        if (knownOversized && assembler.totalRowsParsed >= targetPreviewRows) {
+          assembler.capPending(targetPreviewRows);
           truncated = true;
           try { controller.abort(); } catch {}
           try { await reader.cancel(); } catch {}
           break;
         }
 
-        flushStreamingBatches();
+        const currentStatus = knownTotalSize && knownTotalSize > 0
+          ? Math.min(0.99, bytesReceived / knownTotalSize)
+          : -1;
+        assembler.flush(currentStatus, {
+          firstTarget: knownOversized ? Math.min(FIRST_CHUNK_TARGET, targetPreviewRows) : FIRST_CHUNK_TARGET,
+          extra: buildStreamExtra({ viewOnly: knownOversized, knownOversized }),
+        });
 
-        if (!firstChunkEmitted) {
+        if (!assembler.firstChunkEmitted) {
           const now = Date.now();
           if (now - lastProgressAt >= 120) {
             lastProgressAt = now;
-            postFn({
-              cmd: 'read_progress',
-              readId,
-              phase: 'streaming',
-              status: knownTotalSize ? Math.min(0.99, bytesReceived / knownTotalSize) : -1,
-              bytesLoaded: bytesReceived,
-              totalSize: knownTotalSize,
-              fileName,
-              lastModified,
-              remoteMode: 'stream',
-            });
+            emitProgress(postFn, readId, 'streaming', currentStatus, bytesReceived, knownTotalSize, fileName, lastModified, 'stream');
           }
         }
       }
@@ -1290,15 +1132,7 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
     } else if (runToken !== activeRunToken || truncated || err?.name === 'AbortError' || controller.signal.aborted) {
       if (!truncated) return;
     } else {
-      const isOffline = globalThis.navigator?.onLine === false;
-      const isArchiveError = Boolean(activeArchiveType) && !isOffline && !/network|fetch|connection|socket|abort|offline/i.test(errMsg);
-      postFn({
-        cmd: 'read_error',
-        readId,
-        code: isOffline ? 'offline' : (isArchiveError ? 'unsupported_archive' : 'cors_or_network'),
-        message: err?.message || 'Network error while reading remote CSV stream.',
-        url,
-      });
+      emitNetworkError(postFn, readId, url, err, 'Network error while reading remote CSV stream.', activeArchiveType);
       return;
     }
   }
@@ -1309,35 +1143,35 @@ async function loadRemoteCsvStream(data, headMeta, runToken, controller, postFn,
     if (knownTotalSize !== null && (knownTotalSize < bytesReceived || (!knownOversized && knownTotalSize <= maxEditableBytes))) {
       knownTotalSize = null;
     }
-    const remaining = pendingOffset > 0 ? pendingRows.slice(pendingOffset) : pendingRows;
-    const colCount = headerColCount || remaining[0]?.length || 1;
+    const remaining = assembler.drainRemaining();
+    const colCount = assembler.headerColCount || remaining[0]?.length || 1;
     remaining.push(new Array(colCount).fill(PREVIEW_GAP_CELL));
 
-    emitChunk(remaining, !firstChunkEmitted, true, 1.0, {
+    assembler.emit(remaining, !assembler.firstChunkEmitted, true, 1.0, buildStreamExtra({
       viewOnly: true,
       truncated: true,
       knownOversized: Boolean(knownOversized),
       dividerCount: 1,
       remoteMode: 'stream-truncated',
       totalSize: knownTotalSize,
-    });
+    }));
     return;
   }
 
   // Complete editable load (<= maxEditableBytes)
-  processBytes(new Uint8Array(0), true);
-  const remaining = pendingOffset > 0 ? pendingRows.slice(pendingOffset) : pendingRows;
+  assembler.feed(new Uint8Array(0), true);
+  const remaining = assembler.drainRemaining();
   const cachedBytes = rawChunks ? concatUint8Arrays(rawChunks, bytesReceived) : null;
   const transfer = cachedBytes ? [cachedBytes.buffer] : null;
-  const outRows = (!firstChunkEmitted && remaining.length === 0) ? [[]] : remaining;
+  const outRows = (!assembler.firstChunkEmitted && remaining.length === 0) ? [[]] : remaining;
 
-  emitChunk(outRows, !firstChunkEmitted, true, 1.0, {
+  assembler.emit(outRows, !assembler.firstChunkEmitted, true, 1.0, buildStreamExtra({
     viewOnly: false,
     truncated: false,
     remoteMode: 'stream',
     totalSize: bytesReceived,
     cachedBytes,
-  }, transfer);
+  }), transfer);
 }
 
 function shouldProbeViaRange(url = '') {
@@ -1477,37 +1311,33 @@ function deriveFileNameFromResolvedUrl(resolvedUrl, contentDisposition, original
   return deriveRemoteFileName(originalUrl, contentDisposition);
 }
 
+function extractProbeHeaders(res, url) {
+  const contentEncoding = (res.headers?.get?.('content-encoding') || '').toLowerCase();
+  const contentType = res.headers?.get?.('content-type') || '';
+  const contentDisposition = res.headers?.get?.('content-disposition') || '';
+  const isUncompressed = !contentEncoding || contentEncoding === 'identity';
+  const resolvedUrl = res.url || url;
+  const fileName = deriveFileNameFromResolvedUrl(resolvedUrl, contentDisposition, url);
+  const isArchive = isArchiveResponse(contentType, fileName);
+  const lastModified = parseHeaderLastModified(res.headers?.get?.('last-modified'));
+  return { contentType, contentDisposition, isUncompressed, resolvedUrl, fileName, isArchive, lastModified };
+}
+
 async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalThis.fetch) {
-  abortCsvRead();
+  abortCsvRead({ keepIndexSession: true });
   const runToken = activeRunToken;
   const controller = new AbortController();
   activeAbortController = controller;
 
   const { url, readId, editMaxFileSize = 10, previewRows = 8 } = data || {};
-  const parsedCap = Number(editMaxFileSize);
-  const maxEditableBytes = (Number.isFinite(parsedCap) && parsedCap > 0 ? parsedCap : 10) * 1_000_000;
+  const maxEditableBytes = parseMaxEditableBytes(editMaxFileSize);
   let headMeta = {
-    resolvedUrl: url,
-    size: null,
-    acceptRanges: false,
-    isUncompressed: true,
-    fileName: deriveRemoteFileName(url),
-    lastModified: null,
-    prefetchedFirst: null,
+    resolvedUrl: url, size: null, acceptRanges: false, isUncompressed: true,
+    fileName: deriveRemoteFileName(url), lastModified: null, prefetchedFirst: null,
   };
 
   try {
-    postFn({
-      cmd: 'read_progress',
-      readId,
-      phase: 'probing',
-      status: -1,
-      bytesLoaded: 0,
-      totalSize: null,
-      fileName: headMeta.fileName,
-      lastModified: null,
-      remoteMode: null,
-    });
+    emitProgress(postFn, readId, 'probing', -1, 0, null, headMeta.fileName, null, null);
 
     let headRejected = false;
     let explicitNoRanges = false;
@@ -1518,27 +1348,16 @@ async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalT
         const headRes = await fetchFn(url, { method: 'HEAD', signal: controller.signal });
         if (runToken !== activeRunToken || controller.signal.aborted) return;
         if (headRes.ok) {
-          const contentEncoding = (headRes.headers?.get?.('content-encoding') || '').toLowerCase();
-          const headContentType = (headRes.headers?.get?.('content-type') || '').toLowerCase();
-          const isUncompressed = !contentEncoding || contentEncoding === 'identity';
-          const rawAcceptRanges = (headRes.headers?.get?.('accept-ranges') || '').toLowerCase();
-          if (rawAcceptRanges === 'none') explicitNoRanges = true;
-          // Accept-Ranges is not CORS-safelisted (AWS S3 & Azure Blob omit it from Expose-Headers);
-          // treat omitted header as range-eligible unless server explicitly declares "none".
-          const acceptRanges = !explicitNoRanges;
+          const h = extractProbeHeaders(headRes, url);
+          if ((headRes.headers?.get?.('accept-ranges') || '').toLowerCase() === 'none') explicitNoRanges = true;
           const rawSize = parseContentLength(headRes.headers?.get?.('content-length'));
-          const size = (rawSize !== null && rawSize > 0) ? rawSize : null;
-          const resolvedUrl = headRes.url || url;
-          const fileName = deriveFileNameFromResolvedUrl(resolvedUrl, headRes.headers?.get?.('content-disposition') || '', url);
-          const lastModified = parseHeaderLastModified(headRes.headers?.get?.('last-modified'));
-          const isArchive = /\b(?:zip|gzip|x-gzip)\b/.test(headContentType) || /\.(?:zip|gz)$/i.test(fileName);
           headMeta = {
-            resolvedUrl,
-            size,
-            acceptRanges,
-            isUncompressed: isUncompressed && !isArchive,
-            fileName,
-            lastModified,
+            resolvedUrl: h.resolvedUrl,
+            size: (rawSize !== null && rawSize > 0) ? rawSize : null,
+            acceptRanges: !explicitNoRanges,
+            isUncompressed: h.isUncompressed && !h.isArchive,
+            fileName: h.fileName,
+            lastModified: h.lastModified,
             prefetchedFirst: null,
           };
         } else if (headRes.status === 403 || headRes.status === 405) {
@@ -1555,34 +1374,20 @@ async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalT
         const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
         const probeBytes = Math.min(CHUNK_SIZE, Math.max(REMOTE_MIN_RANGE_BYTES, rowsPerChunk * 4096));
         const probeRes = await fetchFn(url, {
-          method: 'GET',
-          headers: { Range: `bytes=0-${probeBytes - 1}` },
-          cache: 'no-store',
-          signal: controller.signal,
+          method: 'GET', headers: { Range: `bytes=0-${probeBytes - 1}` }, cache: 'no-store', signal: controller.signal,
         });
         if (runToken !== activeRunToken || controller.signal.aborted) return;
         if (probeRes.status === 206) {
-          const contentEncoding = (probeRes.headers?.get?.('content-encoding') || '').toLowerCase();
-          const contentType = probeRes.headers?.get?.('content-type') || '';
-          const contentDisposition = probeRes.headers?.get?.('content-disposition') || '';
+          const h = extractProbeHeaders(probeRes, url);
           const cr = parseContentRange(probeRes.headers?.get?.('content-range'));
-          const isUncompressed = !contentEncoding || contentEncoding === 'identity';
-          const resolvedUrl = probeRes.url || url;
-          const fileName = deriveFileNameFromResolvedUrl(resolvedUrl, contentDisposition, url);
-          const isArchive = /\b(?:zip|gzip|x-gzip)\b/i.test(contentType) || /\.(?:zip|gz)$/i.test(fileName);
-          if (cr && cr.start === 0 && cr.total !== null && cr.total > maxEditableBytes && isUncompressed && !isArchive) {
+          if (cr && cr.start === 0 && cr.total !== null && cr.total > maxEditableBytes && h.isUncompressed && !h.isArchive) {
             const bytes = new Uint8Array(await probeRes.arrayBuffer());
             if (runToken !== activeRunToken || controller.signal.aborted) return;
-            const expectedLen = cr.end - cr.start + 1;
-            if (bytes.byteLength === expectedLen) {
+            if (bytes.byteLength === cr.end - cr.start + 1) {
               headMeta = {
-                resolvedUrl,
-                size: cr.total,
-                acceptRanges: true,
-                isUncompressed: true,
-                fileName,
-                lastModified: parseHeaderLastModified(probeRes.headers?.get?.('last-modified')),
-                prefetchedFirst: { ok: true, bytes, contentType, contentDisposition },
+                resolvedUrl: h.resolvedUrl, size: cr.total, acceptRanges: true, isUncompressed: true,
+                fileName: h.fileName, lastModified: h.lastModified,
+                prefetchedFirst: { ok: true, bytes, contentType: h.contentType, contentDisposition: h.contentDisposition },
               };
             }
           } else {
@@ -1604,7 +1409,7 @@ async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalT
         if (runToken !== activeRunToken || controller.signal.aborted) return;
         if (originMeta && originMeta.size > 0) {
           const resolvedName = originMeta.fileName || headMeta.fileName;
-          const isArchive = /\.(?:zip|gz)$/i.test(resolvedName);
+          const isArchive = isArchiveResponse('', resolvedName);
           headMeta = {
             ...headMeta,
             size: originMeta.size,
@@ -1632,19 +1437,11 @@ async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalT
   }
 }
 
-async function parseIndexedRangeBytes(bytes, session) {
+function parseIndexedRangeBytes(bytes, session) {
   const dec = TextCodec.createDecoder({ encoding: session.encoding });
   const text = dec.decodeSlice(bytes, true);
   if (!text) return [];
-  const parser = new CsvParser({
-    delimiter: session.sep,
-    trimUnquotedWhitespace: Boolean(session.trimUnquoted),
-    preserveQuotedEmpty: Boolean(session.preserveQuotedEmpty),
-    commentChar: session.commentChar,
-    escapeChar: session.escapeChar,
-    encoding: session.encoding,
-  });
-  return parser.parseChunk(text, true);
+  return new CsvParser(buildParserOpts(session.sep, session.encoding, session)).parseChunk(text, true);
 }
 
 async function indexLocalCsv(data, postFn = postWorkerMessage) {
@@ -1652,42 +1449,20 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const runToken = activeRunToken;
   const {
     file, readId, stride: rawStride = DEFAULT_INDEX_STRIDE,
-    trimUnquoted, preserveQuotedEmpty = false, commentChar = '', escapeChar = '"',
+    trimUnquoted, preserveQuotedEmpty = false, escapeMode: rawEscapeMode = 'rfc',
     encodingOverride = null, delimiterOverride = null,
   } = data || {};
+  const escapeMode = normalizeEscapeMode(rawEscapeMode);
   const fileSize = file?.size || 0;
   const stride = Math.max(1, Math.floor(Number(rawStride) || DEFAULT_INDEX_STRIDE));
   const hasExplicitDelimiter = Boolean(delimiterOverride);
   let sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : ',';
 
   if (!file || fileSize === 0) {
-    const emptyRows = [['']];
-    postFn({
-      cmd: 'index_ready',
-      readId,
-      sep,
-      encoding: encodingOverride ? String(encodingOverride).toLowerCase() : 'utf-8',
-      hasBom: false,
-      eol: null,
-      stride,
-      firstBlockRows: emptyRows,
-      totalRows: 1,
-      colCount: 1,
-      indexedBlocks: 1,
-      status: 1.0,
-      isComplete: true,
-    });
-    postFn({
-      cmd: 'index_complete',
-      readId,
-      totalRows: 1,
-      colCount: 1,
-      indexedBlocks: 1,
-      sep,
-      encoding: encodingOverride ? String(encodingOverride).toLowerCase() : 'utf-8',
-      hasBom: false,
-      eol: null,
-    });
+    const encoding = encodingOverride ? String(encodingOverride).toLowerCase() : 'utf-8';
+    const base = { readId, sep, encoding, hasBom: false, eol: null, totalRows: 1, colCount: 1, indexedBlocks: 1 };
+    postFn({ cmd: 'index_ready', ...base, stride, firstBlockRows: [['']], status: 1.0, isComplete: true });
+    postFn({ cmd: 'index_complete', ...base });
     return;
   }
 
@@ -1713,19 +1488,9 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const isGb18030 = encoding === 'gb18030';
   const unitSize = isUtf16 ? 2 : 1;
   const quoteCode = 0x22;
+  const backslashCode = 0x5C;
+  const isBackslashEscape = escapeMode === 'backslash';
   const sepCode = sep.charCodeAt(0);
-  const isBackslashEscape = escapeChar === '\\';
-  const escapeCode = 0x5C;
-
-  let commentCodes = null;
-  if (commentChar && commentChar.length > 0) {
-    if (isUtf16) {
-      commentCodes = new Uint16Array(commentChar.length);
-      for (let k = 0; k < commentChar.length; k++) commentCodes[k] = commentChar.charCodeAt(k);
-    } else {
-      commentCodes = new TextEncoder().encode(commentChar);
-    }
-  }
 
   let cpCap = 1024;
   let checkpoints = new Float64Array(cpCap);
@@ -1754,8 +1519,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     bomBytes,
     trimUnquoted: Boolean(trimUnquoted),
     preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
-    commentChar,
-    escapeChar,
+    escapeMode,
     stride,
     isComplete: false,
     get checkpoints() { return checkpoints; },
@@ -1767,10 +1531,6 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   let escaped = false;
   let pendingCR = false;
   let hasContentOnRow = false;
-  let atRowStart = true;
-  let inComment = false;
-  let commentMatched = 0;
-  const commentStartPositions = commentCodes ? new Float64Array(commentCodes.length) : null;
   let colsInRow = 1;
   let maxCols = 1;
   let totalRows = 0;
@@ -1778,6 +1538,55 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   let carryByte = 0;
   let mbState = 0;
   let mbLeadPos = 0;
+
+  function processUnit(code, absPos) {
+    if (pendingCR) {
+      pendingCR = false;
+      if (code === 0x0A) {
+        if (totalRows % stride === 0 && cpCount > 1 && checkpoints[cpCount - 1] === absPos) {
+          checkpoints[cpCount - 1] = absPos + unitSize;
+        }
+        return;
+      }
+    }
+    if (inQuotes) {
+      hasContentOnRow = true;
+      if (escaped) {
+        escaped = false;
+      } else if (isBackslashEscape && code === backslashCode) {
+        escaped = true;
+      } else if (code === quoteCode) {
+        inQuotes = false;
+      }
+      return;
+    }
+    if (escaped) {
+      escaped = false;
+      if (code === sepCode || code === quoteCode || code === backslashCode) {
+        hasContentOnRow = true;
+        return;
+      }
+    }
+    if (isBackslashEscape && code === backslashCode) {
+      escaped = true;
+      hasContentOnRow = true;
+    } else if (code === quoteCode) {
+      inQuotes = true;
+      hasContentOnRow = true;
+    } else if (code === sepCode) {
+      colsInRow++;
+      hasContentOnRow = true;
+    } else if (code === 0x0A || code === 0x0D) {
+      totalRows++;
+      if (colsInRow > maxCols) maxCols = colsInRow;
+      colsInRow = 1;
+      hasContentOnRow = false;
+      if (code === 0x0D) pendingCR = true;
+      if (totalRows % stride === 0) pushCheckpoint(absPos + unitSize);
+    } else {
+      hasContentOnRow = true;
+    }
+  }
 
   const scanSlice = (bytes, sliceStartOffset) => {
     let i = sliceStartOffset === 0 ? bomBytes : 0;
@@ -1787,15 +1596,12 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       if (hasCarryByte && i < len) {
         const b0 = carryByte;
         const b1 = bytes[i];
-        const absPos = sliceStartOffset - 1;
         hasCarryByte = false;
         i += 1;
-        const code = isLE ? (b0 | (b1 << 8)) : ((b0 << 8) | b1);
-        processUnit(code, absPos);
+        processUnit(isLE ? (b0 | (b1 << 8)) : ((b0 << 8) | b1), sliceStartOffset - 1);
       }
       for (; i + 1 < len; i += 2) {
-        const code = isLE ? (bytes[i] | (bytes[i + 1] << 8)) : ((bytes[i] << 8) | bytes[i + 1]);
-        processUnit(code, sliceStartOffset + i);
+        processUnit(isLE ? (bytes[i] | (bytes[i + 1] << 8)) : ((bytes[i] << 8) | bytes[i + 1]), sliceStartOffset + i);
       }
       if (i < len) {
         hasCarryByte = true;
@@ -1809,11 +1615,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         const b = bytes[i];
         if (mbState === 1) {
           mbState = 0;
-          if ((b >= 0x40 && b <= 0x7E) || (b >= 0x80 && b <= 0xFC)) {
-            processUnit(0xFFFD, mbLeadPos);
-            continue;
-          }
           processUnit(0xFFFD, mbLeadPos);
+          if ((b >= 0x40 && b <= 0x7E) || (b >= 0x80 && b <= 0xFC)) continue;
         }
         if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
           mbState = 1;
@@ -1849,11 +1652,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
           processUnit(0xFFFD, mbLeadPos);
         } else if (mbState === 3) {
           mbState = 0;
-          if (b >= 0x30 && b <= 0x39) {
-            processUnit(0xFFFD, mbLeadPos);
-            continue;
-          }
           processUnit(0xFFFD, mbLeadPos);
+          if (b >= 0x30 && b <= 0x39) continue;
         }
         if (b >= 0x81 && b <= 0xFE) {
           mbState = 1;
@@ -1869,109 +1669,6 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       processUnit(bytes[i], sliceStartOffset + i);
     }
   };
-
-  function processNormalUnit(code, absPos) {
-    if (inQuotes) {
-      hasContentOnRow = true;
-      if (escaped) {
-        escaped = false;
-      } else if (isBackslashEscape && code === escapeCode) {
-        escaped = true;
-      } else if (code === quoteCode) {
-        inQuotes = false;
-      }
-      return;
-    }
-
-    if (escaped) {
-      escaped = false;
-      hasContentOnRow = true;
-      if (
-        code === sepCode || code === quoteCode || code === escapeCode
-        || code === 0x6E || code === 0x72 || code === 0x74
-      ) {
-        return;
-      }
-    }
-
-    if (isBackslashEscape && code === escapeCode) {
-      escaped = true;
-      hasContentOnRow = true;
-    } else if (code === quoteCode) {
-      inQuotes = true;
-      hasContentOnRow = true;
-    } else if (code === sepCode) {
-      colsInRow++;
-      hasContentOnRow = true;
-    } else if (code === 0x0A || code === 0x0D) {
-      totalRows++;
-      if (colsInRow > maxCols) maxCols = colsInRow;
-      colsInRow = 1;
-      hasContentOnRow = false;
-      atRowStart = true;
-      commentMatched = 0;
-      if (code === 0x0D) pendingCR = true;
-      if (totalRows % stride === 0) {
-        pushCheckpoint(absPos + unitSize);
-      }
-    } else {
-      hasContentOnRow = true;
-    }
-  }
-
-  function processUnit(code, absPos) {
-    if (pendingCR) {
-      pendingCR = false;
-      if (code === 0x0A) {
-        if (totalRows % stride === 0 && cpCount > 1 && checkpoints[cpCount - 1] === absPos) {
-          checkpoints[cpCount - 1] = absPos + unitSize;
-        }
-        return;
-      }
-    }
-
-    if (inComment) {
-      if (code === 0x0A || code === 0x0D) {
-        inComment = false;
-        atRowStart = true;
-        commentMatched = 0;
-        hasContentOnRow = false;
-        colsInRow = 1;
-        if (code === 0x0D) pendingCR = true;
-      }
-      return;
-    }
-
-    if (commentCodes && !inQuotes && atRowStart) {
-      if (commentMatched === 0 && code !== sepCode && (code === 0x20 || code === 0x09)) {
-        hasContentOnRow = true;
-        return;
-      }
-      if (code === commentCodes[commentMatched]) {
-        commentStartPositions[commentMatched] = absPos;
-        commentMatched++;
-        if (commentMatched === commentCodes.length) {
-          inComment = true;
-          atRowStart = false;
-          commentMatched = 0;
-          hasContentOnRow = false;
-        }
-        return;
-      }
-      atRowStart = false;
-      if (commentMatched > 0) {
-        const matched = commentMatched;
-        commentMatched = 0;
-        for (let k = 0; k < matched; k++) {
-          processNormalUnit(commentCodes[k], commentStartPositions[k]);
-        }
-      }
-    } else {
-      atRowStart = false;
-    }
-
-    processNormalUnit(code, absPos);
-  }
 
   let offset = 0;
   let readyEmitted = false;
@@ -1998,14 +1695,6 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         mbState = 0;
         processUnit(0xFFFD, mbLeadPos);
       }
-      if (commentMatched > 0 && commentCodes) {
-        const matched = commentMatched;
-        commentMatched = 0;
-        atRowStart = false;
-        for (let k = 0; k < matched; k++) {
-          processNormalUnit(commentCodes[k], commentStartPositions[k]);
-        }
-      }
       if (hasContentOnRow) {
         totalRows++;
         if (colsInRow > maxCols) maxCols = colsInRow;
@@ -2024,7 +1713,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         ? firstBytes.subarray(checkpoints[0], block0End)
         : await readSliceBytes(file.slice(checkpoints[0], block0End));
       if (runToken !== activeRunToken) return;
-      let firstBlockRows = await parseIndexedRangeBytes(block0Bytes, session);
+      let firstBlockRows = parseIndexedRangeBytes(block0Bytes, session);
       if (firstBlockRows.length === 0) firstBlockRows = [['']];
       for (let r = 0; r < firstBlockRows.length; r++) {
         if (firstBlockRows[r].length > maxCols) maxCols = firstBlockRows[r].length;
@@ -2088,12 +1777,11 @@ async function fetchIndexedBlock(data, postFn = postWorkerMessage) {
 
   const startByte = session.checkpoints[blockIndex];
   const endByte = (blockIndex + 1 < session.cpCount) ? session.checkpoints[blockIndex + 1] : session.fileSize;
-  const runToken = session.runToken;
 
   const bytes = await readSliceBytes(session.file.slice(startByte, endByte));
-  if (runToken !== activeRunToken || !activeIndexSession || activeIndexSession.readId !== readId) return;
+  if (activeIndexSession !== session || session.readId !== readId) return;
 
-  const rows = await parseIndexedRangeBytes(bytes, session);
+  const rows = parseIndexedRangeBytes(bytes, session);
   postFn({
     cmd: 'block_loaded',
     readId,
@@ -2103,7 +1791,95 @@ async function fetchIndexedBlock(data, postFn = postWorkerMessage) {
   });
 }
 
+function createWriteWorkerHandler(postFn = postWorkerMessage) {
+  let activeWriteId = 0;
+  let activeWriter = null;
+
+  return function handleWriteWorkerMessage(payload) {
+    const { cmd, data } = payload || {};
+
+    if (cmd === 'write_abort') {
+      if (!data?.writeId || data.writeId === activeWriteId) {
+        activeWriteId = 0;
+        activeWriter = null;
+      }
+      return;
+    }
+
+    if (cmd === 'write_init') {
+      activeWriteId = Number(data?.writeId) || 0;
+      activeWriter = new CsvChunkWriter(data?.dialect, {
+        preferBinaryUtf8: data?.preferBinaryUtf8 !== false,
+      });
+      postFn({ cmd: 'write_ready', writeId: activeWriteId });
+      return;
+    }
+
+    if (cmd === 'write_chunk') {
+      const writeId = Number(data?.writeId) || 0;
+      if (!activeWriter || writeId !== activeWriteId) return;
+
+      const chunkIndex = Number(data?.chunkIndex) || 0;
+      const isFirst = Boolean(data?.isFirst);
+      const isLast = Boolean(data?.isLast);
+
+      try {
+        const res = activeWriter.encodeChunk(data?.rows || [], { isFirst, isLast });
+        if (res.needsRestart) {
+          activeWriteId = 0;
+          activeWriter = null;
+          postFn({
+            cmd: 'write_fallback',
+            writeId,
+            chunkIndex,
+            unrepresentableSample: res.unrepresentableSample,
+          });
+          return;
+        }
+
+        if (isLast) {
+          activeWriteId = 0;
+          activeWriter = null;
+        }
+
+        let outPayload = res.payload;
+        let transfer;
+        if (res.isBinary && outPayload instanceof Uint8Array) {
+          if (outPayload.byteOffset !== 0 || outPayload.byteLength !== outPayload.buffer.byteLength) {
+            outPayload = outPayload.slice();
+          }
+          transfer = [outPayload.buffer];
+        }
+
+        postFn({
+          cmd: 'write_chunk_ready',
+          writeId,
+          chunkIndex,
+          isFirst,
+          isLast,
+          payload: outPayload,
+          isBinary: res.isBinary,
+          appliedEncoding: res.appliedEncoding,
+          appliedHasBom: res.appliedHasBom,
+          fallbackUsed: res.fallbackUsed,
+          ...(res.unrepresentableSample !== undefined ? { unrepresentableSample: res.unrepresentableSample } : {}),
+        }, transfer);
+      } catch (err) {
+        activeWriteId = 0;
+        activeWriter = null;
+        postFn({
+          cmd: 'write_error',
+          writeId,
+          chunkIndex,
+          message: err?.message || String(err),
+        });
+      }
+    }
+  };
+}
+
 if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') {
+  const handleWrite = createWriteWorkerHandler(postWorkerMessage);
   self.addEventListener('message', (event) => {
     const cmd = event.data?.cmd;
     if (cmd === 'read') {
@@ -2116,8 +1892,10 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') 
       fetchIndexedBlock(event.data.data);
     } else if (cmd === 'abort') {
       abortCsvRead();
+    } else if (cmd === 'write_init' || cmd === 'write_chunk' || cmd === 'write_abort') {
+      handleWrite(event.data);
     }
   });
 }
 
-export { loadCsv, loadCsvViewOnly, loadRemoteCsv, indexLocalCsv, fetchIndexedBlock, abortCsvRead };
+export { loadCsv, loadCsvViewOnly, loadRemoteCsv, indexLocalCsv, fetchIndexedBlock, abortCsvRead, createWriteWorkerHandler };

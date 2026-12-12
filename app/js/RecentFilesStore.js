@@ -8,6 +8,8 @@
  * - Online entries persist normalized remote CSV URLs and metadata.
  */
 
+import { extractHost } from './utils.js';
+
 export const RECENT_DB_NAME = 'nanocell-recent-files';
 export const RECENT_STORE_NAME = 'entries';
 export const RECENT_CHANNEL_NAME = 'nanocell-recent-files';
@@ -33,23 +35,6 @@ function generateId(prefix) {
     }
   } catch {}
   return `${prefix}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export function extractHost(rawUrl) {
-  if (!rawUrl) return '';
-  try {
-    return new URL(rawUrl).hostname.replace(/^www\./i, '');
-  } catch {
-    return '';
-  }
-}
-
-export function formatExactTimestamp(ts) {
-  if (!ts) return '';
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function formatRelativeTime(ts, now = Date.now()) {
@@ -194,78 +179,65 @@ export function createRecentFilesStore(options = {}) {
     return dbPromise;
   }
 
-  async function idbGetAll() {
+  async function withStore(mode, idbOp, memOp, fallback) {
     const db = await openDb();
-    if (!db) return Array.from(memoryFallback.values()).map((e) => ({ ...e }));
+    if (!db) return memOp(memoryFallback);
     return new Promise((resolve) => {
       try {
-        const tx = db.transaction(RECENT_STORE_NAME, 'readonly');
-        const req = tx.objectStore(RECENT_STORE_NAME).getAll();
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-        req.onerror = () => resolve([]);
-      } catch {
-        resolve([]);
-      }
-    });
-  }
-
-  async function idbGet(id) {
-    const db = await openDb();
-    if (!db) {
-      const hit = memoryFallback.get(id);
-      return hit ? { ...hit } : null;
-    }
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(RECENT_STORE_NAME, 'readonly');
-        const req = tx.objectStore(RECENT_STORE_NAME).get(id);
-        req.onsuccess = () => resolve(req.result ?? null);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    });
-  }
-
-  async function idbPut(entry) {
-    const db = await openDb();
-    if (!db) {
-      memoryFallback.set(entry.id, { ...entry });
-      return true;
-    }
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(RECENT_STORE_NAME, 'readwrite');
-        tx.objectStore(RECENT_STORE_NAME).put(entry);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
-        tx.onabort = () => resolve(false);
-      } catch {
-        resolve(false);
-      }
-    });
-  }
-
-  async function idbDeleteMany(ids) {
-    if (!ids.length) return true;
-    const db = await openDb();
-    if (!db) {
-      for (const id of ids) memoryFallback.delete(id);
-      return true;
-    }
-    return new Promise((resolve) => {
-      try {
-        const tx = db.transaction(RECENT_STORE_NAME, 'readwrite');
+        const tx = db.transaction(RECENT_STORE_NAME, mode);
         const store = tx.objectStore(RECENT_STORE_NAME);
-        for (const id of ids) store.delete(id);
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
-        tx.onabort = () => resolve(false);
+        if (mode === 'readonly') {
+          const req = idbOp(store);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(fallback);
+        } else {
+          idbOp(store);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        }
       } catch {
-        resolve(false);
+        resolve(fallback);
       }
     });
   }
+
+  const idbGetAll = () => withStore(
+    'readonly',
+    (store) => store.getAll(),
+    (mem) => Array.from(mem.values()).map((e) => ({ ...e })),
+    []
+  ).then((res) => (Array.isArray(res) ? res : []));
+
+  const idbGet = (id) => withStore(
+    'readonly',
+    (store) => store.get(id),
+    (mem) => {
+      const hit = mem.get(id);
+      return hit ? { ...hit } : null;
+    },
+    null
+  ).then((res) => res ?? null);
+
+  const idbPut = (entry) => withStore(
+    'readwrite',
+    (store) => store.put(entry),
+    (mem) => {
+      mem.set(entry.id, { ...entry });
+      return true;
+    },
+    false
+  );
+
+  const idbDeleteMany = (ids) => (!ids.length ? Promise.resolve(true) : withStore(
+    'readwrite',
+    (store) => { for (const id of ids) store.delete(id); },
+    (mem) => {
+      for (const id of ids) mem.delete(id);
+      return true;
+    },
+    false
+  ));
 
   async function pruneView(kind) {
     const all = await idbGetAll();
@@ -273,15 +245,14 @@ export function createRecentFilesStore(options = {}) {
       .filter((e) => e.kind === kind && !e.pinned)
       .sort((a, b) => (Number(b.lastOpenedAt) || 0) - (Number(a.lastOpenedAt) || 0));
     if (unpinned.length <= maxUnpinned) return;
-    const toDelete = unpinned.slice(maxUnpinned).map((e) => e.id);
-    await idbDeleteMany(toDelete);
+    await idbDeleteMany(unpinned.slice(maxUnpinned).map((e) => e.id));
   }
 
   async function findLocalEntryByHandle(handle) {
     if (!handle) return null;
     const all = await idbGetAll();
-    const localEntries = all.filter((e) => e.kind === 'local' && e.handle);
-    for (const entry of localEntries) {
+    for (const entry of all) {
+      if (entry.kind !== 'local' || !entry.handle) continue;
       if (entry.handle === handle) return entry;
       if (typeof entry.handle?.isSameEntry === 'function') {
         try {
@@ -294,98 +265,63 @@ export function createRecentFilesStore(options = {}) {
 
   async function list(kind = null, sortBy = 'recent') {
     const all = await idbGetAll();
-    const filtered = kind ? all.filter((e) => e.kind === kind) : all;
-    return sortRecentEntries(filtered, sortBy);
+    return sortRecentEntries(kind ? all.filter((e) => e.kind === kind) : all, sortBy);
+  }
+
+  async function saveEntry(kind, existing, fields, now) {
+    const isPartial = Boolean(fields.isPartial);
+    const entry = {
+      id: fields.id,
+      kind,
+      name: String(fields.name).trim(),
+      size: normalizeNullableInt(fields.size ?? existing?.size ?? null),
+      cols: normalizeNullableInt(fields.cols ?? existing?.cols ?? null),
+      rows: isPartial ? null : normalizeNullableInt(fields.rows ?? existing?.rows ?? null),
+      isPartial,
+      lastOpenedAt: now,
+      pinned: Boolean(existing?.pinned),
+      pinnedAt: existing?.pinned ? (existing.pinnedAt ?? now) : null,
+      handle: fields.handle ?? null,
+      url: fields.url ?? null,
+      originalUrl: fields.originalUrl ?? null,
+      host: fields.host ?? null,
+    };
+    if (!(await idbPut(entry))) return null;
+    await pruneView(kind);
+    notifyAll();
+    return entry;
   }
 
   async function recordLocal({ handle = null, file = null, name = '', size = null, cols = null, rows = null, isPartial = false, now = Date.now() } = {}) {
     // Handle-only policy (Option B): only persist local files backed by a FileSystemFileHandle
     if (!handle || typeof handle.getFile !== 'function') return null;
-
     const existing = await findLocalEntryByHandle(handle);
-    const resolvedName = String(name || file?.name || handle.name || existing?.name || 'untitled.csv').trim();
-    const resolvedSize = normalizeNullableInt(size ?? file?.size ?? existing?.size ?? null);
-    const resolvedCols = normalizeNullableInt(cols ?? existing?.cols ?? null);
-    const resolvedRows = isPartial ? null : normalizeNullableInt(rows ?? existing?.rows ?? null);
-
-    const entry = {
+    return saveEntry('local', existing, {
       id: existing ? existing.id : generateId('local'),
-      kind: 'local',
-      name: resolvedName,
-      size: resolvedSize,
-      cols: resolvedCols,
-      rows: resolvedRows,
-      isPartial: Boolean(isPartial),
-      lastOpenedAt: now,
-      pinned: Boolean(existing?.pinned),
-      pinnedAt: existing?.pinned ? (existing.pinnedAt ?? now) : null,
+      name: name || file?.name || handle.name || existing?.name || 'untitled.csv',
+      size: size ?? file?.size ?? null,
+      cols,
+      rows,
+      isPartial,
       handle,
-      url: null,
-      originalUrl: null,
-      host: null,
-    };
-
-    const ok = await idbPut(entry);
-    if (!ok) return null;
-    await pruneView('local');
-    notifyAll();
-    return entry;
+    }, now);
   }
 
   async function recordOnline({ url, originalUrl = null, name = '', size = null, cols = null, rows = null, isPartial = false, now = Date.now() } = {}) {
     if (!url || !/^https?:\/\//i.test(String(url))) return null;
     const id = `online:${url}`;
     const existing = await idbGet(id);
-    const host = extractHost(url);
-    const resolvedName = String(name || existing?.name || 'remote.csv').trim();
-    const resolvedSize = normalizeNullableInt(size ?? existing?.size ?? null);
-    const resolvedCols = normalizeNullableInt(cols ?? existing?.cols ?? null);
-    const resolvedRows = isPartial ? null : normalizeNullableInt(rows ?? existing?.rows ?? null);
-
-    const entry = {
+    return saveEntry('online', existing, {
       id,
-      kind: 'online',
-      name: resolvedName,
-      size: resolvedSize,
-      cols: resolvedCols,
-      rows: resolvedRows,
-      isPartial: Boolean(isPartial),
-      lastOpenedAt: now,
-      pinned: Boolean(existing?.pinned),
-      pinnedAt: existing?.pinned ? (existing.pinnedAt ?? now) : null,
-      handle: null,
+      name: name || existing?.name || 'remote.csv',
+      size,
+      cols,
+      rows,
+      isPartial,
       url,
       originalUrl: originalUrl || existing?.originalUrl || url,
-      host,
-    };
-
-    const ok = await idbPut(entry);
-    if (!ok) return null;
-    await pruneView('online');
-    notifyAll();
-    return entry;
-  }
-
-  async function patchMetadata(id, patch = {}) {
-    if (!id) return null;
-    const existing = await idbGet(id);
-    if (!existing) return null;
-
-    const nextPartial = patch.isPartial !== undefined ? Boolean(patch.isPartial) : Boolean(existing.isPartial);
-    const updated = {
-      ...existing,
-      ...(patch.name ? { name: String(patch.name).trim() } : {}),
-      ...(patch.size !== undefined ? { size: normalizeNullableInt(patch.size) } : {}),
-      ...(patch.cols !== undefined ? { cols: normalizeNullableInt(patch.cols) } : {}),
-      ...(patch.rows !== undefined ? { rows: nextPartial ? null : normalizeNullableInt(patch.rows) } : (nextPartial ? { rows: null } : {})),
-      isPartial: nextPartial,
-      ...(patch.touchLastOpened ? { lastOpenedAt: patch.now ?? Date.now() } : {}),
-    };
-
-    const ok = await idbPut(updated);
-    if (!ok) return null;
-    notifyAll();
-    return updated;
+      host: extractHost(url),
+    }, now);
   }
 
   async function togglePin(id) {
@@ -393,13 +329,8 @@ export function createRecentFilesStore(options = {}) {
     const existing = await idbGet(id);
     if (!existing) return null;
     const pinned = !existing.pinned;
-    const updated = {
-      ...existing,
-      pinned,
-      pinnedAt: pinned ? Date.now() : null,
-    };
-    const ok = await idbPut(updated);
-    if (!ok) return null;
+    const updated = { ...existing, pinned, pinnedAt: pinned ? Date.now() : null };
+    if (!(await idbPut(updated))) return null;
     if (!pinned) await pruneView(existing.kind);
     notifyAll();
     return updated;
@@ -412,22 +343,9 @@ export function createRecentFilesStore(options = {}) {
     return ok;
   }
 
-  async function clearView(kind, { includePinned = false } = {}) {
-    if (kind !== 'local' && kind !== 'online') return { removedCount: 0, keptPinnedCount: 0 };
-    const all = await idbGetAll();
-    const inView = all.filter((e) => e.kind === kind);
-    const toRemove = inView.filter((e) => includePinned || !e.pinned);
-    const keptPinnedCount = inView.length - toRemove.length;
-    if (toRemove.length > 0) {
-      await idbDeleteMany(toRemove.map((e) => e.id));
-      notifyAll();
-    }
-    return { removedCount: toRemove.length, keptPinnedCount };
-  }
-
   async function clearAll({ includePinned = true } = {}) {
+    const existing = await idbGetAll();
     if (!includePinned) {
-      const existing = await idbGetAll();
       const toRemove = existing.filter((e) => !e.pinned);
       const keptPinnedCount = existing.length - toRemove.length;
       if (toRemove.length > 0) {
@@ -436,29 +354,16 @@ export function createRecentFilesStore(options = {}) {
       }
       return { removedCount: toRemove.length, keptPinnedCount };
     }
-
-    const db = await openDb();
-    if (!db) {
-      const removedCount = memoryFallback.size;
-      if (removedCount > 0) {
-        memoryFallback.clear();
-        notifyAll();
-      }
-      return { removedCount, keptPinnedCount: 0 };
-    }
-    const existing = await idbGetAll();
     if (existing.length === 0) return { removedCount: 0, keptPinnedCount: 0 };
-    const ok = await new Promise((resolve) => {
-      try {
-        const tx = db.transaction(RECENT_STORE_NAME, 'readwrite');
-        tx.objectStore(RECENT_STORE_NAME).clear();
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
-        tx.onabort = () => resolve(false);
-      } catch {
-        resolve(false);
-      }
-    });
+    const ok = await withStore(
+      'readwrite',
+      (store) => store.clear(),
+      (mem) => {
+        mem.clear();
+        return true;
+      },
+      false
+    );
     if (ok) notifyAll();
     return { removedCount: ok ? existing.length : 0, keptPinnedCount: 0 };
   }
@@ -487,24 +392,16 @@ export function createRecentFilesStore(options = {}) {
     channel = null;
   }
 
-  function destroy() {
-    listeners.clear();
-    closeConnection();
-  }
-
   return {
     list,
     recordLocal,
     recordOnline,
-    patchMetadata,
     togglePin,
     remove,
-    clearView,
     clearAll,
     closeConnection,
     findLocalEntryByHandle,
     subscribe,
-    destroy,
   };
 }
 

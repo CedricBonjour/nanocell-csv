@@ -11,8 +11,18 @@ import {
 } from 'fs';
 import { Marked } from 'marked';
 import { CsvParser } from './app/core/Csv.ts';
+import { escapeHtml } from './app/core/catalog.ts';
 
-const p = (f) => resolve(__dirname, f);
+export function renderTemplate(html, vars) {
+  return html.replace(/\{\{([A-Z0-9_]+)\}\}|__([A-Z0-9_]+)__/g, (match, k1, k2) => {
+    const key = k1 || k2;
+    if (!(key in vars)) return match;
+    const val = vars[key];
+    return typeof val === 'function' ? String(val()) : String(val ?? '');
+  });
+}
+
+const p = (f) => resolve(import.meta.dirname, f);
 const siteOrigin = 'https://www.nanocell-csv.com';
 
 export const ARTICLE_CATEGORIES = {
@@ -67,13 +77,6 @@ const FEATURED_ARTICLE_ORDER = [
   'free-offline-csv-editor-and-validator',
   'pwa-showcase'
 ];
-
-const escapeHtml = (str = '') =>
-  String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 
 const stripHtml = (html = '') =>
   String(html)
@@ -222,22 +225,25 @@ export function formatMetaTitle(title = '', suffix = 'NanoCell CSV', maxLen = 60
   return truncateAtWord(clean, maxLen);
 }
 
+const plainMarked = new Marked();
+
 export function renderTermsHtml({ appMetaImage = '' } = {}) {
   const pageTpl = readFileSync(p('templates/terms.html'), 'utf-8');
-  const md = (f) => new Marked().parse(readFileSync(p(f), 'utf-8'));
+  const md = (f) => plainMarked.parse(readFileSync(p(f), 'utf-8'));
   const title = 'Terms of Use & License';
   const metaTitle = formatMetaTitle(title);
   const description = 'Terms of Use and PolyForm Strict License 1.0.0 for NanoCell CSV Editor.';
   const canonicalUrl = `${siteOrigin}/terms_of_use_and_license.html`;
 
-  return pageTpl
-    .replace(/\{\{META_TITLE\}\}/g, escapeHtml(metaTitle))
-    .replace(/\{\{TITLE\}\}/g, escapeHtml(title))
-    .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(description))
-    .replace(/\{\{CANONICAL_URL\}\}/g, canonicalUrl)
-    .replace(/\{\{OG_IMAGE\}\}/g, escapeHtml(appMetaImage))
-    .replace(/\{\{TERMS_BODY\}\}/g, md('TERMS_OF_USE.md'))
-    .replace(/\{\{LICENSE_BODY\}\}/g, md('LICENSE.md'));
+  return renderTemplate(pageTpl, {
+    META_TITLE: escapeHtml(metaTitle),
+    TITLE: escapeHtml(title),
+    DESCRIPTION: escapeHtml(description),
+    CANONICAL_URL: canonicalUrl,
+    OG_IMAGE: escapeHtml(appMetaImage),
+    TERMS_BODY: () => md('TERMS_OF_USE.md'),
+    LICENSE_BODY: () => md('LICENSE.md'),
+  });
 }
 
 export function parseArticleData(mdFilePath, slug, { appDescription = '', appMetaImage = '' } = {}) {
@@ -368,13 +374,28 @@ export function parseArticleData(mdFilePath, slug, { appDescription = '', appMet
   };
 }
 
+let articlesCache = { key: null, data: null };
+
 export function getAllArticles(defaults = {}) {
   const articlesDir = p('articles');
   if (!existsSync(articlesDir)) return [];
-  return readdirSync(articlesDir)
+  const files = readdirSync(articlesDir)
     .filter((f) => f.toLowerCase().endsWith('.md'))
-    .sort()
-    .map((file) => parseArticleData(join(articlesDir, file), file.replace(/\.md$/i, ''), defaults));
+    .sort();
+  const sig = files
+    .map((file) => {
+      try {
+        return `${file}:${statSync(join(articlesDir, file)).mtimeMs}`;
+      } catch {
+        return file;
+      }
+    })
+    .join(',');
+  const cacheKey = `${defaults.appDescription || ''}|${defaults.appMetaImage || ''}|${sig}`;
+  if (articlesCache.key === cacheKey && articlesCache.data) return articlesCache.data;
+  const data = files.map((file) => parseArticleData(join(articlesDir, file), file.replace(/\.md$/i, ''), defaults));
+  articlesCache = { key: cacheKey, data };
+  return data;
 }
 
 function sortByFeaturedOrder(articles = []) {
@@ -450,13 +471,12 @@ export function pickRelatedArticles(article, allArticles = [], count = 3) {
 export function renderArticleCards(articles = []) {
   const cardTpl = readFileSync(p('templates/article-card.html'), 'utf-8');
   return articles
-    .map((a) =>
-      cardTpl
-        .replace(/\{\{SLUG\}\}/g, escapeHtml(a.slug))
-        .replace(/\{\{READING_TIME\}\}/g, String(a.readingTimeMinutes))
-        .replace(/\{\{TITLE\}\}/g, escapeHtml(a.title))
-        .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(a.description))
-    )
+    .map((a) => renderTemplate(cardTpl, {
+      SLUG: escapeHtml(a.slug),
+      READING_TIME: a.readingTimeMinutes,
+      TITLE: escapeHtml(a.title),
+      DESCRIPTION: escapeHtml(a.description),
+    }))
     .join('\n');
 }
 
@@ -654,19 +674,15 @@ export function renderHeroPreviewFallback(startRow = 17, endRow = 28) {
   return `<table class="hero-fallback-table" data-total-rows="${rows.length}" aria-label="NanoCell CSV sample data preview (rows ${startRow} to ${endRow})"><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
 }
 
-export function resolveArticleCssHref() {
+function resolveDistAsset(pattern, devFallback) {
   const assetsDir = p('dist/assets');
-  if (!existsSync(assetsDir)) return '/web/article-theme.css';
-  const match = readdirSync(assetsDir).find((f) => /^article-theme-.*\.css$/.test(f));
-  return match ? `/assets/${match}` : '/web/article-theme.css';
+  if (!existsSync(assetsDir)) return devFallback;
+  const match = readdirSync(assetsDir).find((f) => pattern.test(f));
+  return match ? `/assets/${match}` : devFallback;
 }
 
-export function resolveLiveWidgetsJsHref() {
-  const assetsDir = p('dist/assets');
-  if (!existsSync(assetsDir)) return '/web/live-widgets.js';
-  const match = readdirSync(assetsDir).find((f) => /^live-widgets-.*\.js$/.test(f));
-  return match ? `/assets/${match}` : '/web/live-widgets.js';
-}
+export const resolveArticleCssHref = () => resolveDistAsset(/^article-theme-.*\.css$/, '/web/article-theme.css');
+export const resolveLiveWidgetsJsHref = () => resolveDistAsset(/^live-widgets-.*\.js$/, '/web/live-widgets.js');
 
 function buildArticleJsonLd(article) {
   const canonicalUrl = `${siteOrigin}/article/${article.slug}.html`;
@@ -818,28 +834,29 @@ export function renderArticleHtml(
   const canonicalUrl = `${siteOrigin}/article/${article.slug}.html`;
   const metaTitle = article.metaTitle || formatMetaTitle(article.title);
 
-  return pageTpl
-    .replace(/\{\{META_TITLE\}\}/g, escapeHtml(metaTitle))
-    .replace(/\{\{TITLE\}\}/g, escapeHtml(article.title))
-    .replace(/\{\{DESCRIPTION\}\}/g, escapeHtml(article.description))
-    .replace(/\{\{CANONICAL_URL\}\}/g, canonicalUrl)
-    .replace(/\{\{OG_IMAGE\}\}/g, escapeHtml(article.ogImage))
-    .replace(/\{\{OG_ALT\}\}/g, escapeHtml(article.ogAlt || article.title))
-    .replace(/\{\{DATE_PUBLISHED\}\}/g, escapeHtml(article.datePublished))
-    .replace(/\{\{DATE_MODIFIED\}\}/g, escapeHtml(article.dateModified))
-    .replace(/\{\{CATEGORY_LABEL\}\}/g, escapeHtml(article.categoryLabel))
-    .replace(/\{\{ARTICLE_CSS_HREF\}\}/g, escapeHtml(articleCssHref))
-    .replace(/\{\{LIVE_WIDGETS_SCRIPT\}\}/g, liveWidgetsScript)
-    .replace(/\{\{JSON_LD\}\}/g, () => buildArticleJsonLd(article))
-    .replace(/\{\{SECONDARY_NAV\}\}/g, () => renderSecondaryNav({ active: 'article' }))
-    .replace(/\{\{BREADCRUMBS\}\}/g, () => renderBreadcrumbs(article))
-    .replace(/\{\{ARTICLE_META\}\}/g, () => renderArticleMeta(article))
-    .replace(/\{\{TOC\}\}/g, () => renderToc(article.headings))
-    .replace(/\{\{BODY\}\}/g, article.htmlBody)
-    .replace(/\{\{FAQ_SECTION\}\}/g, () => renderFaqSection(article.faq))
-    .replace(/\{\{CTA_BANNER\}\}/g, () => renderCtaBanner(article))
-    .replace(/\{\{MORE_ARTICLES\}\}/g, moreArticlesHtml)
-    .replace(/\{\{SECONDARY_FOOTER\}\}/g, () => renderSecondaryFooter({ active: 'article', appVersion }));
+  return renderTemplate(pageTpl, {
+    META_TITLE: escapeHtml(metaTitle),
+    TITLE: escapeHtml(article.title),
+    DESCRIPTION: escapeHtml(article.description),
+    CANONICAL_URL: canonicalUrl,
+    OG_IMAGE: escapeHtml(article.ogImage),
+    OG_ALT: escapeHtml(article.ogAlt || article.title),
+    DATE_PUBLISHED: escapeHtml(article.datePublished),
+    DATE_MODIFIED: escapeHtml(article.dateModified),
+    CATEGORY_LABEL: escapeHtml(article.categoryLabel),
+    ARTICLE_CSS_HREF: escapeHtml(articleCssHref),
+    LIVE_WIDGETS_SCRIPT: liveWidgetsScript,
+    JSON_LD: () => buildArticleJsonLd(article),
+    SECONDARY_NAV: () => renderSecondaryNav({ active: 'article' }),
+    BREADCRUMBS: () => renderBreadcrumbs(article),
+    ARTICLE_META: () => renderArticleMeta(article),
+    TOC: () => renderToc(article.headings),
+    BODY: article.htmlBody,
+    FAQ_SECTION: () => renderFaqSection(article.faq),
+    CTA_BANNER: () => renderCtaBanner(article),
+    MORE_ARTICLES: moreArticlesHtml,
+    SECONDARY_FOOTER: () => renderSecondaryFooter({ active: 'article', appVersion }),
+  });
 }
 
 export function writeSitemap(sitemapPath, articles = []) {
@@ -867,10 +884,6 @@ export function writeSitemap(sitemapPath, articles = []) {
     .join('\n');
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`;
   writeFileSync(sitemapPath, xml, 'utf-8');
-}
-
-export function syncSitemapWithArticles(sitemapPath, articles) {
-  writeSitemap(sitemapPath, articles);
 }
 
 export function serveWebpageDev(url, res, defaults = {}) {

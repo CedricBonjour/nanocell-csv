@@ -4,13 +4,35 @@
  * and Cell Preview / Editor layover dialog (<ui-cell-dialog>).
  */
 
-import { dom, getSheet, getCsvHandle, Setting, settings, pwa, GITHUB_REPO_URL, getNewIssueUrl, env } from './state.js';
-import { defineEl, bindOverlayKeys, getFocusableElements, emitChange, copyToClipboard, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
-import { QUOTED_EMPTY_CELL, displayCellValue, isUrl } from '../core/Dataframe.js';
-import { Glyph } from './Glyph.js';
+import { dom, getSheet, getCsvHandle, isPreserveQuotedEmpty, Setting, settings } from './state.js';
+import { pwa, GITHUB_REPO_URL, getNewIssueUrl, env } from './platform.js';
+import { ModalCoordinator, defineEl, bindOverlayKeys, getFocusableElements, emitChange, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
+import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.ts';
+import { isUrl } from '../core/catalog.ts';
+import { Glyph, createCheckboxRow } from './Glyph.js';
 import { ListInput, NumInput } from './Control.js';
-import { Notification } from './Notification.js';
+import { Notification, copyWithFeedback } from './Notification.js';
 import { recentFilesStore, RECENT_DB_NAME } from './RecentFilesStore.js';
+
+function buildDialogCard({ tag = 'div', title, desc = '', descHtml = '', bodyHtml = '', actionsHtml = '', role = '', wrap = true }) {
+  const inner = `
+    <${tag} class="remote-dialog-panel"${tag === 'form' ? ' novalidate' : ''}${role ? ` role="${role}" aria-label="${escapeHtml(title)}"` : ''}>
+      <h2 class="remote-dialog-title">${escapeHtml(title)}</h2>
+      <p class="remote-dialog-desc">${descHtml || escapeHtml(desc)}</p>
+      ${bodyHtml}
+      <div class="remote-dialog-actions">${actionsHtml}</div>
+    </${tag}>
+  `;
+  const root = document.createElement('div');
+  if (wrap) {
+    root.className = 'remote-dialog-wrap';
+    root.innerHTML = inner;
+    return { root, panel: root.firstElementChild, actions: root.querySelector('.remote-dialog-actions') };
+  }
+  root.innerHTML = inner;
+  const panel = root.firstElementChild;
+  return { root: panel, panel, actions: panel.querySelector('.remote-dialog-actions') };
+}
 
 export class DialogManager {
   static container = null;
@@ -24,9 +46,15 @@ export class DialogManager {
     });
   }
 
+  static _clear() {
+    this.container.lastFocused = null;
+    this.container.innerHTML = '';
+    this.container.toggleAttribute('open', false);
+  }
+
   static open(element, { closeButton = true, autoFocus = true } = {}) {
-    this.close();
-    dom.cellDialog?.close();
+    if (this.isBusy) this._clear();
+    ModalCoordinator.activate(this);
     document.activeElement?.blur();
     getSheet()?.finder?.close?.();
 
@@ -50,23 +78,186 @@ export class DialogManager {
   }
 
   static close() {
-    const wasOpen = this.isBusy;
-    this.container.lastFocused = null;
-    this.container.innerHTML = '';
-    this.container.toggleAttribute('open', false);
-    if (wasOpen) getSheet()?._syncDormantEditor?.();
+    if (!this.isBusy) return;
+    this._clear();
+    ModalCoordinator.deactivate(this);
   }
 
-  static get isBusy() { return this.container.hasAttribute('open'); }
+  static get isBusy() { return Boolean(this.container?.hasAttribute('open')); }
 
   static getFocusableElements() {
     return getFocusableElements(this.container);
   }
-
 }
 
+const SETTING_HELP = {
+  theme: {
+    description: 'Color palette applied across the grid, side drawers, and dialogs. You can also cycle themes anytime with Alt+T.',
+  },
+  font: {
+    description: 'Base font size (in pixels) used in the spreadsheet grid. Changing it automatically recalculates visible rows and columns.',
+  },
+  gridMode: {
+    description: 'Controls how many rows and columns are rendered in the viewport. Auto fills the window dynamically; Manual uses fixed Rows and Cols counts.',
+    useCase: 'Switch to Manual if you want a fixed-size grid regardless of window resizing.',
+  },
+  rows: {
+    description: 'Fixed number of visible rows in the grid when Grid Sizing is set to Manual.',
+  },
+  cols: {
+    description: 'Fixed number of visible columns in the grid when Grid Sizing is set to Manual.',
+  },
+  colSizing: {
+    description: 'Distributes column widths across the viewport. Equal gives every column the same width; Smart sizes each column proportionally to its content.',
+    useCase: 'Use Smart when tables mix short IDs or flags with long text descriptions.',
+  },
+  actionBar: {
+    description: 'Shows or hides the top toolbar. Toggle anytime with Ctrl+M.',
+    useCase: 'Hide it for maximum vertical grid space when working primarily with keyboard shortcuts and the Command Palette (Ctrl+P).',
+  },
+  shortcutHints: {
+    description: 'Displays keyboard shortcut badges on tooltips and UI controls.',
+  },
+  highlightNonCompliant: {
+    description: 'Highlights cells in warning color when their text contains the active delimiter, double quotes ("), embedded line returns, or (in Backslash mode) backslashes (\\).',
+    useCase: 'Helps spot values that require quoting or could break naive line-by-line scripts and legacy CSV importers.',
+    example: 'Widget, Pro  |  He said "Hi"  |  Line 1\\nLine 2',
+  },
+  encoding: {
+    description: 'Default character encoding for new sheets and fallback when encoding cannot be auto-detected. Opened files preserve their detected encoding in File Info (Ctrl+I).',
+    useCase: 'Keep UTF-8 for modern tools, or set Windows-1252 / Shift-JIS / GB18030 if you routinely create files for legacy regional software.',
+  },
+  delimiter: {
+    description: 'Default column separator for new sheets. Opened files auto-detect and keep their own delimiter in File Info (Ctrl+I).',
+    useCase: 'Use Semicolon (;) for European Excel locales, Tab (TAB) for TSV pipelines, or Pipe (|) when text frequently contains commas.',
+    example: 'Comma: a,b,c  |  Semicolon: a;b;c  |  Pipe: a|b|c',
+  },
+  escapeMode: {
+    description: 'Default escape character standard for both reading and writing quotes. Can be changed per file in File Info (Ctrl+I).',
+    useCase: 'Use RFC 4180 for Excel, PostgreSQL, Pandas, DuckDB, and BigQuery. Use Backslash for MySQL LOAD DATA INFILE, Hive/Spark, or C-style exports.',
+    example: 'RFC 4180:  "He said ""Hi"""   (C:\\Temp stays literal)\nBackslash: "He said \\"Hi\\""   (C:\\\\Temp escapes \\)',
+  },
+  preserveQuotedEmpty: {
+    description: 'When On, distinguishes unquoted empty fields (,,) from quoted empty strings (,"",) on read, display, macros, and save. Can be toggled per file in File Info (Ctrl+I).',
+    useCase: 'Enable for PostgreSQL COPY WITH (FORMAT csv) where ,, means SQL NULL and "" means an empty string (\'\'). Keep Off for standard RFC 4180 and QUOTE_ALL exports.',
+    example: '1,,""  ->  col 2 = blank (NULL), col 3 = empty string ("")',
+  },
+  lineTerminator: {
+    description: 'Default row line ending for new sheets (CRLF or LF). Opened files preserve their detected line ending in File Info (Ctrl+I).',
+    useCase: 'Use CRLF (\\r\\n) for RFC 4180 and Windows tools; use LF (\\n) for Linux, macOS, Git, and Unix pipelines.',
+  },
+  hasBom: {
+    description: 'Prepends a UTF-8 or UTF-16 Byte Order Mark (BOM) when saving new sheets. Opened files preserve whether a BOM was present unless changed in File Info (Ctrl+I).',
+    useCase: 'Turn On if colleagues open UTF-8 files with accents or CJK text by double-clicking in Excel on Windows.',
+  },
+  allowNewlinesOnSave: {
+    description: 'Controls whether cells containing embedded line breaks (\\n or \\r) are allowed when saving. Can be toggled per file in File Info (Ctrl+I).',
+    useCase: 'Turn Off as a pre-save guardrail for line-oriented tools (awk, grep, legacy ETL/ERP loaders). Saving aborts with exact (Row, Col) coordinates if any multi-line cell exists.',
+    example: 'Off -> Save aborts: "Line return in value is not authorized on save (Row 14, Col 3)"',
+  },
+  fixedWidthSize: {
+    description: 'Minimum character width per serialized column (0 disables padding). Shorter cells are left-padded with spaces on save.',
+    useCase: 'Useful for human-readable aligned plain-text tables or fixed-column legacy imports.',
+    example: 'Min size 5:  1,22  ->      1,   22',
+  },
+  forceDefaultSave: {
+    description: 'When On, pressing Ctrl+S always saves using CSV File Defaults instead of the opened file\'s detected dialect. You can still save with the file\'s own dialect via Save inside File Info (Ctrl+I).',
+    useCase: 'Ideal for teams standardizing every export to a single company format (e.g. UTF-8, Comma, RFC 4180, LF).',
+  },
+  readOnlyOnOpen: {
+    description: 'Opens every file in locked Read-Only mode so accidental edits or Ctrl+S overwrites are prevented until you explicitly unlock via the footer lock icon.',
+    useCase: 'Recommended when inspecting production exports or shared company CSVs.',
+  },
+  trim: {
+    description: 'Automatically deletes completely empty rows and columns when opening a file.',
+    useCase: 'Handy for messy Excel exports that include hundreds of trailing blank rows or empty separator columns.',
+  },
+  trimUnquoted: {
+    description: 'Strips leading and trailing spaces and tabs from unquoted fields when parsing a file. Off by default to preserve spaces verbatim per RFC 4180.',
+    useCase: 'Turn On if you frequently open hand-typed or space-padded CSVs. Spaces inside quotes (" b ") are always preserved.',
+    example: 'Off (RFC 4180): a, b ,c  ->  ["a", " b ", "c"]\nOn:             a, b ,c  ->  ["a", "b", "c"]',
+  },
+  editMaxFileSize: {
+    description: 'File size threshold (in MB) above which local and remote files open in fast Read-Only preview instead of loading fully into memory.',
+    useCase: 'Increase if you have ample RAM and want to edit larger files directly; keep around 10–32 MB for instant startup on multi-GB files.',
+  },
+  previewChunks: {
+    description: 'Number of evenly spaced sample slices fetched across a large file in fast View-Only preview mode.',
+    useCase: 'Increase to inspect more points across huge files (start, middle slices, and end) at the cost of slightly more bytes read.',
+  },
+  previewRows: {
+    description: 'Number of rows displayed from each sampled preview chunk in View-Only mode.',
+  },
+  sortNumbers: {
+    description: 'Controls how numeric cells are ordered relative to text when sorting a column (Ctrl+L) or copying distinct values.',
+    useCase: 'Use Before text or After text for numeric ordering (2 before 10). Use As text for string codes, leading-zero ZIP codes, or pure alphabetical sorting.',
+    example: 'Before text: 2, 10, "Apple"\nAfter text:  "Apple", 2, 10\nAs text:     "10", "2", "Apple"',
+  },
+  copyPasteHtml: {
+    description: 'Includes an HTML table on copy (preserving multi-line cells and headers) and parses HTML tables on paste.',
+    useCase: 'Turn On when moving data back and forth with Excel, Google Sheets, Notion, or web pages.',
+  },
+  copyIncludeHeaders: {
+    description: 'Automatically prepends the header row of the selected columns whenever you copy cells (Ctrl+C).',
+    useCase: 'Convenient when pasting small subsets into emails, tickets, or SQL scratchpads with column names intact.',
+  },
+  booleanFormat: {
+    description: 'Target true/false representation used by the Format Booleans validation rule and cleaning macros.',
+    useCase: 'Match your destination system (e.g. true/false for SQL/JSON, 1/0 for legacy databases, Yes/No for reports).',
+    example: 'Yes / 1 / On  ->  true (or 1, TRUE, Yes, etc.)',
+  },
+  commaReplacement: {
+    description: 'Replacement character used by the Replace Text Commas cleaning rule (pure numbers are skipped). Automatically balances spaces around spaced commas while keeping tight commas compact.',
+    useCase: 'Useful before feeding CSVs into legacy parsers that split blindly on commas.',
+    example: 'Dash (-): "Stripe, Inc."  ->  "Stripe - Inc."\n          "a,b"           ->  "a-b"',
+  },
+};
+
 export class SettingDialog {
-  static buildRow(setting) {
+  static showHelpPopup(host, setting) {
+    const info = SETTING_HELP[setting.key];
+    if (!info || !host) return;
+    host.querySelector('.setting-help-backdrop')?.remove();
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'setting-help-backdrop';
+    backdrop.innerHTML = `
+      <div class="setting-help-popup floating-panel" role="dialog" aria-modal="true" aria-label="${escapeHtml(setting.name)}">
+        <div class="setting-help-header">
+          <h3 class="setting-help-title">${escapeHtml(setting.name)}</h3>
+          <ui-glyph icon="off" variant="reject" class="setting-help-close" title="Close (Esc)"></ui-glyph>
+        </div>
+        <p class="setting-help-desc">${escapeHtml(info.description)}</p>
+        ${info.useCase ? `<div class="setting-help-block"><div class="setting-help-label">Typical use case</div><p class="setting-help-text">${escapeHtml(info.useCase)}</p></div>` : ''}
+        ${info.example ? `<div class="setting-help-block"><div class="setting-help-label">Example</div><pre class="setting-help-example">${escapeHtml(info.example)}</pre></div>` : ''}
+      </div>
+    `;
+
+    const close = () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      backdrop.remove();
+    };
+    const onKeyDown = (e) => {
+      if (!backdrop.isConnected) {
+        window.removeEventListener('keydown', onKeyDown, true);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+      }
+    };
+
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close();
+    });
+    backdrop.querySelector('.setting-help-close')?.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown, true);
+    host.appendChild(backdrop);
+  }
+
+  static buildRow(setting, onHelp) {
     const row = document.createElement('div');
     row.className = 'setting-row';
     const label = document.createElement('span');
@@ -85,12 +276,6 @@ export class SettingDialog {
           emitChange(input);
         },
       });
-      row.addEventListener('click', (e) => {
-        if (!input.contains(e.target)) {
-          input.focus();
-          input.click();
-        }
-      });
     } else {
       if (setting.list) input = new ListInput(setting.list);
       else if (typeof setting.defaultValue === 'number') input = new NumInput(settings[setting.key] ?? setting.defaultValue, setting.min ?? 0, setting.max ?? Infinity, setting.stepMode);
@@ -98,12 +283,15 @@ export class SettingDialog {
       if (input) {
         input.value = settings[setting.key];
         input.onchange = (e) => { settings[setting.key] = e.target.value; };
-        row.addEventListener('click', (e) => { if (input.focus && !input.contains(e.target)) input.focus(); });
       } else {
         input = document.createElement('span');
         input.textContent = settings[setting.key];
       }
     }
+
+    row.addEventListener('click', (e) => {
+      if (!input.contains(e.target)) onHelp?.(setting);
+    });
 
     row.appendChild(input);
     return row;
@@ -121,6 +309,7 @@ export class SettingDialog {
     `;
 
     const body = content.querySelector('.stg-body');
+    const openHelp = (setting) => SettingDialog.showHelpPopup(content, setting);
     content.querySelector('.btn-reset-settings').onclick = () => {
       Setting.resetDefault();
       SettingDialog.show();
@@ -139,10 +328,15 @@ export class SettingDialog {
       if (def.title) {
         currentSection = document.createElement('div');
         currentSection.className = 'settings-section';
-        currentSection.innerHTML = `<h3 class="settings-section-header">${def.title}</h3>`;
+        currentSection.innerHTML = `<h3 class="settings-section-header">${escapeHtml(def.title)}</h3>`;
         body.appendChild(currentSection);
-      } else if (currentSection) {
-        const row = SettingDialog.buildRow(def);
+      } else if (def.subhead && currentSection) {
+        const sub = document.createElement('div');
+        sub.className = 'settings-subhead';
+        sub.textContent = def.subhead;
+        currentSection.appendChild(sub);
+      } else if (def.key && currentSection) {
+        const row = SettingDialog.buildRow(def, openHelp);
         if (typeof def.visibleWhen === 'function') {
           conditionalRows.push({ row, visibleWhen: def.visibleWhen });
         }
@@ -176,12 +370,7 @@ export class AboutDialog extends HTMLElement {
   renderMain() {
     this.innerHTML = `
       <div class="about-brand" role="img" aria-label="NanoCell CSV Editor">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" fill="none" aria-hidden="true">
-          <g fill="none" stroke="#48a741" stroke-width="60" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M 100,340 220,220 280,280 450,110"/>
-            <path d="M 393.35161,350.37585 A 175,175 0 0 1 197.37649,416.90044 175,175 0 0 1 75,249.99997 175,175 0 0 1 197.37649,83.099503 175,175 0 0 1 393.35161,149.62409"/>
-          </g>
-        </svg>
+        <img src="/logo.svg" alt="" aria-hidden="true" />
         <span>NanoCell</span>
         <span class="about-brand-sub">CSV Editor</span>
       </div>
@@ -208,9 +397,7 @@ export class AboutDialog extends HTMLElement {
     if (copyBtn) {
       copyBtn.onclick = async () => {
         const textToCopy = `Nanocell CSV Editor-${this.version}`;
-        await copyToClipboard(textToCopy);
-        copyBtn.flash('on', 1500);
-        Notification.quick(`Copied: ${textToCopy}`);
+        await copyWithFeedback(textToCopy, `Copied: ${textToCopy}`, { onSuccess: () => copyBtn.flash('on', 1500) });
       };
     }
 
@@ -223,7 +410,7 @@ export class AboutDialog extends HTMLElement {
   async checkResetPreconditions() {
     const sheet = getSheet();
     const csvHandle = getCsvHandle();
-    const isEditingDoc = sheet.isEditing || sheet.isSaving || !sheet.df.isSaved || (csvHandle.readId > 0 && !csvHandle.isReadComplete);
+    const isEditingDoc = sheet.isEditing || sheet.isSaving || !sheet.df.isSaved || Boolean(csvHandle?.isLoading);
     if (isEditingDoc) {
       return {
         ok: false,
@@ -279,62 +466,51 @@ export class AboutDialog extends HTMLElement {
   }
 
   renderError(title, message) {
-    this.innerHTML = `
-      <div class="about-reset-panel">
-        <h2 class="about-reset-title">${title}</h2>
-        <p class="about-reset-warning">${message}</p>
-        <div class="about-reset-actions">
-          <ui-glyph icon="off" variant="reject" class="about-reset-cancel" title="Back"></ui-glyph>
-        </div>
-      </div>
-    `;
-    const cancelBtn = this.querySelector('.about-reset-cancel');
+    const { panel, actions } = buildDialogCard({
+      title,
+      desc: message,
+      wrap: false,
+      actionsHtml: '<ui-glyph icon="off" variant="reject" class="about-reset-cancel" title="Back"></ui-glyph>',
+    });
+    this.replaceChildren(panel);
+    const cancelBtn = actions.querySelector('.about-reset-cancel');
     cancelBtn.onclick = () => this.renderMain();
     setTimeout(() => cancelBtn.focus(), 0);
   }
 
   renderConfirm() {
-    this.innerHTML = `
-      <div class="about-reset-panel">
-        <h2 class="about-reset-title">Reset & Reload App</h2>
-        <p class="about-reset-warning">
-          Clear all local data and caches to reload the latest version. Please confirm:
-        </p>
-        <div class="about-reset-checklist">
-          ${RESET_WARNINGS.map((text) => `
-            <div class="about-check-row">
-              <ui-glyph variant="checkbox" class="about-check-glyph" title="Acknowledge"></ui-glyph>
-              <span class="about-check-label">${text}</span>
-            </div>
-          `).join('')}
-        </div>
-        <div class="about-reset-actions">
-          <ui-glyph icon="off" variant="reject" class="about-reset-cancel" title="Cancel"></ui-glyph>
-          <ui-glyph icon="on" class="about-reset-confirm" title="Confirm reset & reload" disabled></ui-glyph>
-        </div>
-      </div>
-    `;
-
-    const checklistEl = this.querySelector('.about-reset-checklist');
-    const cancelBtn = this.querySelector('.about-reset-cancel');
-    const confirmBtn = this.querySelector('.about-reset-confirm');
-    const checkGlyphs = Array.from(checklistEl.querySelectorAll('.about-check-glyph'));
-    const syncConfirm = () => { confirmBtn.disabled = !checkGlyphs.every(g => g.checked); };
-    for (const glyph of checkGlyphs) glyph.onToggle = syncConfirm;
-
-    checklistEl.addEventListener('click', (e) => {
-      const row = e.target.closest('.about-check-row');
-      const glyph = row?.querySelector('.about-check-glyph');
-      if (glyph && e.target !== glyph) glyph.click();
+    const { panel, actions } = buildDialogCard({
+      title: 'Reset & Reload App',
+      desc: 'Clear all local data and caches to reload the latest version. Please confirm:',
+      wrap: false,
+      bodyHtml: '<div class="about-reset-checklist"></div>',
+      actionsHtml: `
+        <ui-glyph icon="off" variant="reject" class="about-reset-cancel" title="Cancel"></ui-glyph>
+        <ui-glyph icon="on" class="about-reset-confirm" title="Confirm reset & reload" disabled></ui-glyph>
+      `,
     });
-
+    const checklistEl = panel.querySelector('.about-reset-checklist');
+    const cancelBtn = actions.querySelector('.about-reset-cancel');
+    const confirmBtn = actions.querySelector('.about-reset-confirm');
+    const checkGlyphs = [];
+    const syncConfirm = () => { confirmBtn.disabled = !checkGlyphs.every(g => g.checked); };
+    for (const text of RESET_WARNINGS) {
+      const { row, glyph } = createCheckboxRow(text, {
+        title: 'Acknowledge',
+        cls: 'about-check-row',
+        glyphCls: 'about-check-glyph',
+        labelCls: 'about-check-label',
+        onToggle: syncConfirm,
+      });
+      checklistEl.appendChild(row);
+      checkGlyphs.push(glyph);
+    }
+    this.replaceChildren(panel);
     cancelBtn.onclick = () => this.renderMain();
     confirmBtn.onclick = () => {
       if (checkGlyphs.every(g => g.checked)) this.executeHardReset(confirmBtn, cancelBtn);
     };
-
-    const firstGlyph = checkGlyphs[0];
-    setTimeout(() => firstGlyph?.focus(), 0);
+    setTimeout(() => checkGlyphs[0]?.focus(), 0);
   }
 
   async executeHardReset(confirmBtn, cancelBtn) {
@@ -403,15 +579,6 @@ export class AboutDialog extends HTMLElement {
 defineEl('ui-about', AboutDialog);
 
 // --- Cell Viewer & Editor Dialog (<ui-cell-dialog>) ---
-
-const LOCK_LABELS = {
-  'view-only': 'View-only',
-  'indexed-readonly': 'Large file (Read-Only)',
-  loading: 'Loading...',
-  saving: 'Saving...',
-  'read-only': 'Read-only',
-  filter: 'Filtered (locked)',
-};
 
 export class CellDialog extends HTMLElement {
   constructor() {
@@ -519,7 +686,7 @@ export class CellDialog extends HTMLElement {
     if (str.length > 0) {
       this.charsBadgeEl.textContent = `${formatThousands(str.length)} chars`;
       this.charsBadgeEl.hidden = false;
-    } else if (isQuotedEmpty && settings.preserveQuotedEmpty) {
+    } else if (isQuotedEmpty && isPreserveQuotedEmpty()) {
       this.charsBadgeEl.textContent = '""';
       this.charsBadgeEl.hidden = false;
     } else {
@@ -536,12 +703,12 @@ export class CellDialog extends HTMLElement {
   }
 
   _updateDirtyState(sheet = getSheet()) {
-    const lockReason = sheet?.lockReason ?? null;
-    const locked = lockReason !== null;
+    const lockInfo = sheet?.lockInfo ?? null;
+    const locked = lockInfo !== null;
     const isDirty = !locked && this.textareaEl.value !== this._savedValue;
     this.saveBtn.disabled = locked || !isDirty;
     this.saveBtn.label = locked
-      ? `Apply disabled (${LOCK_LABELS[lockReason] || 'locked'})`
+      ? `Apply disabled (${lockInfo.label || 'locked'})`
       : (isDirty ? `Apply changes (${env.isMac ? '⌘↵' : 'Ctrl+Enter'})` : 'No unsaved changes');
   }
 
@@ -583,17 +750,17 @@ export class CellDialog extends HTMLElement {
     this.titleEl.textContent = fullTitle;
     this.titleEl.title = fullTitle;
 
-    const lockReason = sheet.lockReason;
-    const locked = lockReason !== null;
+    const lockInfo = sheet.lockInfo;
+    const locked = lockInfo !== null;
     if (locked) {
-      this.lockBadgeEl.textContent = LOCK_LABELS[lockReason] || 'Locked';
+      this.lockBadgeEl.textContent = lockInfo.label || 'Locked';
       this.lockBadgeEl.hidden = false;
     } else {
       this.lockBadgeEl.hidden = true;
     }
 
     this.pasteBtn.disabled = locked;
-    this.pasteBtn.label = locked ? `Paste disabled (${LOCK_LABELS[lockReason] || 'locked'})` : 'Paste from clipboard';
+    this.pasteBtn.label = locked ? `Paste disabled (${lockInfo.label || 'locked'})` : 'Paste from clipboard';
 
     const raw = this._getRawCellValue(sheet);
     const isQuotedEmpty = raw === QUOTED_EMPTY_CELL;
@@ -602,7 +769,7 @@ export class CellDialog extends HTMLElement {
 
     this.textareaEl.readOnly = locked;
     this.textareaEl.value = draftValue !== undefined ? String(draftValue) : displayVal;
-    this.textareaEl.placeholder = (isQuotedEmpty && settings.preserveQuotedEmpty)
+    this.textareaEl.placeholder = (isQuotedEmpty && isPreserveQuotedEmpty())
       ? 'Empty string ("")'
       : 'Empty cell';
 
@@ -632,13 +799,9 @@ export class CellDialog extends HTMLElement {
   }
 
   async handleCopy() {
-    const ok = await copyToClipboard(this.textareaEl.value);
-    if (ok) {
-      this.copyBtn.flash('on', 1200);
-      Notification.quick('Copied to clipboard');
-    } else {
-      Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
-    }
+    await copyWithFeedback(this.textareaEl.value, 'Copied to clipboard', {
+      onSuccess: () => this.copyBtn.flash('on', 1200),
+    });
   }
 
   async handlePasteButton() {
@@ -724,9 +887,7 @@ export class CellDialog extends HTMLElement {
     const sheet = getSheet();
     if (!sheet) return;
     if (sheet.isEditing) sheet.commitEdit();
-    dom.palette?.close();
-    dom.contextMenu?.hide();
-    if (DialogManager.isBusy) DialogManager.close();
+    ModalCoordinator.activate(this);
 
     this.toggleAttribute('open', true);
     this.syncFromSheet({ draftValue });
@@ -749,7 +910,7 @@ export class CellDialog extends HTMLElement {
     this._savedValue = '';
     this.textareaEl.value = '';
     this.toggleAttribute('open', false);
-    getSheet()?._syncDormantEditor?.();
+    ModalCoordinator.deactivate(this);
   }
 
   toggle() {
@@ -766,34 +927,23 @@ export class OpenUrlDialog {
     const csvHandle = getCsvHandle();
     const prefill = initialUrl || csvHandle?.remoteUrl || '';
 
-    const wrap = document.createElement('div');
-    wrap.className = 'remote-dialog-wrap';
-    wrap.innerHTML = `
-      <form class="remote-dialog-panel" novalidate>
-        <h2 class="remote-dialog-title">Open CSV from URL</h2>
-        <p class="remote-dialog-desc">
-          Fetch a public CSV directly in your browser—100% client-side, zero proxy. Multi-GB hosts supporting HTTP byte ranges (Hugging Face, S3, R2) preview in <code>O(1)</code>.
-        </p>
-        <input
-          type="url"
-          class="remote-url-input"
-          placeholder="https://example.com/dataset.csv"
-          spellcheck="false"
-          autocomplete="off"
-          aria-label="Remote CSV URL"
-        />
+    const { root: wrap, panel: form } = buildDialogCard({
+      tag: 'form',
+      title: 'Open CSV from URL',
+      descHtml: 'Fetch a public CSV directly in your browser—100% client-side, zero proxy. Multi-GB hosts supporting HTTP byte ranges (Hugging Face, S3, R2) preview in <code>O(1)</code>.',
+      bodyHtml: `
+        <input type="url" class="remote-url-input" placeholder="https://example.com/dataset.csv" spellcheck="false" autocomplete="off" aria-label="Remote CSV URL" />
         <div class="remote-url-hint" hidden></div>
-        <div class="remote-dialog-actions">
-          <ui-button data-action="copy-link" title="Copy shareable /app/?link= URL">Copy ?link= URL</ui-button>
-          <ui-button type="submit">Open CSV</ui-button>
-        </div>
-      </form>
-    `;
+      `,
+      actionsHtml: `
+        <ui-button data-action="copy-link" title="Copy shareable /app/?link= URL">Copy ?link= URL</ui-button>
+        <ui-button type="submit">Open CSV</ui-button>
+      `,
+    });
 
-    const form = wrap.querySelector('form');
-    const input = wrap.querySelector('.remote-url-input');
-    const hint = wrap.querySelector('.remote-url-hint');
-    const copyLinkBtn = wrap.querySelector('[data-action="copy-link"]');
+    const input = form.querySelector('.remote-url-input');
+    const hint = form.querySelector('.remote-url-hint');
+    const copyLinkBtn = form.querySelector('[data-action="copy-link"]');
     input.value = prefill;
 
     const syncHint = (showError = false) => {
@@ -831,11 +981,7 @@ export class OpenUrlDialog {
         return;
       }
       const shareUrl = buildNanoCellLink(norm.url, globalThis.location?.origin);
-      if (await copyToClipboard(shareUrl)) {
-        Notification.quick('Copied shareable NanoCell ?link= URL', 2500, 'success');
-      } else {
-        Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
-      }
+      await copyWithFeedback(shareUrl, 'Copied shareable NanoCell ?link= URL', { duration: 2500, type: 'success' });
     });
 
     form.addEventListener('submit', (e) => {
@@ -887,32 +1033,25 @@ export class RemoteErrorDialog {
     }
 
     const safeUrl = /^https?:\/\//i.test(String(url || '')) ? url : '';
-    const wrap = document.createElement('div');
-    wrap.className = 'remote-dialog-wrap';
-    wrap.innerHTML = `
-      <div class="remote-dialog-panel" role="alertdialog" aria-label="${escapeHtml(title)}">
-        <h2 class="remote-dialog-title">${escapeHtml(title)}</h2>
-        <p class="remote-dialog-desc">${escapeHtml(desc)}</p>
-        ${safeUrl ? `<div class="remote-url-box" data-selectable title="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</div>` : ''}
-        <div class="remote-dialog-actions">
-          ${safeUrl ? `<ui-button data-action="copy-url">Copy URL</ui-button>` : ''}
-          ${typeof onRetry === 'function' ? `<ui-button data-action="retry">Retry</ui-button>` : ''}
-          ${safeUrl && code !== 'offline' ? `<ui-button target="_blank" data-action="download">${linkLabel}</ui-button>` : ''}
-        </div>
-      </div>
-    `;
+    const { root: wrap } = buildDialogCard({
+      title,
+      desc,
+      role: 'alertdialog',
+      bodyHtml: safeUrl ? `<div class="remote-url-box" data-selectable title="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</div>` : '',
+      actionsHtml: [
+        safeUrl ? '<ui-button data-action="copy-url">Copy URL</ui-button>' : '',
+        typeof onRetry === 'function' ? '<ui-button data-action="retry">Retry</ui-button>' : '',
+        safeUrl && code !== 'offline' ? `<ui-button target="_blank" data-action="download">${linkLabel}</ui-button>` : '',
+      ].join(''),
+    });
 
     const downloadLink = wrap.querySelector('[data-action="download"]');
     if (downloadLink && safeUrl) {
       downloadLink.href = safeUrl;
     }
 
-    wrap.querySelector('[data-action="copy-url"]')?.addEventListener('click', async () => {
-      if (await copyToClipboard(safeUrl)) {
-        Notification.quick('Copied URL to clipboard');
-      } else {
-        Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
-      }
+    wrap.querySelector('[data-action="copy-url"]')?.addEventListener('click', () => {
+      copyWithFeedback(safeUrl, 'Copied URL to clipboard');
     });
 
     wrap.querySelector('[data-action="retry"]')?.addEventListener('click', () => {
@@ -930,38 +1069,29 @@ export class LargeFileEditDialog {
     const title = 'Load Full File in Edit Mode?';
     const desc = `Loading a ${sizeText} file in full may use significant memory. NanoCell can't guarantee all edit features behave safely.`;
 
-    const wrap = document.createElement('div');
-    wrap.className = 'remote-dialog-wrap';
-    wrap.innerHTML = `
-      <div class="remote-dialog-panel" role="alertdialog" aria-label="${escapeHtml(title)}">
-        <h2 class="remote-dialog-title">${escapeHtml(title)}</h2>
-        <p class="remote-dialog-desc">${escapeHtml(desc)}</p>
+    const { root: wrap, panel, actions } = buildDialogCard({
+      title,
+      desc,
+      role: 'alertdialog',
+      bodyHtml: `
         <details class="large-load-details">
           <summary>More</summary>
           <p>For edits on very large files, we recommend dedicated big-data tools such as DuckDB, Polars, pandas, csvkit, or Miller (mlr).</p>
         </details>
-        <label class="large-load-checkbox">
-          <input type="checkbox" data-field="dont-ask" />
-          <span>Don't ask again</span>
-        </label>
-        <div class="remote-dialog-actions">
-          <ui-button data-action="cancel">Cancel</ui-button>
-          <ui-button data-action="confirm">Load Full File in Edit Mode</ui-button>
-        </div>
-      </div>
-    `;
-
-    const dontAskEl = wrap.querySelector('[data-field="dont-ask"]');
-    wrap.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
-      DialogManager.close();
+      `,
+      actionsHtml: `
+        <ui-button data-action="cancel">Cancel</ui-button>
+        <ui-button data-action="confirm">Load Full File in Edit Mode</ui-button>
+      `,
     });
-    wrap.querySelector('[data-action="confirm"]')?.addEventListener('click', () => {
-      if (dontAskEl?.checked) {
-        settings.skipLargeEditPrompt = true;
-      }
+    const { row: dontAskRow, glyph: dontAskEl } = createCheckboxRow("Don't ask again");
+    panel.insertBefore(dontAskRow, actions);
+    actions.querySelector('[data-action="cancel"]').onclick = () => DialogManager.close();
+    actions.querySelector('[data-action="confirm"]').onclick = () => {
+      if (dontAskEl.checked) settings.skipLargeEditPrompt = true;
       DialogManager.close();
       onConfirm?.();
-    });
+    };
 
     DialogManager.open(wrap);
   }

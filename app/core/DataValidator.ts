@@ -6,32 +6,32 @@
 
 import {
   Dataframe,
-  CellRange,
-  isNumeric,
-  isIsoDate,
-  isUrl,
+  type CellRange,
   roundNumericString,
   displayCellValue,
-  isValidCalendarDate,
-  formatYmd,
   QUOTED_EMPTY_CELL,
-} from './Dataframe.js';
-export { isValidCalendarDate };
+} from './Dataframe.ts';
 import {
   COMMA_REPLACEMENTS,
   BOOLEAN_FORMATS,
   BOOLEAN_FORMAT_PAIRS,
   CURRENCY_SYMBOL_ENTRIES,
   CURRENCY_ALPHA_ENTRIES,
+  CURRENCY_SYMBOL_ALT,
+  CURRENCY_ALPHA_ALT,
   WORD_BOOL_TOKENS,
   DEFAULT_MACROS,
-  MacroDefinition,
+  type MacroDefinition,
   VALIDATION_RULE_DEFS,
-  ValidationRuleMeta,
-  escapeRegex,
+  type ValidationRuleMeta,
   formatRuleLabel,
   formatRuleDescription,
-} from './catalog.js';
+  isNumeric,
+  isIsoDate,
+  isUrl,
+  isValidCalendarDate,
+  formatYmd,
+} from './catalog.ts';
 
 export {
   COMMA_REPLACEMENTS,
@@ -84,7 +84,7 @@ export interface MacroExecutionResult {
 }
 
 export interface ValidationRule extends ValidationRuleMeta {
-  readonly transform?: (val: string) => string;
+  readonly transform?: (val: string, options?: ValidationOptions) => string;
 }
 
 function resolveBooleanPair(format?: string): readonly [string, string] {
@@ -107,16 +107,16 @@ function replaceTextCommas(val: string, rep = '-'): string {
   });
 }
 
-const RULE_TRANSFORMS: Readonly<Record<string, (val: string) => string>> = {
+const RULE_TRANSFORMS: Readonly<Record<string, (val: string, options?: ValidationOptions) => string>> = {
   numbers: val => formatNumberCell(val),
   integers: val => formatIntegerCell(val),
   null_literals: val => normalizeNullLiteral(val),
-  clean_empty: val => cleanEmptyCell(val),
+  clean_empty: (val, opts) => cleanEmptyCell(val, Boolean(opts?.preserveQuotedEmpty)),
   trim_whitespace: val => cleanWhitespace(val),
   strip_accents: val => stripAccents(val),
   line_returns: val => (!isNumeric(val) && val.includes('\n')) ? val.replaceAll('\n', '|') : val,
   double_quotes: val => (!isNumeric(val) && val.includes('"')) ? val.replaceAll('"', "'") : val,
-  text_commas: val => replaceTextCommas(val),
+  text_commas: (val, opts) => replaceTextCommas(val, opts?.commaReplacement || '-'),
   lowercase: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toLowerCase() : val,
   uppercase: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toUpperCase() : val,
   titlecase: val => toTitleCase(val),
@@ -138,12 +138,9 @@ for (const [tok, iso] of CURRENCY_ALPHA_ENTRIES) CURRENCY_LOOKUP.set(tok.toLower
 
 const GENERIC_SYMBOLS = new Set(['$', '¥', '￥']);
 
-const SYMBOL_ALT = CURRENCY_SYMBOL_ENTRIES.map(([k]) => escapeRegex(k)).join('|');
-const ALPHA_ALT = CURRENCY_ALPHA_ENTRIES.map(([k]) => escapeRegex(k)).join('|');
-
 // Lookbehind-free anchored prefix/suffix regexes for V8 fast-path execution
-const PREFIX_RE = new RegExp(`^([+-]?\\s*)(?:(${SYMBOL_ALT})|(${ALPHA_ALT})(?![a-zA-Z]))\\s*`, 'i');
-const SUFFIX_RE = new RegExp(`(?:\\s*(${SYMBOL_ALT})|(^|[^a-zA-Z])(${ALPHA_ALT}))(\\s*[+-]?)$`, 'i');
+const PREFIX_RE = new RegExp(`^([+-]?\\s*)(?:(${CURRENCY_SYMBOL_ALT})|(${CURRENCY_ALPHA_ALT})(?![a-zA-Z]))\\s*`, 'i');
+const SUFFIX_RE = new RegExp(`(?:\\s*(${CURRENCY_SYMBOL_ALT})|(^|[^a-zA-Z])(${CURRENCY_ALPHA_ALT}))(\\s*[+-]?)$`, 'i');
 const HAS_DIGIT_RE = /\d/;
 const UNICODE_MINUS_RE = /\u2212/g;
 const CANONICAL_NUM_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
@@ -176,6 +173,7 @@ function stripLeadingZeros(digits: string): string {
 export interface CurrencyExtractResult {
   readonly iso3: string | null;
   readonly remaining: string;
+  readonly normalized?: string;
 }
 
 export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
@@ -249,8 +247,10 @@ export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
   }
 
   // Only valid if the remaining string after currency extraction is a recognizable number
-  if (iso3 !== null && normalizeNumberString(s) === null) {
-    return { iso3: null, remaining: trimmed };
+  if (iso3 !== null) {
+    const normalized = normalizeNumberString(s);
+    if (normalized === null) return { iso3: null, remaining: trimmed };
+    return { iso3, remaining: s, normalized };
   }
 
   return { iso3, remaining: s };
@@ -444,8 +444,8 @@ function evaluateCurrencyCell(raw: string): {
   readonly formatted: string;
   readonly hasPrecisionLoss: boolean;
 } | null {
-  const { iso3, remaining } = extractCurrency(raw);
-  const normalized = normalizeNumberString(remaining);
+  const { iso3, remaining, normalized: preNormalized } = extractCurrency(raw);
+  const normalized = preNormalized !== undefined ? preNormalized : normalizeNumberString(remaining);
   if (normalized === null) return null;
   return {
     iso3,
@@ -649,14 +649,6 @@ export class DataValidator {
     if (ruleId === 'booleans') return { proposals: this.validateBooleans(dataframe, options) };
     if (ruleId === 'duplicate_rows') return { proposals: this.validateDuplicateRows(dataframe, options) };
     if (ruleId === 'empty_rows_cols') return { proposals: this.validateEmptyRowsCols(dataframe, options) };
-    if (ruleId === 'text_commas') {
-      const rep = options?.commaReplacement || '-';
-      return { proposals: this.scanCells(dataframe, val => replaceTextCommas(val, rep), options) };
-    }
-    if (ruleId === 'clean_empty') {
-      const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
-      return { proposals: this.scanCells(dataframe, val => cleanEmptyCell(val, preserveEmpty), options) };
-    }
     const rule = VALIDATION_RULE_MAP.get(ruleId);
     return { proposals: rule?.transform ? this.scanCells(dataframe, rule.transform, options) : [] };
   }
@@ -1104,13 +1096,13 @@ export class DataValidator {
 
   static scanCells(
     dataframe: Dataframe,
-    transform: (val: string) => string,
+    transform: (val: string, options?: ValidationOptions) => string,
     options?: ValidationOptions
   ): ValidationProposal[] {
     const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
     const proposals: ValidationProposal[] = [];
     this.forEachCell(dataframe, (oldValue, x, y) => {
-      const newValue = transform(oldValue);
+      const newValue = transform(oldValue, options);
       if (newValue !== oldValue) proposals.push({ x, y, oldValue, newValue, status: 'pending' });
     }, preserveEmpty, options?.cols, options?.range);
     return proposals;

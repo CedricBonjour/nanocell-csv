@@ -19,7 +19,7 @@ faq:
   - q: "How does NanoCell sanitize column headers for PostgreSQL, MySQL, and Snowflake?"
     a: "Press Ctrl+Shift+H (Headers & SQL Compliance) to convert headers to lowercase snake_case, strip accents and currency symbols, prefix leading digits with an underscore, and disambiguate duplicate header names by column index."
   - q: "Can NanoCell preserve NULL (,,) vs empty string (\"\") for PostgreSQL COPY?"
-    a: "Yes. Enable Preserve quoted empty strings (\"\") under Settings -> Csv Open (Ctrl+,). Unquoted ,, stays NULL, while \"\" displays an empty string badge and round-trips safely."
+    a: "Yes. Enable Empty String (\"\") per file in File Info (Ctrl+I) or set Preserve quoted empty strings (\"\") as your global default under Settings -> CSV File Defaults (Ctrl+,). Unquoted ,, stays NULL, while \"\" displays an empty string badge and round-trips safely."
   - q: "Can I save recurring cleanup steps as a one-click macro?"
     a: "Yes. Open the Macros drawer (Ctrl+Shift+M) to chain any sequence of NanoCell's 19 cleaning rules into a reusable Multi-Step macro that previews every change and supports single-step Ctrl+Z undo."
 ---
@@ -84,7 +84,7 @@ Exports from legacy systems and spreadsheets often litter empty fields with lite
 
 Use **Standardize Null Values** and **Clean Empty Cells** in the **Macros** drawer (`Ctrl+Shift+M` / `Ctrl+Shift+P`) to clear placeholder tokens to true empty CSV fields (`,,`), and **Remove Duplicate Rows** to strip exact duplicate records before ingestion.
 
-Need to preserve the difference between an unquoted empty field (`,,` &rarr; SQL `NULL`) and a quoted empty string (`,"",` &rarr; SQL `''`) for PostgreSQL `COPY ... WITH (FORMAT csv)`? Enable **Preserve quoted empty strings ("")** under **Settings &rarr; Csv Open** (`Ctrl+,`). Read our dedicated walkthrough on [PostgreSQL COPY `NULL` vs. empty string (`""`)](/article/postgresql-copy-csv-null-vs-empty-string.html).
+Need to preserve the difference between an unquoted empty field (`,,` &rarr; SQL `NULL`) and a quoted empty string (`,"",` &rarr; SQL `''`) for PostgreSQL `COPY ... WITH (FORMAT csv)`? Enable **Empty String ("")** per file in **File Info** (`Ctrl+I`, then **Re-parse**) or set **Preserve quoted empty strings ("")** under **Settings &rarr; CSV File Defaults** (`Ctrl+,`). Read our dedicated walkthrough on [PostgreSQL COPY `NULL` vs. empty string (`""`)](/article/postgresql-copy-csv-null-vs-empty-string.html).
 
 ### 6. Embedded Newlines, Unescaped Quotes & Strict RFC 4180 Compliance
 
@@ -92,7 +92,7 @@ Unescaped double quotes (`"`), embedded line breaks (`\n`), or stray commas insi
 
 - **Visual Linting:** NanoCell highlights cells containing embedded line returns, double quotes, or commas in purple right in the grid.
 - **1-Click Field Sanitizers:** Replace embedded line returns with `|`, double quotes (`"`) with single quotes (`'`), or text commas with `-` (or `;`, `|`, `/`, `_`, `:`).
-- **Save-Strict Guard:** Enable *Save-Strict* in Settings (`Ctrl+,`) or File Info (`Ctrl+I`) to abort saving if any cell contains a delimiter, double quote, line break, or quoted empty string that would require quoting. See our [RFC 4180 CSV Standard Guide](/article/rfc-4180-csv-standard-quotes-newlines-guide.html).
+- **Escape Standard & Newline Save Guard:** Switch between **RFC 4180 (`""`)** and **Backslash (`\"`)** escaping in **File Info** (`Ctrl+I`), and turn off **Line Returns on Save** to abort saving—with exact `(Row, Col)` coordinates—if any cell still contains an embedded newline. See our [RFC 4180 CSV Standard Guide](/article/rfc-4180-csv-standard-quotes-newlines-guide.html).
 
 ## Copy-Paste Database Import Commands (Once Your CSV Is Clean)
 

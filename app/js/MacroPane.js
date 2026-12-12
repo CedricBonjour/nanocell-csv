@@ -869,9 +869,7 @@ export class MacroPane extends SideDrawerPane {
     if (idx === null || idx < 0 || idx >= macros.length) return this.showHome();
     this.editingIdx = idx;
     const macro = macros[idx];
-    this.setView('macro-edit', 'Edit Macro', {
-      badgeCount: Array.isArray(macro.steps) ? macro.steps.length : 0,
-    });
+    this.setView('macro-edit', 'Edit Macro');
     this.titleInput.value = macro.title || '';
     this.descInput.value = macro.description || '';
     this.renderEditSteps();
@@ -883,7 +881,6 @@ export class MacroPane extends SideDrawerPane {
     const macro = macros[this.editingIdx];
     if (!macro) return;
     const steps = Array.isArray(macro.steps) ? macro.steps : [];
-    this.updateBadge(steps.length, true);
 
     if (steps.length === 0) {
       this.stepsList.innerHTML = `<div class="empty-state">No steps yet. Click "Add Step" to add a single-step macro.</div>`;

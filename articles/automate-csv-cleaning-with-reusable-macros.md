@@ -61,7 +61,7 @@ Open the **Macros** drawer (`Ctrl+Shift+M`), create a new macro, and stack the e
 - **Steps:** `Headers & SQL Compliance` &rarr; `Standardize Null Values` &rarr; `Format & Split Currency` &rarr; `Format Dates` &rarr; `Trim Empty Rows & Columns`
 - **Use when:** Turning European/Swiss/US billing exports into SQL-ready decimals with an adjacent ISO-4217 currency column.
 
-### Recipe 3: Flat Legacy-System Sanitizer (Pre-`Save-Strict`)
+### Recipe 3: Flat Single-Line Legacy-System Sanitizer
 - **Steps:** `Trim Whitespace` &rarr; `Strip Accents / Diacritics` &rarr; `Replace Line Returns by Pipe` &rarr; `Replace Double Quotes by Single` &rarr; `Replace Text Commas by Dash`
 - **Use when:** Feeding older mainframe or ERP importers that choke on quotes, commas, accents, or multi-line cells.
 

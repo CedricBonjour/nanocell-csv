@@ -5,15 +5,16 @@
  * AppLayout.init() fills the shared `dom` registry (state.js).
  */
 
-import { cycleFocus, escapeHtml, formatCellHtml, formatThousands, formatCompactBytes, copyToClipboard } from './utils.js';
+import { ModalCoordinator, cycleFocus, escapeHtml, formatCellHtml, formatThousands, formatCompactBytes } from './utils.js';
 import { Glyph } from './Glyph.js';
 import { UiButton } from './Control.js';
 import './Menus.js';
-import { dom, getSheet, getCsvHandle, pwa, formatShortcut, settings, env } from './state.js';
-import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
-import { ACTION_BAR_SECTIONS, parseCellNumber, isNumeric } from '../core/catalog.js';
+import { dom, getSheet, getCsvHandle, isPreserveQuotedEmpty, settings } from './state.js';
+import { pwa, formatShortcut, env } from './platform.js';
+import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.ts';
+import { ACTION_BAR_SECTIONS, parseCellNumber, isNumeric } from '../core/catalog.ts';
 import { DialogManager, SettingDialog } from './Dialogs.js';
-import { Notification, triggerAppInstall } from './Notification.js';
+import { Notification, copyWithFeedback, triggerAppInstall } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
 
 let isEditingCoords = false;
@@ -52,7 +53,7 @@ export class AppLayout {
     dom.palette.commands = commands;
     dom.palette.filterCommand = (id) => {
       if (id === 'installApp') return pwa.getState().canInstall;
-      if (id === 'emptyString') return Boolean(settings.preserveQuotedEmpty);
+      if (id === 'emptyString') return isPreserveQuotedEmpty();
       if (id === 'copyShareLink') return Boolean(getCsvHandle()?.remoteUrl);
       if (id === 'clearFilters') return Boolean(dom.filterPane?.getStatus?.().ruleCount > 0);
       if (id === 'toggleFilterPause') {
@@ -65,8 +66,8 @@ export class AppLayout {
       }
       return true;
     };
-    dom.palette.onOpen = () => dom.cellDialog?.close();
-    dom.palette.onClose = () => getSheet()?._syncDormantEditor?.();
+    ModalCoordinator.onOpen = () => dom.contextMenu?.hide();
+    ModalCoordinator.onClose = () => getSheet()?._syncDormantEditor?.();
     dom.contextMenu.commands = commands;
     dom.body.appendChild(dom.contextMenu);
     initFooterEvents();
@@ -86,9 +87,7 @@ function initFooterEvents() {
     if (statEl) {
       e.stopPropagation();
       const { statLabel, statValue } = statEl.dataset;
-      if (await copyToClipboard(statValue)) {
-        Notification.quick(`Copied ${statLabel}: ${statValue}`);
-      }
+      await copyWithFeedback(statValue, `Copied ${statLabel}: ${statValue}`, { warnOnFail: false });
       return;
     }
     const csvHandle = getCsvHandle();
@@ -201,7 +200,7 @@ export function startCoordEdit(sheet = getSheet()) {
 function formatFooterPreviewHtml(value) {
   if (!value) return '';
   if (value === QUOTED_EMPTY_CELL) {
-    return settings.preserveQuotedEmpty ? '<span class="empty-string-badge">empty string</span>' : '';
+    return isPreserveQuotedEmpty() ? '<span class="empty-string-badge">empty string</span>' : '';
   }
   const str = String(value);
   const html = formatCellHtml(str, true);
@@ -357,8 +356,8 @@ export function updateFooter(sheet = getSheet()) {
     footer.center.innerHTML = formatFooterPreviewHtml(cellValue);
   }
 
-  const lockReason = sheet.lockReason;
-  const isLocked = lockReason !== null;
+  const lockInfo = sheet.lockInfo;
+  const isLocked = lockInfo !== null;
   const hasFileHandle = Boolean(csvHandle?.handle);
   const isRemoteFile = Boolean(csvHandle?.remoteUrl);
 
@@ -368,17 +367,9 @@ export function updateFooter(sheet = getSheet()) {
     : (isRemoteFile ? 'Remote file (Ctrl+S saves a local copy)' : 'New file edit');
   if (isLocked) {
     lockIcon = 'lock';
-    lockTitle = lockReason === 'loading'
-      ? 'Locked (loading file...)'
-      : (lockReason === 'saving'
-        ? 'Locked (saving file...)'
-        : (lockReason === 'indexed-readonly'
-          ? 'Large file Read-Only (streaming from disk) — click to load full file in Edit mode'
-          : (lockReason === 'filter'
-            ? 'Locked (filter active — click to open Filter pane)'
-            : (lockReason === 'read-only'
-              ? 'Locked (read-only mode — click to unlock)'
-              : (isRemoteFile ? 'Locked (view-only remote preview)' : 'Locked (view-only mode)')))));
+    lockTitle = typeof lockInfo.footerTitle === 'function'
+      ? lockInfo.footerTitle(isRemoteFile)
+      : lockInfo.footerTitle;
   } else if (hasFileHandle && sheet.df.isSaved) {
     lockIcon = 'save_disk';
     lockTitle = 'File saved (no edits ongoing)';
@@ -541,22 +532,15 @@ function buildMenu(commands) {
   });
 
   const installTitle = env.isMobile ? 'Install App' : 'Install Desktop App';
-  const installBtn = new UiButton('', {
+  const installBtn = new UiButton('Install', {
     id: 'menu-install-btn',
     cls: 'menu-install-btn',
+    icon: 'arrow_down',
     size: 'sm',
     title: installTitle,
     onClick: () => triggerAppInstall(),
   });
   installBtn.setAttribute('aria-label', installTitle);
-  installBtn.innerHTML = `
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-      <polyline points="7 10 12 15 17 10"></polyline>
-      <line x1="12" y1="15" x2="12" y2="3"></line>
-    </svg>
-    <span>Install</span>
-  `;
   pwa.subscribe((state) => { installBtn.hidden = !state.canInstall; });
   sectionEls[2].appendChild(installBtn);
 }
@@ -666,7 +650,7 @@ export function openContextMenuAt(event) {
   let actionIcons;
 
   if (hasContent) {
-    visibleActions.push('copyTsv', 'copyHtml', 'copyMd', 'copyCsv');
+    visibleActions.push('copyTsv', 'copyHtml', 'copyMarkdown', 'copyCsv');
     if (isMultiCell) visibleActions.push('copyDistinct');
   }
 
@@ -680,18 +664,18 @@ export function openContextMenuAt(event) {
       visibleActions.push('filter');
     }
     if (!locked && isColHeader) {
-      visibleActions.push('sortAsc', 'sortDesc');
+      visibleActions.push('sortAscending', 'sortDescending');
     }
   }
 
   if (!locked) {
     visibleActions.push('format');
-    if (hasRoundable) visibleActions.push('roundInt', 'roundDec');
+    if (hasRoundable) visibleActions.push('integer', 'decimal');
     if (!isCorner && isMultiCell && hasNonEmptyString) visibleActions.push('expand');
     if (isCorner || (isMultiCell && hasContent)) visibleActions.push('transpose');
     if (isCell && !isMultiCell) visibleActions.push('date');
-    if (settings.preserveQuotedEmpty && hasNonQuotedEmpty) visibleActions.push('emptyStr');
-    if (hasContent) visibleActions.push('clear');
+    if (isPreserveQuotedEmpty() && hasNonQuotedEmpty) visibleActions.push('emptyString');
+    if (hasContent) visibleActions.push('delete');
 
     if (isRowHeader && r.ymin < sheet.df.height) {
       visibleActions.push('insertUp', 'insertDown');

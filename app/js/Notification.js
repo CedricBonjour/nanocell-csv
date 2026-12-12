@@ -1,6 +1,7 @@
-import { defineEl, bindOverlayKeys } from './utils.js';
-import { Glyph } from './Glyph.js';
-import { dom, env, pwa, settings, getManualInstallHint } from './state.js';
+import { defineEl, bindOverlayKeys, copyToClipboard } from './utils.js';
+import { Glyph, createCheckboxRow } from './Glyph.js';
+import { dom, settings } from './state.js';
+import { env, pwa, getManualInstallHint } from './platform.js';
 
 export class Notification extends HTMLElement {
   constructor(message, options = {}) {
@@ -9,7 +10,6 @@ export class Notification extends HTMLElement {
     this.options = options;
     this.hasButtons =
       options.mode === 'choice' ||
-      (options.mode === 'confirm' && !options.duration) ||
       (!options.duration && Boolean(options.onConfirm || options.onCancel));
 
     this.content = document.createElement('div');
@@ -20,23 +20,14 @@ export class Notification extends HTMLElement {
 
     if (typeof options.onDontShowAgain === 'function') {
       const labelText = options.dontShowAgainLabel || 'Do not show again';
-      this.dontShowRow = document.createElement('div');
-      this.dontShowRow.className = 'ui-toast-check-row';
-      this.dontShowGlyph = new Glyph('', {
-        variant: 'checkbox',
+      const { row, glyph } = createCheckboxRow(labelText, {
         checked: Boolean(options.dontShowAgain),
-        cls: 'ui-toast-check-glyph',
-        title: labelText,
+        labelCls: 'ui-toast-check-label',
+        stopPropagation: true,
         onToggle: (checked) => options.onDontShowAgain(checked),
       });
-      const labelSpan = document.createElement('span');
-      labelSpan.className = 'ui-toast-check-label';
-      labelSpan.textContent = labelText;
-      this.dontShowRow.append(this.dontShowGlyph, labelSpan);
-      this.dontShowRow.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (e.target !== this.dontShowGlyph) this.dontShowGlyph.click();
-      });
+      this.dontShowRow = row;
+      this.dontShowGlyph = glyph;
     }
 
     this.closeBtn = new Glyph('off', {
@@ -141,15 +132,22 @@ export class Notification extends HTMLElement {
   static success(message, title = 'Success', duration = 2500) { return Notification.quick(message, duration, 'success', title); }
   static warning(message, title = 'Warning', duration = 3500) { return Notification.quick(message, duration, 'warning', title); }
   static error(message, title = 'Error', duration = 4500) { return Notification.quick(message, duration, 'error', title); }
-  static confirm(message, onConfirm) {
-    return new Notification(message, { mode: 'confirm', duration: 3500, onConfirm, type: 'info' }).show();
-  }
   static choice(message, onConfirm, onCancel) {
     return new Notification(message, { mode: 'choice', onConfirm, onCancel, type: 'warning', title: 'Confirm Action' }).show();
   }
 }
 
 defineEl('ui-msg', Notification);
+
+export async function copyWithFeedback(text, successMsg, { html = '', duration = 2000, type = 'info', warnOnFail = true, onSuccess = null } = {}) {
+  if (await copyToClipboard(text, html)) {
+    onSuccess?.();
+    if (successMsg) Notification.quick(successMsg, duration, type);
+    return true;
+  }
+  if (warnOnFail) Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
+  return false;
+}
 
 export async function triggerAppInstall() {
   const state = pwa.getState();

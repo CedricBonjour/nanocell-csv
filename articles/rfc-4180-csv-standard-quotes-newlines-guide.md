@@ -20,8 +20,8 @@ faq:
     a: "Yes—RFC 4180 allows line breaks (CRLF/LF) inside double-quoted fields. However, naive line-by-line scripts, legacy ETL tools, and some spreadsheets misread embedded newlines as new records."
   - q: "What does purple cell highlighting mean in NanoCell CSV?"
     a: "NanoCell highlights cells in purple when their text contains the active delimiter, double quotes (\"), or embedded line breaks—helping you spot potential downstream parser hazards at a glance."
-  - q: "What is Save-Strict mode in NanoCell CSV?"
-    a: "Save-Strict mode (in Settings Ctrl+, or File Info Ctrl+I) aborts saving if any cell contains a delimiter, double quote, line break, or preserved quoted empty string that would require RFC 4180 quoting—ideal for pipelines expecting flat unquoted CSVs."
+  - q: "How do I block multi-line cells or switch between RFC 4180 (\"\") and Backslash (\\\") escaping?"
+    a: "Open File Info (Ctrl+I) or Settings -> CSV File Defaults (Ctrl+,) to choose Escape Standard (RFC 4180 \"\" or Backslash \\\") and toggle off Line Returns on Save so saving aborts with exact (Row, Col) coordinates if any cell contains a line break."
 ---
 # RFC 4180 Explained: Practical Guide to CSV Quotes, Newlines & Validation
 
@@ -76,6 +76,6 @@ Even when a CSV is 100% valid RFC 4180, downstream consumers frequently choke on
    - **Replace Double Quotes by Single:** Converts `"` inside cell values to `'` to prevent quoting conflicts.
    - **Replace Text Commas:** Swaps internal commas inside text cells with `-` (or `;`, `|`, `/`, `_`, `:`, configurable in Settings `Ctrl+,`) while skipping pure numeric values.
    - **Trim Whitespace & Clean Empty Cells:** Removes non-breaking spaces, zero-width characters, and stray edge whitespace.
-3. **Save-Strict Guard:** Need to guarantee an output file contains **zero** quoted delimiters, quotes, or multi-line cells? Enable **Save-Strict** in **Settings** (`Ctrl+,`) or **File Info** (`Ctrl+I`). NanoCell aborts saving if any cell would require quoting—acting as a strict pre-flight gate before legacy imports.
+3. **Escape Standard & Newline Save Guardrail:** Working with MySQL or Unix pipelines that expect backslash escaping (`\"`) instead of RFC 4180 (`""`), or line-by-line scripts that forbid multi-line records? Switch **Escape Standard** between **RFC 4180 (`""`)** and **Backslash (`\"`)** and turn off **Line Returns on Save** in **File Info** (`Ctrl+I`) or **Settings &rarr; CSV File Defaults** (`Ctrl+,`). When disabled, NanoCell aborts saving and reports the exact `(Row, Col)` coordinate if any cell contains a line break.
 
 Want to inspect tricky quoting, doubled quotes, multi-line cells, and `""` empty strings side by side? [Open the RFC 4180 Edge Cases Sample CSV](/app/?sample=rfc4180-edge-cases.csv), or continue with [Fix Garbled CSV Encoding & Delimiters](/article/fix-csv-encoding-and-delimiters.html) and [PostgreSQL `COPY` `NULL` vs. Empty Strings](/article/postgresql-copy-csv-null-vs-empty-string.html).

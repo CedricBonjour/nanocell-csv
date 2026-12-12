@@ -4,7 +4,7 @@ import {
   detectEnvironment,
   getNewIssueUrl,
   createPwaManager
-} from '../app/js/state.js';
+} from '../app/js/platform.js';
 
 function createMockEnvContext(options: {
   standalone?: boolean;

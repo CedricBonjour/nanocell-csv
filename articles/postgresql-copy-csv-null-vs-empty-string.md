@@ -19,7 +19,7 @@ faq:
   - q: "Why do most CSV editors destroy the difference between ,, and ,\"\",?"
     a: "Standard RFC 4180 parsers and spreadsheets collapse both ,, and ,\"\", into an empty string in memory, then serialize both back out as ,,—silently turning explicit '' strings into SQL NULLs."
   - q: "How do I preserve quoted empty strings (\"\") in NanoCell CSV?"
-    a: "Open Settings (Ctrl+,) -> Csv Open and enable Preserve quoted empty strings (\"\"). NanoCell marks quoted empty fields with an empty string badge, skips them during cleaning rules, and writes them back as \"\" on save."
+    a: "Enable Empty String (\"\") per file in File Info (Ctrl+I) or set Preserve quoted empty strings (\"\") under Settings (Ctrl+,) -> CSV File Defaults. NanoCell marks quoted empty fields with an empty string badge, skips them during cleaning rules, and writes them back as \"\" on save."
   - q: "How do I fix 'extra data after last expected column' in psql \\copy?"
     a: "Look for purple RFC 4180 highlight cells in NanoCell—these mark unescaped commas, double quotes, or embedded newlines inside text values—or verify the file delimiter under File Info (Ctrl+I)."
 ---
@@ -49,13 +49,13 @@ To complicate matters further, if you pass `FORCE_NULL (col)` in PostgreSQL, *ev
 
 By default, [NanoCell CSV](https://www.nanocell-csv.com/) follows strict RFC 4180 and treats both `,,` and `,"",` as empty cells. For PostgreSQL and SQL round-trips, you can enable explicit `""` preservation in seconds:
 
-1. **Enable Preservation in Settings (`Ctrl+,`):** Open **Settings** (`Ctrl+,`), go to **Csv Open**, and toggle on **Preserve quoted empty strings (`""`)**.
-2. **Spot `""` vs `NULL` at a Glance:** Re-open (or press `Ctrl+I` &rarr; **Re-parse**) your CSV. Every `,"",` cell renders a subtle **`empty string`** badge in the grid, while unquoted `,,` fields stay blank (`NULL`).
+1. **Enable Preservation Per File (`Ctrl+I`) or Globally (`Ctrl+,`):** Toggle **Empty String (`""`)** on inside **File Info** (`Ctrl+I` &rarr; **Read & Write**), or enable **Preserve quoted empty strings (`""`)** under **Settings** (`Ctrl+,` &rarr; **CSV File Defaults**) for all newly opened files.
+2. **Spot `""` vs `NULL` at a Glance:** Re-open (or click **Re-parse** in `Ctrl+I`) your CSV. Every `,"",` cell renders a subtle **`empty string`** badge in the grid, while unquoted `,,` fields stay blank (`NULL`).
 3. **Protected Across Cleaning Macros:** Validation rules and Macros respect preserved `""` cells rather than wiping them.
 4. **Insert or Convert Anytime:** Need to turn a blank cell into an explicit `""` empty string? Select the cells, right-click (or open the Command Palette `Ctrl+P`), and run **Empty String** to set the selection to `""`.
 5. **Verbatim Save:** Pressing `Ctrl+S` writes preserved cells back as `,"",` and blank cells back as `,,`.
 
-> Note: If you enable **Save-Strict** mode (which rejects any file requiring RFC 4180 quoting), saving will warn you when quoted `""` cells are present because `""` uses quotes. Disable **Save-Strict** when exporting quoted empty strings for PostgreSQL.
+> Tip: PostgreSQL `COPY ... WITH (FORMAT csv)` uses RFC 4180 quote doubling (`""`) by default, while `COPY` text format or MySQL `LOAD DATA INFILE` often uses backslash escaping (`\"`). You can switch **Escape Standard** between **RFC 4180 (`""`)** and **Backslash (`\"`)** directly in **File Info** (`Ctrl+I`).
 
 ## Fixing the 4 Other Classic PostgreSQL `COPY` CSV Errors
 

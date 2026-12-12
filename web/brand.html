@@ -258,31 +258,34 @@
       }).join('');
     }
 
-    function flashBtn(btn, label = 'Copied!') {
-      if (!btn) return;
-      clearTimeout(btn._timer);
-      if (btn.classList.contains('br-btn')) {
-        const origHtml = btn.dataset.origHtml || btn.innerHTML;
-        btn.dataset.origHtml = origHtml;
-        const icon = btn.querySelector('.br-btn-icon');
-        if (icon) icon.outerHTML = CHECK_ICON;
-        btn.classList.add('is-copied');
-        btn._timer = setTimeout(() => {
-          btn.innerHTML = origHtml;
-          btn.classList.remove('is-copied');
-        }, 1400);
-        return;
-      }
-      const orig = btn.dataset.origLabel || btn.textContent;
-      btn.dataset.origLabel = orig;
-      btn.textContent = label;
-      btn._timer = setTimeout(() => { btn.textContent = orig; }, 1400);
+    function flashHtml(host, targetEl, nextHtml, duration = 1400) {
+      if (!host || !targetEl) return;
+      clearTimeout(host._timer);
+      const origHtml = targetEl.dataset.origHtml || targetEl.innerHTML;
+      targetEl.dataset.origHtml = origHtml;
+      targetEl.innerHTML = nextHtml;
+      host.classList.add('is-copied');
+      host._timer = setTimeout(() => {
+        targetEl.innerHTML = origHtml;
+        host.classList.remove('is-copied');
+      }, duration);
     }
 
-    async function copyText(btn, text) {
+    function flashBtn(btn, label = 'Copied!') {
+      if (!btn) return;
+      if (btn.classList.contains('br-btn')) {
+        const icon = btn.querySelector('.br-btn-icon');
+        const nextHtml = icon ? btn.innerHTML.replace(icon.outerHTML, CHECK_ICON) : btn.innerHTML;
+        return flashHtml(btn, btn, nextHtml);
+      }
+      flashHtml(btn, btn, escapeHtml(label));
+    }
+
+    async function copyText(btn, text, statusCard = null) {
       try {
         await navigator.clipboard.writeText(text);
-        flashBtn(btn);
+        if (statusCard) flashStatus(statusCard, btn);
+        else flashBtn(btn);
       } catch {}
     }
 
@@ -342,18 +345,8 @@
       { key: 'text-1000', purpose: 'Full store overview & press kit boilerplate', optimal: '≤ 1000 chars', wide: true }
     ];
 
-    function flashStatus(card, statusEl, copiedLabel = 'Copied!') {
-      if (!card || !statusEl) return;
-      clearTimeout(card._timer);
-      const origHtml = statusEl.dataset.origHtml || statusEl.innerHTML;
-      statusEl.dataset.origHtml = origHtml;
-      statusEl.innerHTML = `${CHECK_ICON}<span>${escapeHtml(copiedLabel)}</span>`;
-      card.classList.add('is-copied');
-      card._timer = setTimeout(() => {
-        statusEl.innerHTML = origHtml;
-        card.classList.remove('is-copied');
-      }, 1500);
-    }
+    const flashStatus = (card, statusEl, copiedLabel = 'Copied!') =>
+      flashHtml(card, statusEl, `${CHECK_ICON}<span>${escapeHtml(copiedLabel)}</span>`, 1500);
 
     function renderCopyCards(gridId, entries) {
       const grid = document.getElementById(gridId);
@@ -386,16 +379,10 @@
         .join('');
     }
 
-    document.getElementById('copy-grid')?.addEventListener('click', async (e) => {
+    document.getElementById('copy-grid')?.addEventListener('click', (e) => {
       const card = e.target.closest('.br-copy-card[data-copy-key]');
-      if (!card) return;
-      const key = card.getAttribute('data-copy-key');
-      const value = manifest[key];
-      if (typeof value !== 'string') return;
-      try {
-        await navigator.clipboard.writeText(value);
-        flashStatus(card, card.querySelector('.br-copy-status'), 'Copied!');
-      } catch {}
+      const value = card ? manifest[card.getAttribute('data-copy-key')] : null;
+      if (typeof value === 'string') copyText(card.querySelector('.br-copy-status'), value, card);
     });
 
     const BANNERS = [

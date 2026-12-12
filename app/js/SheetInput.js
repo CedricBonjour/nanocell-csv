@@ -4,7 +4,8 @@
  * and touch-pan / inertia physics companion for <ui-sheet>.
  */
 
-import { dom, Setting, settings, env } from './state.js';
+import { dom, Setting, settings } from './state.js';
+import { env } from './platform.js';
 import { defineEl, clamp, isInputElement } from './utils.js';
 import { openContextMenuAt } from './AppLayout.js';
 

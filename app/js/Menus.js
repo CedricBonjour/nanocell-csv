@@ -6,10 +6,10 @@
  * - renderRuleCardsHtml() for validation rule lists
  */
 
-import { defineEl, bindOverlayKeys, escapeHtml, fuzzyScore, clamp } from './utils.js';
+import { defineEl, bindOverlayKeys, ModalCoordinator, escapeHtml, fuzzyScore, clamp } from './utils.js';
 import { Glyph } from './Glyph.js';
 import { formatShortcut } from './platform.js';
-import { formatRuleLabel, formatRuleDescription } from '../core/catalog.js';
+import { FORMAT_MENU_RULES, formatRuleLabel, formatRuleMenuLabel, formatRuleDescription } from '../core/catalog.ts';
 
 export function renderRuleCardsHtml(rules, { ruleOptions, showArrow = true, showDesc = true } = {}) {
   return rules.map(rule => `
@@ -34,8 +34,6 @@ export class CommandPalette extends HTMLElement {
     this.filteredCommands = [];
     this.inline = false;
     this.filterCommand = null;
-    this.onOpen = null;
-    this.onClose = null;
   }
 
   connectedCallback() {
@@ -52,11 +50,6 @@ export class CommandPalette extends HTMLElement {
           <ui-glyph icon="off" variant="reject" class="cmd-palette-close" title="Close (Esc)"></ui-glyph>
         </div>
         <ul class="cmd-palette-list" role="listbox"></ul>
-        <div class="cmd-palette-footer shortcut-hints">
-          <span><kbd>&uarr;</kbd><kbd>&darr;</kbd> Navigate</span>
-          <span><kbd>&crarr;</kbd> Select</span>
-          <span><kbd>Esc</kbd> Dismiss</span>
-        </div>
       </div>
     `;
 
@@ -182,7 +175,7 @@ export class CommandPalette extends HTMLElement {
   }
 
   open() {
-    this.onOpen?.();
+    if (!this.inline) ModalCoordinator.activate(this);
     this.toggleAttribute('open', true);
     this.inputEl.value = '';
     this.filterCommands();
@@ -190,9 +183,9 @@ export class CommandPalette extends HTMLElement {
   }
 
   close() {
-    if (this.inline) return;
+    if (this.inline || !this.isOpen) return;
     this.toggleAttribute('open', false);
-    this.onClose?.();
+    ModalCoordinator.deactivate(this);
   }
 
   toggle() {
@@ -206,81 +199,69 @@ const CMENU_ROW_DEFS = [
   {
     id: 'copy', label: 'Copy',
     actions: [
-      { id: 'copyTsv', icon: 'tsv_file', title: 'Copy as TSV', commandId: 'copyTsv', shortcutCommand: { key: 'C', ctrl: true } },
-      { id: 'copyHtml', icon: 'table', title: 'Copy as HTML', commandId: 'copyHtml' },
-      { id: 'copyMd', icon: 'md_file', title: 'Copy as Markdown', commandId: 'copyMarkdown' },
-      { id: 'copyCsv', icon: 'csv_file', title: 'Copy as CSV', commandId: 'copyCsv' },
-      { id: 'copyDistinct', icon: 'distinct', title: 'Copy Distinct Values', commandId: 'copyDistinct' },
+      { id: 'copyTsv', icon: 'tsv_file', title: 'Copy as TSV', shortcutCommand: { key: 'C', ctrl: true } },
+      { id: 'copyHtml', icon: 'table', title: 'Copy as HTML' },
+      { id: 'copyMarkdown', icon: 'md_file', title: 'Copy as Markdown' },
+      { id: 'copyCsv', icon: 'csv_file', title: 'Copy as CSV' },
+      { id: 'copyDistinct', icon: 'distinct', title: 'Copy Distinct Values' },
     ],
   },
-  { id: 'toggleActionBar', label: 'Display action bar', actions: [{ id: 'toggleActionBar', icon: 'menu', title: 'Toggle Action Bar', commandId: 'toggleActionBar' }] },
-  { id: 'fixTop', label: 'Header row', actions: [{ id: 'fixTop', icon: 'fix_top', title: 'Toggle Header Row', commandId: 'fixTop' }] },
-  { id: 'displayAllCols', label: 'Display all columns', actions: [{ id: 'displayAllCols', icon: 'fit_width', title: 'Display All Columns', commandId: 'displayAllCols' }] },
-  { id: 'filter', label: 'Filter', actions: [{ id: 'filter', icon: 'filter', title: 'Filter Column', commandId: 'filter', passCol: true }] },
+  { id: 'toggleActionBar', label: 'Display action bar', actions: [{ id: 'toggleActionBar', icon: 'menu', title: 'Toggle Action Bar' }] },
+  { id: 'fixTop', label: 'Header row', actions: [{ id: 'fixTop', icon: 'fix_top', title: 'Toggle Header Row' }] },
+  { id: 'displayAllCols', label: 'Display all columns', actions: [{ id: 'displayAllCols', icon: 'fit_width', title: 'Display All Columns' }] },
+  { id: 'filter', label: 'Filter', actions: [{ id: 'filter', icon: 'filter', title: 'Filter Column', passCol: true }] },
   {
     id: 'sort', label: 'Sort',
     actions: [
-      { id: 'sortAsc', icon: 'sort', title: 'Sort Ascending', commandId: 'sortAscending', passCol: true },
-      { id: 'sortDesc', icon: 'sort_reverse', title: 'Sort Descending', commandId: 'sortDescending', passCol: true },
+      { id: 'sortAscending', icon: 'sort', title: 'Sort Ascending', passCol: true },
+      { id: 'sortDescending', icon: 'sort_reverse', title: 'Sort Descending', passCol: true },
     ],
   },
   { id: 'format', label: 'Format', actions: [{ id: 'format', icon: 'arrow_right', title: 'Format', submenu: 'format' }] },
   {
     id: 'round', label: 'Round',
     actions: [
-      { id: 'roundInt', icon: 'integer', title: 'Round to Integer', commandId: 'integer' },
-      { id: 'roundDec', icon: 'decimal', title: 'Round to Decimal', commandId: 'decimal' },
+      { id: 'integer', icon: 'integer', title: 'Round to Integer' },
+      { id: 'decimal', icon: 'decimal', title: 'Round to Decimal' },
     ],
   },
-  { id: 'expand', label: 'Expand', actions: [{ id: 'expand', icon: 'insert', title: 'Expand Series', commandId: 'expand' }] },
-  { id: 'transpose', label: 'Transpose', actions: [{ id: 'transpose', icon: 'transpose', title: 'Transpose', commandId: 'transpose' }] },
-  { id: 'date', label: 'Today', actions: [{ id: 'date', icon: 'date', title: "Insert Today's Date", commandId: 'date' }] },
-  { id: 'emptyStr', label: 'Empty string', actions: [{ id: 'emptyStr', icon: 'empty_string', title: 'Set to Empty String ("")', commandId: 'emptyString' }] },
-  { id: 'clear', label: 'Clear', actions: [{ id: 'clear', icon: 'clear', title: 'Clear Selection', commandId: 'delete' }] },
+  { id: 'expand', label: 'Expand', actions: [{ id: 'expand', icon: 'insert', title: 'Expand Series' }] },
+  { id: 'transpose', label: 'Transpose', actions: [{ id: 'transpose', icon: 'transpose', title: 'Transpose' }] },
+  { id: 'date', label: 'Today', actions: [{ id: 'date', icon: 'date', title: "Insert Today's Date" }] },
+  { id: 'emptyStr', label: 'Empty string', actions: [{ id: 'emptyString', icon: 'empty_string', title: 'Set to Empty String ("")' }] },
+  { id: 'clear', label: 'Clear', actions: [{ id: 'delete', icon: 'clear', title: 'Clear Selection' }] },
   {
     id: 'insert', label: 'Insert', structural: true,
     actions: [
-      { id: 'insertUp', icon: 'arrow_up', title: 'Insert Row Above', commandId: 'insertUp' },
-      { id: 'insertDown', icon: 'arrow_down', title: 'Insert Row Below', commandId: 'insertDown' },
-      { id: 'insertLeft', icon: 'arrow_left', title: 'Insert Col Left', commandId: 'insertLeft' },
-      { id: 'insertRight', icon: 'arrow_right', title: 'Insert Col Right', commandId: 'insertRight' },
+      { id: 'insertUp', icon: 'arrow_up', title: 'Insert Row Above' },
+      { id: 'insertDown', icon: 'arrow_down', title: 'Insert Row Below' },
+      { id: 'insertLeft', icon: 'arrow_left', title: 'Insert Col Left' },
+      { id: 'insertRight', icon: 'arrow_right', title: 'Insert Col Right' },
     ],
   },
   {
     id: 'duplicate', label: 'Duplicate', structural: true,
     actions: [
-      { id: 'duplicateRow', icon: 'row', title: 'Duplicate Row', commandId: 'duplicateRow' },
-      { id: 'duplicateCol', icon: 'col', title: 'Duplicate Col', commandId: 'duplicateCol' },
+      { id: 'duplicateRow', icon: 'row', title: 'Duplicate Row' },
+      { id: 'duplicateCol', icon: 'col', title: 'Duplicate Col' },
     ],
   },
   {
     id: 'shift', label: 'Shift', structural: true,
     actions: [
-      { id: 'shiftUp', icon: 'arrow_up', title: 'Shift Row Up', commandId: 'shiftUp' },
-      { id: 'shiftDown', icon: 'arrow_down', title: 'Shift Row Down', commandId: 'shiftDown' },
-      { id: 'shiftLeft', icon: 'arrow_left', title: 'Shift Col Left', commandId: 'shiftLeft' },
-      { id: 'shiftRight', icon: 'arrow_right', title: 'Shift Col Right', commandId: 'shiftRight' },
+      { id: 'shiftUp', icon: 'arrow_up', title: 'Shift Row Up' },
+      { id: 'shiftDown', icon: 'arrow_down', title: 'Shift Row Down' },
+      { id: 'shiftLeft', icon: 'arrow_left', title: 'Shift Col Left' },
+      { id: 'shiftRight', icon: 'arrow_right', title: 'Shift Col Right' },
     ],
   },
   {
     id: 'delete', label: 'Delete', structural: true,
     actions: [
-      { id: 'deleteRow', icon: 'row', title: 'Delete Row', commandId: 'deleteRow' },
-      { id: 'deleteCol', icon: 'col', title: 'Delete Col', commandId: 'deleteCol' },
+      { id: 'deleteRow', icon: 'row', title: 'Delete Row' },
+      { id: 'deleteCol', icon: 'col', title: 'Delete Col' },
     ],
   },
-];
-
-const CMENU_FORMAT_ITEMS = [
-  { id: 'fmtDate', label: 'Date (yyyy-mm-dd)', icon: 'date_checker', commandId: 'validateDates' },
-  { id: 'fmtCurrency', label: 'Currency', icon: 'decimal', commandId: 'validateCurrencyInline' },
-  { id: 'fmtCurrencySplit', label: 'Currency (Split)', icon: 'decimal', commandId: 'validateCurrencySplit' },
-  { id: 'fmtNumber', label: 'Number', icon: '123', commandId: 'validateNumbers' },
-  { id: 'fmtInteger', label: 'Integer', icon: 'integer', commandId: 'validateIntegers' },
-  { id: 'fmtBoolean', label: 'Boolean', icon: 'true', commandId: 'validateBooleans' },
-  { id: 'fmtLowercase', label: 'Lowercase', icon: 'match_case', commandId: 'validateLowercase' },
-  { id: 'fmtUppercase', label: 'Uppercase', icon: 'match_case', commandId: 'validateUppercase' },
-  { id: 'fmtTrim', label: 'Trim Whitespace', icon: 'trim', commandId: 'validateWhitespace' },
 ];
 
 export class ContextMenu extends HTMLElement {
@@ -362,34 +343,29 @@ export class ContextMenu extends HTMLElement {
       this.rows.push(rowEntry);
     }
 
-    for (const item of CMENU_FORMAT_ITEMS) {
+    this.formatRows = [];
+    for (const rule of FORMAT_MENU_RULES) {
+      const label = formatRuleMenuLabel(rule);
       const rowEl = document.createElement('div');
       rowEl.className = 'cmenu-row single-action';
-      rowEl.dataset.formatId = item.id;
+      rowEl.dataset.formatId = rule.id;
 
       const labelEl = document.createElement('span');
       labelEl.className = 'cmenu-label';
-      labelEl.textContent = item.label;
+      labelEl.textContent = label;
 
       const actionsEl = document.createElement('div');
       actionsEl.className = 'cmenu-actions';
-
-      const glyph = new Glyph(item.icon, {
+      actionsEl.appendChild(new Glyph(rule.icon, {
         cls: 'cmenu-glyph',
-        title: item.label,
-        onClick: (e) => {
-          e.stopPropagation();
-          this.runFormatItem(item);
-        },
-      });
-      actionsEl.appendChild(glyph);
-      rowEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.runFormatItem(item);
-      });
+        title: label,
+        onClick: (e) => { e.stopPropagation(); this.runFormatItem(rule); },
+      }));
+      rowEl.addEventListener('click', (e) => { e.stopPropagation(); this.runFormatItem(rule); });
 
       rowEl.append(labelEl, actionsEl);
       this.formatListEl.appendChild(rowEl);
+      this.formatRows.push({ rule, labelEl });
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -402,7 +378,7 @@ export class ContextMenu extends HTMLElement {
   set commands(cmds) {
     this._commands = cmds || {};
     for (const action of this.actionMap.values()) {
-      const shortcut = formatShortcut(action.shortcutCommand || this._commands[action.commandId]);
+      const shortcut = formatShortcut(action.shortcutCommand || this._commands[action.id]);
       action.glyph.label = shortcut ? `${action.title} (${shortcut})` : action.title;
     }
   }
@@ -443,8 +419,10 @@ export class ContextMenu extends HTMLElement {
     this._view = 'format';
     this.backGlyph.hidden = false;
     this.headerTitleEl.textContent = 'Format';
-    const boolRowLabel = this.formatListEl.querySelector('[data-format-id="fmtBoolean"] .cmenu-label');
-    if (boolRowLabel) boolRowLabel.textContent = `Boolean (${this.booleanFormat || 'true/false'})`;
+    const opts = { booleanFormat: this.booleanFormat };
+    for (const { rule, labelEl } of this.formatRows) {
+      labelEl.textContent = formatRuleMenuLabel(rule, opts);
+    }
     this.listEl.hidden = true;
     this.formatListEl.hidden = false;
     if (this.isOpen) this._positionAtAnchor();
@@ -456,14 +434,14 @@ export class ContextMenu extends HTMLElement {
       return;
     }
     this.hide();
-    const cmd = this.commands[action.commandId];
+    const cmd = this.commands[action.id];
     if (cmd) cmd.run?.(action.passCol ? this.targetCol : undefined);
   }
 
-  runFormatItem(item) {
+  runFormatItem(rule) {
     const scope = this.formatScope || (this.targetCols.length > 0 ? { cols: [...this.targetCols] } : null);
     this.hide();
-    const cmd = this.commands[item.commandId];
+    const cmd = this.commands[rule.cmdId];
     if (cmd && scope) cmd.run?.(scope);
   }
 

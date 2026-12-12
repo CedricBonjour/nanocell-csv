@@ -13,10 +13,10 @@ import {
   classifyCell,
   formatRuleLabel,
   formatRuleDescription,
-} from '../app/core/catalog.js';
+} from '../app/core/catalog.ts';
 import { renderRuleCardsHtml } from '../app/js/Menus.js';
 import '../app/js/Glyph.js';
-import { defineEl, escapeHtml } from '../app/js/utils.js';
+import { defineEl, escapeHtml, applyShadowStyles } from '../app/js/utils.js';
 import { env, formatShortcut } from '../app/js/platform.js';
 
 const WIDGET_SHADOW_OVERRIDES = `
@@ -140,8 +140,7 @@ const WIDGET_SHADOW_OVERRIDES = `
     min-height: 0;
     z-index: 1;
   }
-  .cmd-palette-backdrop,
-  .cmd-palette-footer {
+  .cmd-palette-backdrop {
     display: none !important;
   }
   .cmd-palette-modal {
@@ -507,7 +506,7 @@ const CONTEXT_MODES = [
     header: 'col : amount',
     targetCol: 3,
     targetCols: [3],
-    items: ['copyTsv', 'copyHtml', 'copyMd', 'copyCsv', 'copyDistinct', 'filter', 'sortAsc', 'sortDesc', 'format', 'insertLeft', 'insertRight', 'duplicateCol', 'shiftLeft', 'shiftRight', 'deleteCol'],
+    items: ['copyTsv', 'copyHtml', 'copyMarkdown', 'copyCsv', 'copyDistinct', 'filter', 'sortAscending', 'sortDescending', 'format', 'insertLeft', 'insertRight', 'duplicateCol', 'shiftLeft', 'shiftRight', 'deleteCol'],
   },
   {
     id: 'selection',
@@ -515,7 +514,7 @@ const CONTEXT_MODES = [
     header: 'selection',
     targetCol: 2,
     targetCols: [2],
-    items: ['copyTsv', 'copyHtml', 'copyMd', 'copyCsv', 'copyDistinct', 'filter', 'format', 'roundInt', 'roundDec', 'expand', 'transpose', 'clear', 'duplicateRow', 'duplicateCol', 'deleteRow', 'deleteCol'],
+    items: ['copyTsv', 'copyHtml', 'copyMarkdown', 'copyCsv', 'copyDistinct', 'filter', 'format', 'integer', 'decimal', 'expand', 'transpose', 'delete', 'duplicateRow', 'duplicateCol', 'deleteRow', 'deleteCol'],
   },
   {
     id: 'corner',
@@ -523,7 +522,7 @@ const CONTEXT_MODES = [
     header: 'sheet',
     targetCol: null,
     targetCols: [0, 1, 2, 3],
-    items: ['copyTsv', 'copyHtml', 'copyMd', 'copyCsv', 'copyDistinct', 'toggleActionBar', 'fixTop', 'displayAllCols', 'format', 'transpose', 'clear'],
+    items: ['copyTsv', 'copyHtml', 'copyMarkdown', 'copyCsv', 'copyDistinct', 'toggleActionBar', 'fixTop', 'displayAllCols', 'format', 'transpose', 'delete'],
     actionIcons: { toggleActionBar: 'checkbox_on' },
   },
   {
@@ -532,7 +531,7 @@ const CONTEXT_MODES = [
     header: 'col : amount',
     targetCol: 2,
     targetCols: [2],
-    items: ['copyTsv', 'copyHtml', 'copyMd', 'copyCsv', 'copyDistinct', 'filter', 'sortAsc', 'sortDesc', 'format', 'insertLeft', 'insertRight', 'duplicateCol', 'shiftLeft', 'shiftRight', 'deleteCol'],
+    items: ['copyTsv', 'copyHtml', 'copyMarkdown', 'copyCsv', 'copyDistinct', 'filter', 'sortAscending', 'sortDescending', 'format', 'insertLeft', 'insertRight', 'duplicateCol', 'shiftLeft', 'shiftRight', 'deleteCol'],
     openFormat: true,
   },
 ];
@@ -542,10 +541,13 @@ function createDemoCommands(onRun) {
 }
 
 function renderStage(shadowRoot, { theme, height, bodyHtml }) {
-  shadowRoot.innerHTML = `
-    <style>${appCss}\n${WIDGET_SHADOW_OVERRIDES}\n:host { height: ${height}px; }</style>
-    <div class="nc-stage" data-theme="${escapeHtml(theme)}">${bodyHtml}</div>
-  `;
+  if (shadowRoot.host) shadowRoot.host.style.height = `${height}px`;
+  const stageHtml = `<div class="nc-stage" data-theme="${escapeHtml(theme)}">${bodyHtml}</div>`;
+  if (applyShadowStyles(shadowRoot, [appCss, WIDGET_SHADOW_OVERRIDES])) {
+    shadowRoot.innerHTML = stageHtml;
+  } else {
+    shadowRoot.innerHTML = `<style>${appCss}\n${WIDGET_SHADOW_OVERRIDES}</style>${stageHtml}`;
+  }
 }
 
 function parseStageConfig(el) {

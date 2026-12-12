@@ -10,6 +10,7 @@ import { runDataframeTests } from './Dataframe.test.js';
 import { runDataValidatorTests } from './DataValidator.test.js';
 import { runEnvAndPwaTests } from './EnvAndPwa.test.js';
 import { runFileOpenTests } from './FileOpen.test.js';
+import { runSortIconsTests } from './SortIcons.test.js';
 
 interface SuiteResult {
   name: string;
@@ -53,6 +54,7 @@ const suites: SuiteResult[] = [
   await runSuite('DataValidator', runDataValidatorTests),
   await runSuite('EnvAndPwa', runEnvAndPwaTests),
   await runSuite('FileOpen', runFileOpenTests),
+  await runSuite('SortIcons', runSortIconsTests),
 ];
 
 const durationMs = performance.now() - startTime;

@@ -10,18 +10,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (request.method === 'GET' && url.pathname.endsWith('/app/home.html')) {
-    event.respondWith(Response.redirect(`/app/${url.search}`, 301));
-    return;
-  }
-
   if (request.method !== 'POST') return;
 
   const isSharePath =
     url.pathname === '/app/' ||
     url.pathname === '/app' ||
-    url.pathname.endsWith('/app/index.html') ||
-    url.pathname.endsWith('/app/home.html');
+    url.pathname.endsWith('/app/index.html');
   if (!isSharePath || !url.searchParams.has('share-target')) {
     return;
   }

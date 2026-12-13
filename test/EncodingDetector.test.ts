@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { EncodingDetector } from '../app/core/Csv.js';
+import { EncodingDetector } from '../app/core/Csv.ts';
 
 function encodeLatin1(str: string): Uint8Array {
   const out = new Uint8Array(str.length);

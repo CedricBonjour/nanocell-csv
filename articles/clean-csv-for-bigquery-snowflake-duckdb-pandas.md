@@ -39,7 +39,7 @@ Whether you are loading into **Google BigQuery**, staging files in **Snowflake**
 
 | Engine | Classic Failure Message | Fix in NanoCell |
 | :--- | :--- | :--- |
-| **BigQuery** | `Too many values in row` | Inspect purple RFC 4180 highlights; run **Replace Line Returns** / **Save-Strict**; confirm `,` in `Ctrl+I` |
+| **BigQuery** | `Too many values in row` | Inspect purple RFC 4180 highlights; run **Replace Line Returns** or disable **Line Returns on Save**; confirm `,` in `Ctrl+I` |
 | **BigQuery** | `Could not parse 'N/A' as INT64/FLOAT64` | Run **Standardize Null Values** (`Ctrl+Shift+M`) |
 | **Snowflake** | `Number of columns in file does not match table` | Press `Ctrl+Shift+H` (**Headers & SQL**) & `Ctrl+Alt+T` (**Trim Empty Rows & Columns**) |
 | **Snowflake** | `Cast failed for column` (`DATE` / `NUMBER`) | Run **Format Dates**, **Format Numbers**, or **Format & Split Currency** |

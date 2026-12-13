@@ -6,33 +6,31 @@
  * and pinned-safe Clear All.
  */
 
-import { getCsvHandle, env, formatShortcut } from './state.js';
+import { getCsvHandle } from './state.js';
+import { env, formatShortcut } from './platform.js';
 import {
   defineEl,
   escapeHtml,
   formatCompactBytes,
   formatThousands,
+  formatTimestamp,
   fuzzyScore,
-  copyToClipboard,
   buildNanoCellLink,
-  isImeComposing,
 } from './utils.js';
 import './Glyph.js';
 import { ListInput, TabInput } from './Control.js';
-import { Notification } from './Notification.js';
+import { Notification, copyWithFeedback } from './Notification.js';
 import { OpenUrlDialog } from './Dialogs.js';
 import { SideDrawerPane } from './SideDrawer.js';
 import {
   recentFilesStore,
   RECENT_SORT_OPTIONS_LOCAL,
   RECENT_SORT_OPTIONS_ONLINE,
-  formatExactTimestamp,
   formatRelativeTime,
 } from './RecentFilesStore.js';
 
 const SORT_STORAGE_KEY = 'nanocell_recent_sort';
 const SEARCH_THRESHOLD = 5;
-const isCtrlH = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toUpperCase() === 'H';
 
 function loadSavedSortPrefs() {
   try {
@@ -153,15 +151,6 @@ export class RecentFilesPane extends SideDrawerPane {
     this.bodyEl.addEventListener('click', (e) => this._handleBodyClick(e));
     this.bodyEl.addEventListener('auxclick', (e) => this._handleBodyAuxClick(e));
     this.bodyEl.addEventListener('keydown', (e) => this._handleBodyKeyDown(e));
-
-    this.addEventListener('keydown', (e) => {
-      if (isImeComposing(e)) return;
-      if (isCtrlH(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.close();
-      }
-    });
 
     this._unsubscribe = recentFilesStore.subscribe(() => {
       if (this.isOpen) this.refresh();
@@ -313,7 +302,7 @@ export class RecentFilesPane extends SideDrawerPane {
     if (entry.kind === 'online' && entry.url) {
       lines.push(entry.url);
     }
-    const exact = formatExactTimestamp(entry.lastOpenedAt);
+    const exact = formatTimestamp(entry.lastOpenedAt);
     const rel = formatRelativeTime(entry.lastOpenedAt);
     if (exact) {
       lines.push(`Last opened: ${exact}${rel ? ` (${rel})` : ''}`);
@@ -515,11 +504,7 @@ export class RecentFilesPane extends SideDrawerPane {
   }
 
   async _copyEntryUrl(url) {
-    if (await copyToClipboard(url)) {
-      Notification.quick('Copied URL to clipboard');
-    } else {
-      Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
-    }
+    await copyWithFeedback(url, 'Copied URL to clipboard');
   }
 
   _openOnlineInNewTab(entry) {

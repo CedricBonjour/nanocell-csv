@@ -1,28 +1,12 @@
-:root {
-  --bg: #ffffff;
-  --surface: #f8fafc;
-  --ink: #0f172a;
-  --muted: #475569;
-  --line: #e2e8f0;
-  --green: #48a741;
-  --green-dark: #166534;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
-  --mono: "DM Mono", Consolas, monospace;
-}
-
-* { box-sizing: border-box; }
-
 body {
-  margin: 0;
-  font-family: var(--sans);
-  color: var(--ink);
-  background: var(--bg);
+  color: var(--slate-900);
+  background: #ffffff;
   line-height: 1.55;
 }
 
 a { color: inherit; text-decoration: none; }
 code {
-  font-family: var(--mono);
+  font-family: var(--font-dm-mono);
   font-size: 0.86em;
 }
 
@@ -35,13 +19,13 @@ code {
 }
 .br-kicker {
   display: inline-block;
-  font-family: var(--mono);
+  font-family: var(--font-dm-mono);
   font-size: 0.74rem;
   font-weight: 500;
   letter-spacing: 0.08em;
   color: var(--green-dark);
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
   padding: 0.25rem 0.65rem;
   border-radius: 999px;
 }
@@ -49,7 +33,7 @@ code {
 /* Sections */
 .br-section {
   padding: 2.6rem 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--slate-200);
 }
 .br-section:last-child { border-bottom: none; }
 .br-sec-head {
@@ -61,14 +45,14 @@ code {
   margin-bottom: 1.25rem;
 }
 .br-sec-head h2 { margin: 0; font-size: 1.35rem; letter-spacing: -0.02em; }
-.br-sec-hint { font-size: 0.82rem; color: var(--muted); }
+.br-sec-hint { font-size: 0.82rem; color: var(--slate-600); }
 
 /* Buttons & Stages */
 .br-btn {
   appearance: none;
   border: 1px solid #cbd5e1;
   background: #ffffff;
-  color: var(--ink);
+  color: var(--slate-900);
   font-family: inherit;
   font-size: 0.74rem;
   font-weight: 400;
@@ -83,8 +67,8 @@ code {
   white-space: nowrap;
   transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
-.br-btn:hover { border-color: var(--green); }
-.br-btn.is-copied { border-color: var(--green); color: var(--green); }
+.br-btn:hover { border-color: var(--green-bright); }
+.br-btn.is-copied { border-color: var(--green-bright); color: var(--green-bright); }
 .br-btn-icon { width: 13px; height: 13px; flex: 0 0 auto; display: block; }
 
 .br-asset-stage {
@@ -93,7 +77,7 @@ code {
   align-items: center;
   justify-content: center;
   border-radius: 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--slate-200);
   min-height: 100px;
   padding: 1.15rem;
 }
@@ -108,8 +92,8 @@ code {
   gap: 1rem;
 }
 .br-asset-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--slate-50);
+  border: 1px solid var(--slate-200);
   border-radius: 12px;
   padding: 1rem;
   display: flex;
@@ -128,13 +112,13 @@ code {
   gap: 1rem;
 }
 .br-spec-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--slate-50);
+  border: 1px solid var(--slate-200);
   border-radius: 12px;
   padding: 1.2rem;
 }
 .br-spec-card h3 { margin: 0 0 0.75rem; font-size: 1.02rem; }
-.br-spec-card p { margin: 0 0 0.6rem; font-size: 0.92rem; color: var(--muted); }
+.br-spec-card p { margin: 0 0 0.6rem; font-size: 0.92rem; color: var(--slate-600); }
 .br-swatches {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
@@ -142,7 +126,7 @@ code {
 }
 .br-swatch {
   appearance: none;
-  border: 1px solid var(--line);
+  border: 1px solid var(--slate-200);
   background: #ffffff;
   border-radius: 8px;
   padding: 0.5rem;
@@ -152,10 +136,10 @@ code {
   gap: 0.25rem;
   cursor: pointer;
 }
-.br-swatch:hover { border-color: var(--green); }
+.br-swatch:hover { border-color: var(--green-bright); }
 .br-swatch > span { width: 100%; height: 22px; border-radius: 5px; display: block; }
 .br-swatch code { font-size: 0.76rem; }
-.br-swatch small { font-size: 0.7rem; color: var(--muted); }
+.br-swatch small { font-size: 0.7rem; color: var(--slate-600); }
 
 /* Brand Copy & Metadata Cards */
 .br-copy-grid {
@@ -167,25 +151,25 @@ code {
   appearance: none;
   font-family: inherit;
   text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--slate-50);
+  border: 1px solid var(--slate-200);
   border-radius: 12px;
   padding: 1rem 1.1rem;
   display: flex;
   flex-direction: column;
   gap: 0.65rem;
   cursor: pointer;
-  color: var(--ink);
+  color: var(--slate-900);
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 .br-copy-card.is-wide { grid-column: 1 / -1; }
 .br-copy-card:hover {
-  border-color: var(--green);
+  border-color: var(--green-bright);
   background: #ffffff;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
 }
 .br-copy-card.is-copied {
-  border-color: var(--green);
+  border-color: var(--green-bright);
   background: #f0fdf4;
 }
 .br-copy-head {
@@ -203,7 +187,7 @@ code {
 .br-copy-key-row code {
   font-size: 0.82rem;
   font-weight: 500;
-  color: var(--ink);
+  color: var(--slate-900);
 }
 .br-copy-status {
   display: inline-flex;
@@ -211,22 +195,22 @@ code {
   gap: 0.3rem;
   font-size: 0.74rem;
   font-weight: 500;
-  color: var(--muted);
+  color: var(--slate-600);
   white-space: nowrap;
 }
 .br-copy-card:hover .br-copy-status,
-.br-banner-card:hover .br-copy-status { color: var(--ink); }
+.br-banner-card:hover .br-copy-status { color: var(--slate-900); }
 .br-copy-card.is-copied .br-copy-status,
 .br-banner-card.is-copied .br-copy-status { color: var(--green-dark); }
 .br-copy-text {
   margin: 0;
   font-size: 0.94rem;
   line-height: 1.55;
-  color: var(--ink);
+  color: var(--slate-900);
   flex: 1;
 }
 .br-copy-text.is-mono {
-  font-family: var(--mono);
+  font-family: var(--font-dm-mono);
   font-size: 0.84rem;
   overflow-wrap: anywhere;
 }
@@ -237,11 +221,11 @@ code {
   flex-wrap: wrap;
   gap: 0.45rem 0.75rem;
   padding-top: 0.55rem;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--slate-200);
 }
 .br-copy-purpose {
   font-size: 0.78rem;
-  color: var(--muted);
+  color: var(--slate-600);
 }
 .br-copy-counts {
   display: inline-flex;
@@ -252,18 +236,18 @@ code {
 .br-chip {
   display: inline-flex;
   align-items: center;
-  font-family: var(--mono);
+  font-family: var(--font-dm-mono);
   font-size: 0.7rem;
   line-height: 1.2;
   padding: 0.18rem 0.48rem;
   border-radius: 999px;
   background: #ffffff;
-  border: 1px solid var(--line);
-  color: var(--muted);
+  border: 1px solid var(--slate-200);
+  color: var(--slate-600);
   white-space: nowrap;
 }
 .br-chip-pwa {
-  color: var(--ink);
+  color: var(--slate-900);
   background: #e2e8f0;
   border-color: transparent;
   font-weight: 500;
@@ -279,23 +263,23 @@ code {
   width: 100%;
   font-family: inherit;
   text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--line);
+  background: var(--slate-50);
+  border: 1px solid var(--slate-200);
   border-radius: 14px;
   padding: 1rem;
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
-  color: var(--ink);
+  color: var(--slate-900);
   transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 .br-banner-card:hover {
-  border-color: var(--green);
+  border-color: var(--green-bright);
   background: #ffffff;
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
 }
 .br-banner-card.is-copied {
-  border-color: var(--green);
+  border-color: var(--green-bright);
   background: #f0fdf4;
 }
 .br-banner-head {
@@ -328,7 +312,7 @@ code {
   position: relative;
   border-radius: 10px;
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 1px solid var(--slate-200);
   background: #242933;
 }
 .br-banner-track {
@@ -366,7 +350,7 @@ code {
   border-radius: 999px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
-  color: var(--ink);
+  color: var(--slate-900);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -375,8 +359,8 @@ code {
 }
 .br-carousel-nav:hover,
 .br-carousel-nav:focus-visible {
-  border-color: var(--green);
-  color: var(--green);
+  border-color: var(--green-bright);
+  color: var(--green-bright);
   outline: none;
 }
 .br-carousel-nav svg {
@@ -406,7 +390,7 @@ code {
 }
 .br-carousel-dot.is-active {
   width: 22px;
-  background: var(--green);
+  background: var(--green-bright);
 }
 
 @media (prefers-reduced-motion: reduce) {

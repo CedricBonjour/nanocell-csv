@@ -4,24 +4,53 @@
  * viewport & range selection, inline cell editing, clipboard operations, and mouse/key routing.
  */
 
-import { Dataframe, orderRange, QUOTED_EMPTY_CELL, PREVIEW_GAP_CELL, isPreviewGapRow, displayCellValue } from '../core/Dataframe.js';
-import { classifyCell } from '../core/catalog.js';
-import { CsvParser, CsvSerializer, SeparatorDetector, HeaderDetector } from '../core/Csv.js';
-import { dom, getCsvHandle, Setting, settings, env } from './state.js';
-import { defineEl, formatCellHtml, getTodayIsoDate, clamp, isImeComposing, insertAtCursor } from './utils.js';
+import { Dataframe, orderRange, QUOTED_EMPTY_CELL, PREVIEW_GAP_CELL, isPreviewGapRow, displayCellValue, detectHasHeader } from '../core/Dataframe.ts';
+import { classifyCell } from '../core/catalog.ts';
+import { CsvParser, CsvSerializer, SeparatorDetector } from '../core/Csv.ts';
+import { dom, getCsvHandle, isPreserveQuotedEmpty, Setting, settings } from './state.js';
+import { env } from './platform.js';
+import { ModalCoordinator, defineEl, formatCellHtml, formatThousands, getTodayIsoDate, clamp, isImeComposing, insertAtCursor } from './utils.js';
 import { updateFooter } from './AppLayout.js';
 import { FinderDialog } from './SheetOverlays.js';
-import { Notification } from './Notification.js';
+import { Notification, copyWithFeedback } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
 import { SheetInputController } from './SheetInput.js';
 
-const LOCK_MESSAGES = {
-  'view-only': 'File is in View-Only mode. Edits are disabled.',
-  'indexed-readonly': 'File is streaming in Large File Read-Only mode. Click the lock icon to load in Edit mode.',
-  loading: 'File is still loading. Edits are disabled until loading finishes.',
-  saving: 'File is saving. Edits are temporarily disabled.',
-  'read-only': 'File is in Read-Only mode. Click the lock icon to unlock.',
-  filter: 'File is locked while a filter is active.',
+const LOCK_META = {
+  'view-only': {
+    label: 'View-only',
+    message: 'File is in View-Only mode. Edits are disabled.',
+    footerTitle: (isRemote) => (isRemote ? 'Locked (view-only remote preview)' : 'Locked (view-only mode)'),
+    filterMessage: 'Filter is not available in Fast Preview mode.',
+  },
+  'indexed-readonly': {
+    label: 'Large file (Read-Only)',
+    message: 'File is streaming in Large File Read-Only mode. Click the lock icon to load in Edit mode.',
+    footerTitle: 'Large file Read-Only (streaming from disk) — click to load full file in Edit mode',
+    filterMessage: 'Filtering requires loading the full file into memory. Click the lock icon to load in Edit mode.',
+  },
+  loading: {
+    label: 'Loading...',
+    message: 'File is still loading. Edits are disabled until loading finishes.',
+    footerTitle: 'Locked (loading file...)',
+    filterMessage: 'File is still loading. Please wait until loading finishes.',
+  },
+  saving: {
+    label: 'Saving...',
+    message: 'File is saving. Edits are temporarily disabled.',
+    footerTitle: 'Locked (saving file...)',
+    filterMessage: 'File is currently saving. Please wait until saving finishes.',
+  },
+  'read-only': {
+    label: 'Read-only',
+    message: 'File is in Read-Only mode. Click the lock icon to unlock.',
+    footerTitle: 'Locked (read-only mode — click to unlock)',
+  },
+  filter: {
+    label: 'Filtered (locked)',
+    message: 'File is locked while a filter is active.',
+    footerTitle: 'Locked (filter active — click to open Filter pane)',
+  },
 };
 
 function maxCellLineChars(raw) {
@@ -48,7 +77,6 @@ export class Sheet extends HTMLElement {
     this._initialized = false;
     this.df = new Dataframe();
     this.viewOnly = false;
-    this.isIndexedReadOnly = false;
     this.readOnly = false;
     this.isLoading = false;
     this.isSaving = false;
@@ -150,13 +178,13 @@ export class Sheet extends HTMLElement {
     SideDrawerPane.notify('reset');
   }
 
-  loadDataframe(df = new Dataframe(), { viewOnly = false, indexedReadOnly = false, readOnly = false, isLoading = false } = {}) {
+  loadDataframe(df = new Dataframe(), { viewOnly = false, readOnly = false, isLoading = false } = {}) {
     this.init();
     this._resetDocumentState();
     this.df = df;
-    this.isIndexedReadOnly = Boolean(indexedReadOnly || df?.isIndexed);
-    this.viewOnly = !this.isIndexedReadOnly && Boolean(viewOnly || df.lock);
-    this.readOnly = !this.viewOnly && !this.isIndexedReadOnly && Boolean(readOnly);
+    const isIndexed = this.isIndexedReadOnly;
+    this.viewOnly = !isIndexed && Boolean(viewOnly || df.lock);
+    this.readOnly = !this.viewOnly && !isIndexed && Boolean(readOnly);
     this.isLoading = Boolean(isLoading);
     this.isSaving = false;
     this.syncLock({ silent: true });
@@ -312,6 +340,13 @@ export class Sheet extends HTMLElement {
     return { maxChars, hasContent };
   }
 
+  _estimateColPx(colIdx, fontSize, minColPx, maxColPx) {
+    const { maxChars, hasContent } = this.sampleColChars(colIdx, false);
+    return hasContent
+      ? clamp(Math.ceil(maxChars * fontSize * 0.62) + 12, minColPx, maxColPx)
+      : minColPx;
+  }
+
   applyColumnWidths() {
     const rowHeaderPx = this.getRowHeaderWidth();
     const headerRow = this.rows[0];
@@ -350,10 +385,7 @@ export class Sheet extends HTMLElement {
       if (this.df.lock && colIdx >= this.df.width) {
         weights[i] = Math.max(36, Math.round(minColPx * 0.8));
       } else if (isSmart) {
-        const { maxChars, hasContent } = this.sampleColChars(colIdx, false);
-        weights[i] = hasContent
-          ? clamp(Math.ceil(maxChars * fontSize * 0.62) + 12, minColPx, maxColPx)
-          : minColPx;
+        weights[i] = this._estimateColPx(colIdx, fontSize, minColPx, maxColPx);
       } else {
         weights[i] = equalPx;
       }
@@ -427,10 +459,7 @@ export class Sheet extends HTMLElement {
           const maxColPx = Math.round(fontSize * 28);
           let sumPx = 0;
           for (let c = 0; c < sampleCols; c++) {
-            const { maxChars, hasContent } = this.sampleColChars(c, false);
-            sumPx += hasContent
-              ? clamp(Math.ceil(maxChars * fontSize * 0.62) + 12, minColPx, maxColPx)
-              : minColPx;
+            sumPx += this._estimateColPx(c, fontSize, minColPx, maxColPx);
           }
           targetColPx = clamp(Math.round(sumPx / sampleCols), 95, 220);
         }
@@ -512,7 +541,9 @@ export class Sheet extends HTMLElement {
       if (this.df.isIndexed && this.height > 0) {
         this.df.prefetchRows(this.baseY, this.baseY + this.height - 1);
       }
-      const activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',';
+      const effDialect = getCsvHandle()?.getEffectiveDialect?.();
+      const activeSep = effDialect?.delimiter || ',';
+      const activeEscapeMode = effDialect?.escapeMode || 'rfc';
       const firstGapRow = this.viewOnly ? this.getFirstPreviewGapRow() : -1;
       for (let x = 0; x < this.width; x++) this.renderColHeader(x);
       for (let y = 0; y < this.height; y++) {
@@ -523,7 +554,7 @@ export class Sheet extends HTMLElement {
         rowEl?.classList.toggle('is-gap-row', isGap);
         this.renderRowHeader(y, actualY, isGap, firstGapRow);
         for (let x = 0; x < this.width; x++) {
-          this.renderCell(rowEl.cells[x + 1], this.baseX + x, actualY, activeSep, isGap);
+          this.renderCell(rowEl.cells[x + 1], this.baseX + x, actualY, activeSep, isGap, activeEscapeMode);
         }
       }
       const activeCell = this.getActiveCellElement();
@@ -564,7 +595,14 @@ export class Sheet extends HTMLElement {
   }
   updateFooter() { updateFooter(this); }
 
-  renderCell(cellEl, x, y, activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',', isGap = false) {
+  renderCell(
+    cellEl,
+    x,
+    y,
+    activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',',
+    isGap = false,
+    activeEscapeMode = getCsvHandle()?.getEffectiveDialect?.()?.escapeMode || 'rfc'
+  ) {
     const contentDiv = cellEl?.firstChild;
     if (!contentDiv) return;
     if (isGap) {
@@ -580,13 +618,14 @@ export class Sheet extends HTMLElement {
     }
     const value = (y >= 0 && y < this.df.height) ? this.df.get(x, y) : '';
     if (!value || value === QUOTED_EMPTY_CELL) {
-      contentDiv.className = (value === QUOTED_EMPTY_CELL && settings.preserveQuotedEmpty) ? 'empty-string' : '';
+      contentDiv.className = (value === QUOTED_EMPTY_CELL && isPreserveQuotedEmpty()) ? 'empty-string' : '';
       contentDiv.textContent = '';
       return;
     }
 
     contentDiv.className = classifyCell(value, {
       activeSep,
+      escapeMode: activeEscapeMode,
       highlightNonCompliant: Boolean(settings.highlightNonCompliant),
     });
     if (!value.includes('&') && !value.includes('<') && !value.includes('\n')) {
@@ -859,6 +898,10 @@ export class Sheet extends HTMLElement {
 
   // --- Read-only state: single owner of df.lock ---
 
+  get isIndexedReadOnly() {
+    return Boolean(this.df?.isIndexed);
+  }
+
   get lockReason() {
     if (this.viewOnly) return 'view-only';
     if (this.isLoading) return 'loading';
@@ -867,6 +910,11 @@ export class Sheet extends HTMLElement {
     if (this.filterRows !== null) return 'filter';
     if (this.readOnly) return 'read-only';
     return null;
+  }
+
+  get lockInfo() {
+    const reason = this.lockReason;
+    return reason ? LOCK_META[reason] : null;
   }
 
   syncLock({ silent = false } = {}) {
@@ -887,9 +935,9 @@ export class Sheet extends HTMLElement {
   }
 
   warnIfLocked(title) {
-    const reason = this.lockReason;
-    if (reason) Notification.warning(LOCK_MESSAGES[reason], title);
-    return reason !== null;
+    const info = this.lockInfo;
+    if (info) Notification.warning(info.message, title);
+    return info !== null;
   }
 
   unlock() {
@@ -972,7 +1020,8 @@ export class Sheet extends HTMLElement {
   }
 
   _applyFilteredRowMutation(rowIndices, mutateFn) {
-    if (!rowIndices?.length || this.viewOnly || this.isLoading || this.isSaving || this.isIndexedReadOnly || this.readOnly) return 0;
+    const reason = this.lockReason;
+    if (!rowIndices?.length || (reason !== null && reason !== 'filter')) return 0;
     const prevRows = this.filterRows;
     const prevCols = this.filteredCols;
     this.filterRows = null;
@@ -1152,14 +1201,7 @@ export class Sheet extends HTMLElement {
 
   _canClaimDormantFocus() {
     if (env.isMobile || this.isEditing || this.df.lock || !this.isConnected) return false;
-    if (
-      dom.palette?.isOpen ||
-      dom.cellDialog?.isOpen ||
-      dom.contextMenu?.isOpen ||
-      (dom.dialog && dom.dialog.children.length > 0)
-    ) {
-      return false;
-    }
+    if (ModalCoordinator.active || dom.contextMenu?.isOpen) return false;
     const activeEl = document.activeElement;
     if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
       const sel = globalThis.getSelection?.();
@@ -1289,30 +1331,75 @@ export class Sheet extends HTMLElement {
   getDistinctSelectionValues(options = {}) {
     return this.df.getDistinctValues(this.getOrderedRange(), {
       rowIndices: this.filterRows,
-      numbersFirst: Boolean(settings.sortNumbersFirst),
+      numberSort: settings.sortNumbers,
       ...options,
     });
   }
 
+  _ensureIndexedSelectionCached(title = 'Copy') {
+    if (!this.df?.isIndexed) return true;
+    const range = this.getOrderedRange();
+    if (this.df.hasCachedRange(range.ymin, range.ymax)) return true;
+    Notification.warning(
+      'Selection spans uncached rows in Large File Read-Only mode. Copy visible rows or click the lock icon to load in Edit mode.',
+      title
+    );
+    return false;
+  }
+
   copySelectionData() {
-    if (this.df.isIndexed) {
-      const range = this.getOrderedRange();
-      if (!this.df.hasCachedRange(range.ymin, range.ymax)) {
-        Notification.warning(
-          'Selection spans uncached rows in Large File Read-Only mode. Copy visible rows or click the lock icon to load in Edit mode.',
-          'Copy'
-        );
-        return { text: '', html: '' };
-      }
-    }
+    if (!this._ensureIndexedSelectionCached('Copy')) return { text: '', html: '' };
     const { matrix, hasHeader } = this.getCopyMatrix();
-    const serializer = new CsvSerializer({ delimiter: '\t', preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty) });
+    const serializer = new CsvSerializer({ delimiter: '\t', preserveQuotedEmpty: isPreserveQuotedEmpty() });
     const text = serializer.serialize(matrix);
     const cellCount = matrix.length * (matrix[0]?.length || 0);
     const html = (Boolean(settings.copyPasteHtml) && cellCount > 1)
       ? serializer.serializeHtml(matrix, { hasHeader })
       : '';
     return { text, html };
+  }
+
+  async copyFormatted(format, message) {
+    if (!this._ensureIndexedSelectionCached('Copy')) return false;
+    const forStructuredFormat = format === 'json' || format === 'md';
+    const { matrix, hasHeader } = this.getCopyMatrix({ forStructuredFormat });
+    const baseCsvDialect = format === 'csv'
+      ? (getCsvHandle()?.getEditableDialect?.() ?? getCsvHandle()?.constructor.getDefaultDialect?.())
+      : undefined;
+    const text = CsvSerializer.format(format, matrix, {
+      pretty: true,
+      hasHeader,
+      preserveQuotedEmpty: isPreserveQuotedEmpty(),
+      csvDialect: baseCsvDialect ? { ...baseCsvDialect, allowNewlinesOnSave: true } : undefined,
+    });
+    return copyWithFeedback(text, message, { html: format === 'html' ? text : '' });
+  }
+
+  async copyDistinct() {
+    if (this.isIndexedReadOnly) {
+      this.warnIfLocked('Copy Distinct');
+      return false;
+    }
+    const result = this.getDistinctSelectionValues();
+    if (result.exceeded === 'cells') {
+      Notification.warning(
+        `Selection has ${formatThousands(result.scannedCells)} cells (max ${formatThousands(result.limit)} for Copy Distinct Values).`,
+        'Selection Too Large'
+      );
+      return false;
+    }
+    if (result.exceeded === 'distinct') {
+      Notification.warning(
+        `Selection exceeds the maximum of ${formatThousands(result.limit)} distinct values.`,
+        'Too Many Distinct Values'
+      );
+      return false;
+    }
+    const count = result.values.length;
+    return copyWithFeedback(
+      result.values.join('\n'),
+      `Copied ${formatThousands(count)} distinct value${count === 1 ? '' : 's'} to clipboard`
+    );
   }
 
   cutSelectionData() {
@@ -1326,8 +1413,7 @@ export class Sheet extends HTMLElement {
     if (this.df.lock) return;
     if (settings.copyPasteHtml && rawHtml) {
       const htmlMatrix = CsvParser.parseHtmlTable(rawHtml, {
-        trimWhitespace: Boolean(settings.trimUnquoted),
-        preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+        preserveQuotedEmpty: isPreserveQuotedEmpty(),
       });
       if (htmlMatrix?.length > 0) {
         this.paste(htmlMatrix);
@@ -1343,7 +1429,7 @@ export class Sheet extends HTMLElement {
     const matrix = new CsvParser({
       delimiter,
       trimUnquotedWhitespace: Boolean(settings.trimUnquoted),
-      preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+      preserveQuotedEmpty: isPreserveQuotedEmpty(),
     }).parse(rawText);
     if (matrix.length > 0) this.paste(matrix);
   }
@@ -1378,57 +1464,55 @@ export class Sheet extends HTMLElement {
     this.refresh();
   }
 
-  _duplicateAxis(isRow) {
-    if (this.warnIfLocked(isRow ? 'Duplicate Row' : 'Duplicate Col')) return;
+  _offsetSelection(dx, dy) {
+    if (!dx && !dy) return;
+    const end = this.rangeEnd ? { x: this.rangeEnd.x + dx, y: this.rangeEnd.y + dy } : undefined;
+    this._x = Math.max(0, this._x + dx);
+    this._y = Math.max(0, this._y + dy);
+    this.rangeEnd = end;
+  }
+
+  _applyAxisEdit(lockTitle, repeatFn, mutateFn, scrollToCursor = true) {
+    if (this.warnIfLocked(lockTitle)) return;
     const r = this.getOrderedRange();
     const prevVer = this.df.historyVersion;
-    if (isRow) {
-      const count = Math.min(r.ymax, this.df.height - 1) - r.ymin + 1;
-      if (count <= 0) return;
-      this.df.duplicateRows(r.ymin, count);
-      if (this.df.historyVersion > prevVer) {
-        this._y += count;
-        if (this.rangeEnd) this.rangeEnd = { x: this.rangeEnd.x, y: this.rangeEnd.y + count };
-        this.df.setLastRepeat(() => this._duplicateAxis(true), prevVer);
-      }
-    } else {
-      const count = Math.min(r.xmax, this.df.width - 1) - r.xmin + 1;
-      if (count <= 0) return;
-      this.df.duplicateCols(r.xmin, count);
-      if (this.df.historyVersion > prevVer) {
-        this._x += count;
-        if (this.rangeEnd) this.rangeEnd = { x: this.rangeEnd.x + count, y: this.rangeEnd.y };
-        this.df.setLastRepeat(() => this._duplicateAxis(false), prevVer);
-      }
+    const afterCommit = mutateFn(r);
+    if (afterCommit === false) return;
+    if (afterCommit && this.df.historyVersion > prevVer) {
+      afterCommit();
+      this.df.setLastRepeat(repeatFn, prevVer);
     }
     this.refresh();
-    this.refreshSelection();
+    this.refreshSelection(scrollToCursor);
+  }
+
+  _duplicateAxis(isRow) {
+    this._applyAxisEdit(isRow ? 'Duplicate Row' : 'Duplicate Col', () => this._duplicateAxis(isRow), (r) => {
+      const start = isRow ? r.ymin : r.xmin;
+      const limit = isRow ? this.df.height : this.df.width;
+      const count = Math.min(isRow ? r.ymax : r.xmax, limit - 1) - start + 1;
+      if (count <= 0) return false;
+      isRow ? this.df.duplicateRows(start, count) : this.df.duplicateCols(start, count);
+      return () => this._offsetSelection(isRow ? 0 : count, isRow ? count : 0);
+    });
   }
 
   duplicateRows() { this._duplicateAxis(true); }
   duplicateCols() { this._duplicateAxis(false); }
 
   _deleteAxis(isRow) {
-    if (this.warnIfLocked(isRow ? 'Delete Row' : 'Delete Col')) return;
-    const r = this.getOrderedRange();
-    const prevVer = this.df.historyVersion;
-    if (isRow) {
-      this.df.deleteRows(r.ymin, r.ymax - r.ymin + 1);
-      if (this.df.historyVersion > prevVer) {
-        this._y = Math.min(r.ymin, Math.max(0, this.df.height - 1));
-        if (this.rangeEnd) this.rangeEnd = this.rangeEnd.x === this.x ? undefined : { x: this.rangeEnd.x, y: this._y };
-        this.df.setLastRepeat(() => this._deleteAxis(true), prevVer);
-      }
-    } else {
-      this.df.deleteCols(r.xmin, r.xmax - r.xmin + 1);
-      if (this.df.historyVersion > prevVer) {
-        this._x = Math.min(r.xmin, Math.max(0, this.df.width - 1));
-        if (this.rangeEnd) this.rangeEnd = this.rangeEnd.y === this.y ? undefined : { x: this._x, y: this.rangeEnd.y };
-        this.df.setLastRepeat(() => this._deleteAxis(false), prevVer);
-      }
-    }
-    this.refresh();
-    this.refreshSelection(false);
+    this._applyAxisEdit(isRow ? 'Delete Row' : 'Delete Col', () => this._deleteAxis(isRow), (r) => {
+      isRow ? this.df.deleteRows(r.ymin, r.ymax - r.ymin + 1) : this.df.deleteCols(r.xmin, r.xmax - r.xmin + 1);
+      return () => {
+        if (isRow) {
+          this._y = Math.min(r.ymin, Math.max(0, this.df.height - 1));
+          if (this.rangeEnd) this.rangeEnd = this.rangeEnd.x === this.x ? undefined : { x: this.rangeEnd.x, y: this._y };
+        } else {
+          this._x = Math.min(r.xmin, Math.max(0, this.df.width - 1));
+          if (this.rangeEnd) this.rangeEnd = this.rangeEnd.y === this.y ? undefined : { x: this._x, y: this.rangeEnd.y };
+        }
+      };
+    }, false);
   }
 
   deleteRows() { this._deleteAxis(true); }
@@ -1497,43 +1581,23 @@ export class Sheet extends HTMLElement {
   }
 
   shift(direction) {
-    if (this.warnIfLocked('Shift')) return;
-    const range = this.getOrderedRange();
-    const rows = range.ymax - range.ymin + 1, cols = range.xmax - range.xmin + 1;
-    const prevVer = this.df.historyVersion;
-    let dx = 0, dy = 0, moved = false;
-
-    if (direction === 0 && this.df.shiftRows(range.ymin, rows, 'up')) { dy = -1; moved = true; }
-    else if (direction === 1 && this.df.shiftCols(range.xmin, cols, 'right')) { dx = 1; moved = true; }
-    else if (direction === 2 && this.df.shiftRows(range.ymin, rows, 'down')) { dy = 1; moved = true; }
-    else if (direction === 3 && this.df.shiftCols(range.xmin, cols, 'left')) { dx = -1; moved = true; }
-
-    if (moved) {
-      const end = this.rangeEnd ? { x: this.rangeEnd.x + dx, y: this.rangeEnd.y + dy } : undefined;
-      this._x = Math.max(0, this._x + dx);
-      this._y = Math.max(0, this._y + dy);
-      this.rangeEnd = end;
-      this.df.setLastRepeat(() => this.shift(direction), prevVer);
-    }
-    this.refresh();
-    this.refreshSelection();
+    this._applyAxisEdit('Shift', () => this.shift(direction), (r) => {
+      const moved = (direction === 'up' || direction === 'down')
+        ? this.df.shiftRows(r.ymin, r.ymax - r.ymin + 1, direction)
+        : ((direction === 'left' || direction === 'right') && this.df.shiftCols(r.xmin, r.xmax - r.xmin + 1, direction));
+      if (!moved) return null;
+      const dx = direction === 'right' ? 1 : (direction === 'left' ? -1 : 0);
+      const dy = direction === 'down' ? 1 : (direction === 'up' ? -1 : 0);
+      return () => this._offsetSelection(dx, dy);
+    });
   }
 
   insert(direction) {
-    if (this.warnIfLocked('Insert')) return;
-    const range = this.getOrderedRange();
-    const prevVer = this.df.historyVersion;
-    if (direction === 0) this.df.insertRow(range.ymin);
-    else if (direction === 1) this.df.insertCol(range.xmax + 1);
-    else if (direction === 2) this.df.insertRow(range.ymax + 1);
-    else if (direction === 3) this.df.insertCol(range.xmin);
-    if (this.df.historyVersion > prevVer) {
-      if (direction === 0) { this._y++; if (this.rangeEnd) this.rangeEnd.y++; }
-      else if (direction === 3) { this._x++; if (this.rangeEnd) this.rangeEnd.x++; }
-      this.df.setLastRepeat(() => this.insert(direction), prevVer);
-    }
-    this.refresh();
-    this.refreshSelection();
+    this._applyAxisEdit('Insert', () => this.insert(direction), (r) => {
+      if (direction === 'up' || direction === 'down') this.df.insertRow(direction === 'up' ? r.ymin : r.ymax + 1);
+      else if (direction === 'left' || direction === 'right') this.df.insertCol(direction === 'left' ? r.xmin : r.xmax + 1);
+      return () => this._offsetSelection(direction === 'left' ? 1 : 0, direction === 'up' ? 1 : 0);
+    });
   }
 
   transposeSelection() {
@@ -1542,7 +1606,7 @@ export class Sheet extends HTMLElement {
     const isWholeSheet = !this.rangeEnd || (r.xmin === 0 && r.ymin === 0 && r.xmax >= this.df.width - 1 && r.ymax >= this.df.height - 1);
     if (isWholeSheet) {
       const prevHasHeader = this.hasHeader;
-      const nextHasHeader = HeaderDetector.detect(Dataframe.transpose2D(this.df.data));
+      const nextHasHeader = detectHasHeader(Dataframe.transpose2D(this.df.data));
       this.df.runTransaction('Transpose', () => {
         this.df.transpose();
         if (prevHasHeader !== nextHasHeader) {
@@ -1593,7 +1657,7 @@ export class Sheet extends HTMLElement {
     this.df.sort(colIndex, {
       ascending,
       hasHeader: this.hasHeader,
-      numbersFirst: Boolean(settings.sortNumbersFirst)
+      numberSort: settings.sortNumbers,
     });
     this.refresh();
   }

@@ -1,5 +1,6 @@
-import { Dataframe } from '../core/Dataframe.js';
-import { dom, getSheet, setSheet, setCsvHandle, Setting, env, cleanupLegacyServiceWorkers } from './state.js';
+import { Dataframe } from '../core/Dataframe.ts';
+import { dom, getSheet, setSheet, setCsvHandle, Setting } from './state.js';
+import { env } from './platform.js';
 import { AppLayout } from './AppLayout.js';
 import { commands, buildKeys } from './Commands.js';
 import './Sheet.js';
@@ -63,8 +64,6 @@ function promptServiceWorkerUpdate() {
     }
   }).show();
 }
-
-cleanupLegacyServiceWorkers();
 
 const updateSW = registerSW({
   immediate: true,

@@ -4,20 +4,22 @@
  * keyboard and clipboard routing. whileEditing commands keep working while the cell editor has focus.
  */
 
-import { getSheet, getCsvHandle, Setting, settings, dom, env } from './state.js';
+import { getSheet, getCsvHandle, Setting, settings, dom } from './state.js';
+import { env } from './platform.js';
 import { AboutDialog, SettingDialog, DialogManager, OpenUrlDialog } from './Dialogs.js';
 import { Notification, triggerAppInstall } from './Notification.js';
 import { startCoordEdit } from './AppLayout.js';
 import { SideDrawerPane } from './SideDrawer.js';
-import { supportsBom } from '../core/Csv.js';
+import { supportsBom } from '../core/Csv.ts';
 import {
   THEMES,
   buildCommandCatalog,
   VALIDATION_RULE_DEFS,
   ENCODING_OPTIONS,
   DELIMITER_META,
-} from '../core/catalog.js';
-import { getShortcutKey, isInputElement, isImeComposing, resolveAltKey } from './utils.js';
+  ESCAPE_MODE_OPTIONS,
+} from '../core/catalog.ts';
+import { ModalCoordinator, getShortcutKey, isInputElement, isImeComposing, resolveAltKey } from './utils.js';
 
 const commands = buildCommandCatalog({
   isMobile: env.isMobile,
@@ -72,7 +74,7 @@ const ACTION_HANDLERS = {
   saveWithDefaults: () => getCsvHandle().saveWithDefaults(),
   setDialectDefaults: () => {
     getCsvHandle().resetDialectToDefaults();
-    Notification.quick('Read & Write Settings reset to defaults');
+    Notification.quick('File dialect reset to CSV File Defaults');
   },
   saveAs: () => getCsvHandle().saveAs(),
   reloadFile: () => getCsvHandle().reloadFile(),
@@ -106,15 +108,38 @@ const ACTION_HANDLERS = {
     h.updateDialect({ hasBom: next });
     Notification.quick(`Byte Order Mark (BOM): ${next ? 'On' : 'Off'}`);
   },
+  togglePreserveQuotedEmpty: () => {
+    const h = getCsvHandle();
+    const next = !h.getEditableDialect().preserveQuotedEmpty;
+    h.updateDialect({ preserveQuotedEmpty: next });
+    Notification.quick(`Quoted Empty Strings (""): ${next ? 'On' : 'Off'}`);
+  },
+  toggleAllowNewlinesOnSave: () => {
+    const h = getCsvHandle();
+    const next = h.getEditableDialect().allowNewlinesOnSave === false;
+    h.updateDialect({ allowNewlinesOnSave: next });
+    Notification.quick(`Line Returns on Save: ${next ? 'On' : 'Off'}`);
+  },
 };
 
-['Up', 'Right', 'Down', 'Left'].forEach((dir, idx) => {
-  ACTION_HANDLERS[`shift${dir}`] = () => getSheet().shift(idx);
-  ACTION_HANDLERS[`insert${dir}`] = () => getSheet().insert(idx);
-});
-for (const method of ['exportJson', 'exportTsv', 'exportMarkdown', 'copyTsv', 'copyCsv', 'copyHtml', 'copyMarkdown', 'copyJson', 'copyDistinct']) {
+for (const dir of ['Up', 'Right', 'Down', 'Left']) {
+  const lower = dir.toLowerCase();
+  ACTION_HANDLERS[`shift${dir}`] = () => getSheet().shift(lower);
+  ACTION_HANDLERS[`insert${dir}`] = () => getSheet().insert(lower);
+}
+for (const method of ['exportJson', 'exportTsv', 'exportMarkdown']) {
   ACTION_HANDLERS[method] = () => getCsvHandle()[method]();
 }
+for (const [id, format, msg] of [
+  ['copyTsv', 'tsv', 'Copied selection as TSV'],
+  ['copyCsv', 'csv', 'Copied selection as CSV'],
+  ['copyHtml', 'html', 'Copied selection as HTML table'],
+  ['copyMarkdown', 'md', 'Copied selection as Markdown table'],
+  ['copyJson', 'json', 'Copied selection as JSON to clipboard'],
+]) {
+  ACTION_HANDLERS[id] = () => getSheet().copyFormatted(format, msg);
+}
+ACTION_HANDLERS.copyDistinct = () => getSheet().copyDistinct();
 
 for (const [id, run] of Object.entries(ACTION_HANDLERS)) {
   if (commands[id]) commands[id].run = run;
@@ -154,6 +179,13 @@ for (const { suffix, option: sep, label: sepLabel } of DELIMITER_META) {
   };
 }
 
+for (const { value, label } of ESCAPE_MODE_OPTIONS) {
+  commands[`setEscape_${value}`].run = () => {
+    getCsvHandle().updateDialect({ escapeMode: value });
+    Notification.quick(`Escape standard set to ${label}`);
+  };
+}
+
 // --- Document-level keyboard & clipboard routing ---
 //
 // Keyboard model: the focused component handles its own keys first and stops propagation
@@ -181,23 +213,20 @@ function onKeyDown(event) {
   const ctrlDown = event.metaKey || event.ctrlKey;
   const { altKey: alt, shiftKey: shift } = event;
   const isAltGraph = Boolean(event.getModifierState?.('AltGraph'));
-  const key = (alt && !isAltGraph) ? resolveAltKey(event) : event.key.toUpperCase();
+  let key = (alt && !isAltGraph) ? resolveAltKey(event) : event.key.toUpperCase();
   const sheet = getSheet();
   const activeEl = document.activeElement;
   const isDormantSheetEditor = Boolean(sheet && !sheet.isEditing && activeEl === sheet.inputField);
   const inInput = isInputElement(activeEl) && !isDormantSheetEditor;
-  const inCellEditor = Boolean(sheet?.isEditing && activeEl === sheet.inputField);
 
   if (!isAltGraph && ctrlDown && PREVENT_DEFAULT_KEYS.has(key) && !(inInput && NATIVE_EDIT_KEYS.has(key))) event.preventDefault();
 
   // Modal overlays own the keyboard; forward Escape/Tab to them when focus drifted outside.
-  if (dom.palette.isOpen) return dom.palette.handleOverlayKey(event);
   if (!isAltGraph && ctrlDown && (key === 'P' || key === 'K') && !shift && !alt) {
     event.preventDefault();
     return commands.shortcuts.run();
   }
-  if (dom.cellDialog?.isOpen) return dom.cellDialog.handleOverlayKey(event);
-  if (DialogManager.isBusy) return DialogManager.handleOverlayKey(event);
+  if (ModalCoordinator.active) return ModalCoordinator.active.handleOverlayKey(event);
 
   // A focused popup (finder, filter, notification) handles its own keys.
   if (activeEl?.closest('[data-owns-keyboard]')) return;
@@ -219,15 +248,16 @@ function onKeyDown(event) {
     return;
   }
 
-  if (inCellEditor) {
-    const command = isAltGraph ? null : shortcutMap.get(getShortcutKey(key, ctrlDown, shift, alt));
-    if (command?.whileEditing) {
-      event.preventDefault();
-      command.run();
+  if (inInput) {
+    if (!(ctrlDown && !shift && !alt && NATIVE_EDIT_KEYS.has(key))) {
+      const command = isAltGraph ? null : shortcutMap.get(getShortcutKey(key, ctrlDown, shift, alt));
+      if (command?.whileEditing) {
+        event.preventDefault();
+        command.run();
+      }
     }
     return;
   }
-  if (inInput) return;
   if (!ctrlDown && !alt && activeEl?.closest('ui-list, ui-num, ui-tabs, ui-button, ui-glyph, button, select, a[href]')) {
     return;
   }

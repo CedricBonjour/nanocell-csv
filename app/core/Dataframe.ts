@@ -11,24 +11,14 @@ import {
   isUrl,
   isIsoDate,
   daysInMonthUtc,
-  isValidCalendarDate,
   formatYmd,
   parseIsoDateKey,
   escapeRegex,
-  CURRENCY_SYMBOL_ENTRIES,
-  CURRENCY_ALPHA_ENTRIES,
+  CURRENCY_SYMBOL_ALT,
+  CURRENCY_ALPHA_ALT,
   WORD_BOOL_TOKENS,
-} from './catalog.js';
-export {
-  parseCellNumber,
-  isNumeric,
-  isUrl,
-  isIsoDate,
-  daysInMonthUtc,
-  isValidCalendarDate,
-  formatYmd,
-  parseIsoDateKey,
-};
+  type NumberSortMode,
+} from './catalog.ts';
 
 export interface CellCoordinate {
   readonly x: number;
@@ -47,6 +37,7 @@ export interface CellRange {
 export interface SortOptions {
   ascending?: boolean;
   hasHeader?: boolean;
+  numberSort?: NumberSortMode;
   numbersFirst?: boolean;
 }
 
@@ -55,10 +46,18 @@ export const MAX_DISTINCT_VALUES = 100_000;
 export const MAX_UNDO_STACK = 200;
 
 export interface DistinctValuesOptions {
+  numberSort?: NumberSortMode;
   numbersFirst?: boolean;
   rowIndices?: readonly number[] | null;
   maxCells?: number;
   maxDistinct?: number;
+}
+
+function resolveNumberSort(options?: { numberSort?: NumberSortMode; numbersFirst?: boolean }): NumberSortMode {
+  if (options?.numberSort === 'before' || options?.numberSort === 'after' || options?.numberSort === 'as_text') {
+    return options.numberSort;
+  }
+  return options?.numbersFirst ? 'before' : 'after';
 }
 
 export interface DistinctValuesResult {
@@ -118,10 +117,8 @@ type DetectedCellKind = 'empty' | 'date' | 'special' | 'number' | 'bool' | 'text
 const HEADER_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}.*)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/;
 const HEADER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
 const HEADER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEADER_CCY_SYM = `(?:${CURRENCY_SYMBOL_ENTRIES.map(([k]) => escapeRegex(k)).join('|')})`;
-const HEADER_ISO_CCY = `(?:${CURRENCY_ALPHA_ENTRIES.map(([k]) => escapeRegex(k)).join('|')})`;
 const HEADER_LOCALE_NUM_RE = new RegExp(
-  `^(?:[+-]?\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:${HEADER_CCY_SYM}|%|${HEADER_ISO_CCY})|\\(\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})?\\s*[\\d.,'\\s]+\\s*(?:${HEADER_CCY_SYM}|${HEADER_ISO_CCY})?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
+  `^(?:[+-]?\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|%|(?:${CURRENCY_ALPHA_ALT}))|\\(\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))?\\s*[\\d.,'\\s]+\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
   'i'
 );
 
@@ -793,7 +790,8 @@ export class Dataframe {
     if (this.lock || n < 0 || n >= this.width) return [];
     const hasHeader = options?.hasHeader ?? this.hasHeader;
     const dir = (options?.ascending ?? true) ? 1 : -1;
-    const numbersFirst = options?.numbersFirst ?? false;
+    const numberSort = resolveNumberSort(options);
+    const numbersFirst = numberSort === 'before';
 
     const numbers: { val: number; idx: number }[] = [];
     const strings: { val: string; idx: number }[] = [];
@@ -804,7 +802,7 @@ export class Dataframe {
       if (!val || val === QUOTED_EMPTY_CELL) {
         empty.push(idx);
       } else {
-        const num = parseCellNumber(val);
+        const num = numberSort === 'as_text' ? null : parseCellNumber(val);
         if (num !== null) numbers.push({ val: num, idx });
         else strings.push({ val, idx });
       }
@@ -882,6 +880,7 @@ export class Dataframe {
       }
     }
 
+    const numberSort = resolveNumberSort(options);
     const numbers: { num: number; raw: string }[] = [];
     const strings: string[] = [];
     let hasEmpty = false;
@@ -890,7 +889,7 @@ export class Dataframe {
       if (val === '') {
         hasEmpty = true;
       } else {
-        const num = parseCellNumber(val);
+        const num = numberSort === 'as_text' ? null : parseCellNumber(val);
         if (num !== null) numbers.push({ num, raw: val });
         else strings.push(val);
       }
@@ -900,7 +899,7 @@ export class Dataframe {
     strings.sort(LOCALE_COLLATOR.compare);
 
     const numValues = numbers.map(item => item.raw);
-    const values = options.numbersFirst
+    const values = numberSort === 'before'
       ? [...numValues, ...strings]
       : [...strings, ...numValues];
     if (hasEmpty) values.push('');
@@ -936,22 +935,30 @@ export class Dataframe {
 
   trimAll(): void {
     if (this.lock) return;
-    this.runTransaction('Trim Empty Rows/Cols', () => {
-      let x = this.width - 1;
-      while (x >= 0 && this.width > 1) {
-        const end = x;
-        while (x >= 0 && this.width - (end - x) > 1 && this._data.every(row => !row?.[x]?.trim())) x--;
-        if (x < end) this.deleteCols(x + 1, end - x);
-        else x--;
+    const height = this.height;
+    const width = this.width;
+    const colHasContent = new Uint8Array(width);
+    const emptyRows: number[] = [];
+    for (let y = 0; y < height; y++) {
+      const row = this._data[y];
+      let rowHasContent = false;
+      for (let x = 0; x < width; x++) {
+        if (row?.[x]?.trim()) {
+          rowHasContent = true;
+          colHasContent[x] = 1;
+        }
       }
-      let y = this.height - 1;
-      while (y >= 0 && this.height > 1) {
-        const end = y;
-        while (y >= 0 && this.height - (end - y) > 1 && this._data[y]?.every(val => !val?.trim())) y--;
-        if (y < end) this.deleteRows(y + 1, end - y);
-        else y--;
-      }
-    });
+      if (!rowHasContent) emptyRows.push(y);
+    }
+    const emptyCols: number[] = [];
+    for (let x = 0; x < width; x++) {
+      if (!colHasContent[x]) emptyCols.push(x);
+    }
+    if (emptyRows.length >= height) emptyRows.shift();
+    if (emptyCols.length >= width) emptyCols.shift();
+    if (emptyRows.length > 0 || emptyCols.length > 0) {
+      this.deleteIndices(emptyRows, emptyCols);
+    }
   }
 
   appendRows(rows: CellValue[][], bypassLock = false): void {
@@ -1013,33 +1020,29 @@ export class Dataframe {
     const xEnd = r ? Math.min(this.width - 1, r.xmax) : this.width - 1;
     if (xStart > xEnd) return;
 
-    const rowIndices = query.rowIndices;
-    if (rowIndices) {
-      for (let i = 0; i < rowIndices.length; i++) {
-        const y = rowIndices[i];
-        if (y < 0 || y >= this.height) continue;
-        if (r && (y < r.ymin || y > r.ymax)) continue;
-        const row = this._data[y];
-        for (let x = xStart; x <= xEnd; x++) {
-          const value = displayCellValue(row?.[x]);
-          regex.lastIndex = 0;
-          onCell(x, y, value, regex);
-        }
-      }
-      return;
-    }
-
-    const yStart = r ? Math.max(0, r.ymin) : 0;
-    const yEnd = r ? Math.min(this.height - 1, r.ymax) : this.height - 1;
-
-    for (let y = yStart; y <= yEnd; y++) {
+    const scanRow = (y: number) => {
       const row = this._data[y];
       for (let x = xStart; x <= xEnd; x++) {
         const value = displayCellValue(row?.[x]);
         regex.lastIndex = 0;
         onCell(x, y, value, regex);
       }
+    };
+
+    const rowIndices = query.rowIndices;
+    if (rowIndices) {
+      for (let i = 0; i < rowIndices.length; i++) {
+        const y = rowIndices[i];
+        if (y < 0 || y >= this.height) continue;
+        if (r && (y < r.ymin || y > r.ymax)) continue;
+        scanRow(y);
+      }
+      return;
     }
+
+    const yStart = r ? Math.max(0, r.ymin) : 0;
+    const yEnd = r ? Math.min(this.height - 1, r.ymax) : this.height - 1;
+    for (let y = yStart; y <= yEnd; y++) scanRow(y);
   }
 
   find(query: SearchQuery): SearchMatch[] {

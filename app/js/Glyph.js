@@ -5,8 +5,15 @@
 
 import { defineEl } from './utils.js';
 
+let rawGlyphs = {};
+try {
+  rawGlyphs = import.meta.glob('../icons/*.svg', { eager: true, import: 'default' });
+} catch {
+  // Headless Node test environment without Vite glob transform
+}
+
 const glyphMap = new Map(
-  Object.entries(import.meta.glob('../icons/*.svg', { eager: true, import: 'default' }))
+  Object.entries(rawGlyphs)
     .map(([path, url]) => [path.replace(/^\.\.\/icons\/|\.svg$/g, ''), url])
 );
 
@@ -167,3 +174,26 @@ export class Glyph extends HTMLElement {
 }
 
 defineEl('ui-glyph', Glyph);
+
+export function createCheckboxRow(label, {
+  checked = false,
+  title = label,
+  cls = 'ui-toast-check-row',
+  glyphCls = 'ui-toast-check-glyph',
+  labelCls = '',
+  stopPropagation = false,
+  onToggle = null,
+} = {}) {
+  const row = document.createElement('div');
+  row.className = cls;
+  const glyph = new Glyph('', { variant: 'checkbox', checked, cls: glyphCls, title, onToggle });
+  const span = document.createElement('span');
+  if (labelCls) span.className = labelCls;
+  span.textContent = label;
+  row.append(glyph, span);
+  row.addEventListener('click', (e) => {
+    if (stopPropagation) e.stopPropagation();
+    if (e.target !== glyph) glyph.click();
+  });
+  return { row, glyph };
+}

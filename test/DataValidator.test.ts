@@ -4,7 +4,7 @@
  * (Currency Column validation, extractCurrency, parseCurrencyNumber, headers, dates, and cell rules).
  */
 import assert from 'node:assert';
-import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.js';
+import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.ts';
 import {
   BOOLEAN_FORMATS,
   DataValidator,
@@ -17,7 +17,7 @@ import {
   normalizeNumberString,
   parseCurrencyNumber,
   summarizePrecisionLoss
-} from '../app/core/DataValidator.js';
+} from '../app/core/DataValidator.ts';
 
 export function runDataValidatorTests(): { passed: number; failed: number } {
   let passed = 0;

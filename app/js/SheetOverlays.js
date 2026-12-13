@@ -4,7 +4,8 @@
  */
 
 import { defineEl, bindOverlayKeys, getFocusableElements, isImeComposing, resolveAltKey } from './utils.js';
-import { dom, formatShortcut } from './state.js';
+import { dom } from './state.js';
+import { formatShortcut } from './platform.js';
 import './Glyph.js';
 import { ListInput } from './Control.js';
 

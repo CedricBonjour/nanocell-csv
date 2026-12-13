@@ -1,6 +1,6 @@
 import assert from 'node:assert';
-import { CsvParser, CsvSerializer } from '../app/core/Csv.js';
-import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
+import { CsvParser, CsvSerializer, TextCodec } from '../app/core/Csv.ts';
+import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.ts';
 
 export function runCsvParserTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -349,42 +349,42 @@ export function runCsvParserTests(): { passed: number; failed: number } {
   });
 
   // =========================================================================
-  // 9. Dialect Settings: escapeChar (\\ vs "")
+  // 9. Dialect Settings: escapeMode ('backslash' vs 'rfc')
   // =========================================================================
-  test('Dialect Setting: escapeChar \\ decodes \\" inside quotes', () => {
-    const parser = new CsvParser({ escapeChar: '\\' });
+  test('Dialect Setting: escapeMode backslash decodes \\" inside quotes', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash' });
     const res = parser.parse('1,"He said \\"Hello\\" to me",done');
     assert.deepStrictEqual(res, [
       ['1', 'He said "Hello" to me', 'done']
     ]);
   });
 
-  test('Dialect Setting: escapeChar \\ decodes \\\\ inside quotes', () => {
-    const parser = new CsvParser({ escapeChar: '\\' });
+  test('Dialect Setting: escapeMode backslash decodes \\\\ inside quotes', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash' });
     const res = parser.parse('1,"C:\\\\Users\\\\admin\\\\file.txt",ok');
     assert.deepStrictEqual(res, [
       ['1', 'C:\\Users\\admin\\file.txt', 'ok']
     ]);
   });
 
-  test('Dialect Setting: escapeChar \\ decodes \\, in unquoted fields without splitting', () => {
-    const parser = new CsvParser({ escapeChar: '\\' });
+  test('Dialect Setting: escapeMode backslash decodes \\, in unquoted fields without splitting', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash' });
     const res = parser.parse('1,unquoted\\,comma\\,here,active');
     assert.deepStrictEqual(res, [
       ['1', 'unquoted,comma,here', 'active']
     ]);
   });
 
-  test('Dialect Setting: escapeChar \\ decodes \\n and \\t escapes', () => {
-    const parser = new CsvParser({ escapeChar: '\\' });
+  test('Dialect Setting: escapeMode backslash decodes \\n and \\t escapes', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash' });
     const res = parser.parse('1,"line1\\nline2","col1\\tcol2"');
     assert.deepStrictEqual(res, [
       ['1', 'line1\nline2', 'col1\tcol2']
     ]);
   });
 
-  test('Dialect Setting: RFC 4180 standard escapeChar """ preserves literal backslashes', () => {
-    const parser = new CsvParser({ escapeChar: '"' });
+  test('Dialect Setting: RFC 4180 standard escapeMode rfc preserves literal backslashes', () => {
+    const parser = new CsvParser({ escapeMode: 'rfc' });
     const res = parser.parse('1,"C:\\Users\\admin",active\r\n2,"He said ""Hello""",active');
     assert.deepStrictEqual(res, [
       ['1', 'C:\\Users\\admin', 'active'],
@@ -921,6 +921,77 @@ export function runCsvParserTests(): { passed: number; failed: number } {
         ['', '', 'val']
       ]
     );
+  });
+
+  // =========================================================================
+  // 17. Streaming Backslash Escapes & TextCodec BOM / Fallback Integrity
+  // =========================================================================
+  test('Streaming Chunks (escapeMode=backslash): Split mid-escape across \\", \\\\, \\n, and unquoted \\, boundaries', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash' });
+    const chunks = [
+      'id,path,note\n1,"Dir \\',
+      '"C:\\',
+      '\\Temp\\',
+      '\\\\',
+      '""',
+      ',line1\\',
+      'nline2\n2,a\\',
+      ',b,c\\',
+      '\\,tail\n'
+    ];
+    const rows: string[][] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      rows.push(...parser.parseChunk(chunks[i], i === chunks.length - 1));
+    }
+    assert.deepStrictEqual(rows, [
+      ['id', 'path', 'note'],
+      ['1', 'Dir "C:\\Temp\\"', 'line1\nline2'],
+      ['2', 'a,b', 'c\\', 'tail']
+    ]);
+  });
+
+  test('TextCodec.createDecoder: UTF-8 BOM preserves encoding and hasBom even if a later chunk or jumped slice has a corrupt byte', () => {
+    const bomChunk = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('id,val\n1,café\n')]);
+    const corruptChunk = new Uint8Array([0x32, 0x2c, 0xff, 0x2c, ...new TextEncoder().encode('ok\n')]);
+
+    // Streaming decode
+    const streamDec = TextCodec.createDecoder();
+    const s1 = streamDec.decode(bomChunk, false);
+    const s2 = streamDec.decode(corruptChunk, true);
+    assert.strictEqual(streamDec.encoding, 'utf-8');
+    assert.strictEqual(streamDec.hasBom, true);
+    assert.ok(s1.includes('café'));
+    assert.strictEqual(s2, '2,\uFFFD,ok\n');
+
+    // Jumped slice decodeSlice
+    const sliceDec = TextCodec.createDecoder();
+    const t1 = sliceDec.decodeSlice(bomChunk, false);
+    const t2 = sliceDec.decodeSlice(corruptChunk, true);
+    assert.strictEqual(sliceDec.encoding, 'utf-8');
+    assert.strictEqual(sliceDec.hasBom, true);
+    assert.ok(t1.includes('café'));
+    assert.strictEqual(t2, '2,\uFFFD,ok\n');
+  });
+
+  test('TextCodec.createDecoder: BOM-less ASCII chunk 1 still falls back cleanly to windows-1252 on chunk 2 invalid UTF-8 byte', () => {
+    const dec = TextCodec.createDecoder();
+    const c1 = new TextEncoder().encode('id,name\n1,');
+    const c2 = new Uint8Array([0x52, 0x65, 0x6e, 0xe9, 0x0a]); // René\n in Windows-1252
+    assert.strictEqual(dec.decode(c1, false), 'id,name\n1,');
+    assert.strictEqual(dec.encoding, 'utf-8');
+    assert.strictEqual(dec.decode(c2, true), 'René\n');
+    assert.strictEqual(dec.encoding, 'windows-1252');
+    assert.strictEqual(dec.hasBom, false);
+  });
+
+  test('TextCodec.createDecoder: Late UTF-8 to Windows-1252 fallback recovers buffered incomplete UTF-8 tail bytes without data loss', () => {
+    const dec = TextCodec.createDecoder();
+    // Chunk 1 ends on 0xC3 (incomplete 2-byte UTF-8 lead held in utf8Tail), chunk 2 starts with ASCII space 0x20 (invalid continuation -> Windows-1252 'Ã ')
+    const c1 = new Uint8Array([0x61, 0x2c, 0xc3]); // 'a,' + 0xC3
+    const c2 = new Uint8Array([0x20, 0x62, 0x0a]); // ' b\n'
+    const out = dec.decode(c1, false) + dec.decode(c2, true);
+    assert.strictEqual(dec.encoding, 'windows-1252');
+    assert.strictEqual(out, 'a,Ã b\n');
   });
 
   return { passed, failed };

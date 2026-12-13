@@ -1,20 +1,19 @@
-import { Dataframe } from '../core/Dataframe.js';
-import { IndexedDataframe } from '../core/IndexedDataframe.js';
+import { Dataframe, detectHasHeader } from '../core/Dataframe.ts';
+import { IndexedDataframe } from '../core/IndexedDataframe.ts';
 import {
   CsvSerializer,
   CsvChunkWriter,
-  HeaderDetector,
-  TextCodec,
   normalizeDelimiter,
+  normalizeEscapeMode,
   normalizeLineTerminator,
   supportsBom,
   formatEncodingLabel,
-} from '../core/Csv.js';
+} from '../core/Csv.ts';
 import { dom, getSheet, settings } from './state.js';
 import {
   downloadBlob,
-  copyToClipboard,
   formatThousands,
+  extractHost,
   extractLinkParam,
   hasLinkParam,
   normalizeRemoteCsvUrl,
@@ -22,16 +21,52 @@ import {
   buildNanoCellLink,
   formatCompactBytes,
 } from './utils.js';
-import { Notification, showBrowserCompatibilityNotice } from './Notification.js';
+import { Notification, copyWithFeedback, showBrowserCompatibilityNotice } from './Notification.js';
 import { DialogManager, RemoteErrorDialog, LargeFileEditDialog } from './Dialogs.js';
 import { recentFilesStore } from './RecentFilesStore.js';
-import CsvWorker from './csvWorker.js?worker';
-import CsvWriteWorker from './csvWriteWorker.js?worker';
-
-export { extractLinkParam };
 
 const WRITE_CHUNK_ROWS = 2000;
 const INDEX_BLOCK_STRIDE = 64;
+
+const PARTIAL_LOAD_DEFAULTS = Object.freeze({
+  _syntheticRowCount: 0,
+  _sampledChunks: 0,
+  _totalPreviewChunks: 0,
+  _localPreviewBytes: 0,
+  _knownOversized: false,
+  _streamInterrupted: false,
+});
+
+const READ_RESET_DEFAULTS = Object.freeze({
+  isFirstChunkLoaded: false,
+  isReadComplete: false,
+  viewOnly: false,
+  isIndexedMode: false,
+  _localLoadMode: 'auto',
+  _forceReadOnly: null,
+  _indexedDf: null,
+  _readProgressText: null,
+  _loadingEditUpgrade: false,
+  _showIndexedToast: false,
+  _dialectModified: false,
+  _parseDialectDirty: false,
+  _hasHeaderModified: false,
+  _headerEvaluated: false,
+  _eolSeen: false,
+  ...PARTIAL_LOAD_DEFAULTS,
+});
+
+const SESSION_DEFAULTS = Object.freeze({
+  handle: null,
+  file: null,
+  remoteUrl: null,
+  remoteMeta: null,
+  _suggestedFileName: null,
+  _recentEntryId: null,
+  _isSampleLoad: false,
+  _pendingDialectKeep: null,
+  ...READ_RESET_DEFAULTS,
+});
 
 const EXPORT_FORMATS = {
   csv: { ext: 'csv', mime: 'text/csv' },
@@ -50,89 +85,86 @@ export class CsvHandle {
     return {
       encoding,
       delimiter: normalizeDelimiter(settings.delimiter || ','),
+      escapeMode: normalizeEscapeMode(settings.escapeMode),
+      preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+      hasHeader: false,
       lineTerminator: normalizeLineTerminator(settings.lineTerminator || 'CRLF'),
       hasBom: Boolean(settings.hasBom) && supportsBom(encoding),
-      hasHeader: false,
+      allowNewlinesOnSave: settings.allowNewlinesOnSave !== false,
       fixedWidth: Math.max(0, Number(settings.fixedWidthSize) || 0),
-      isStrict: Boolean(settings.strictSave),
     };
   }
 
   constructor(options = {}) {
     this.win = options.window !== undefined ? options.window : (globalThis.window ?? null);
     this.doc = options.document !== undefined ? options.document : (globalThis.document ?? null);
-    this.handle = null;
-    this.file = null;
-    this.remoteUrl = null;
-    this.remoteMeta = null;
-    this.isFirstChunkLoaded = false;
-    this.isReadComplete = false;
-    this.viewOnly = false;
-    this.isIndexedMode = false;
+    Object.assign(this, SESSION_DEFAULTS);
     this.isSaving = false;
-    this._localLoadMode = 'auto';
-    this._forceReadOnly = null;
-    this._indexedDf = null;
-    this._loadingEditUpgrade = false;
-    this._showIndexedToast = false;
-    this._readProgressText = null;
     this._saveProgressText = null;
-    this.detectedEncoding = 'utf-8';
-    this.detectedSeparator = ',';
     this.dialect = CsvHandle.getDefaultDialect();
-    this._dialectModified = false;
-    this._hasHeaderModified = false;
-    this._headerEvaluated = false;
-    this._pendingDialectKeep = null;
-    this._eolSeen = false;
     this.readId = 0;
+    this._seqId = 0;
     this._writeId = 0;
     this._writeWaiter = null;
     this._launchingHandle = null;
-    this._receivedMessageHandle = null;
-    this._suggestedFileName = null;
-    this._rollbackState = null;
+    this._pendingRemote = null;
+    this._pendingProgressText = null;
     this._recentStore = options.recentStore !== undefined ? options.recentStore : recentFilesStore;
-    this._recentEntryId = null;
-    this._isSampleLoad = false;
-    this._resetPartialLoadState();
-    this.worker = options.worker !== undefined ? options.worker : (typeof Worker !== 'undefined' ? new CsvWorker() : null);
+    const ownWorker = options.worker === undefined && typeof Worker !== 'undefined';
+    this.worker = options.worker !== undefined
+      ? options.worker
+      : (ownWorker ? new Worker(new URL('./csvWorker.js', import.meta.url), { type: 'module' }) : null);
+    this._canWorkerWrite = options.workerWrites !== undefined ? Boolean(options.workerWrites) : ownWorker;
     this.worker?.addEventListener('message', (event) => {
-      const cmd = event?.data?.cmd;
-      if (cmd === 'chunk_loaded') this.onChunkLoaded(event.data);
-      else if (cmd === 'read_progress') this.onReadProgress(event.data);
-      else if (cmd === 'read_error') this.onReadError(event.data);
-      else if (cmd === 'index_ready') this.onIndexReady(event.data);
-      else if (cmd === 'index_progress') this.onIndexProgress(event.data);
-      else if (cmd === 'index_complete') this.onIndexComplete(event.data);
-      else if (cmd === 'block_loaded') this.onBlockLoaded(event.data);
+      const msg = event?.data;
+      const cmd = msg?.cmd;
+      if (cmd === 'chunk_loaded') this.onChunkLoaded(msg);
+      else if (cmd === 'read_progress') this.onReadProgress(msg);
+      else if (cmd === 'read_error') this.onReadError(msg);
+      else if (cmd === 'index_ready') this.onIndexReady(msg);
+      else if (cmd === 'index_progress') this.onIndexProgress(msg);
+      else if (cmd === 'index_complete') this.onIndexComplete(msg);
+      else if (cmd === 'block_loaded') this.onBlockLoaded(msg);
+      else if (this._writeWaiter && (cmd === 'write_ready' || cmd === 'write_chunk_ready' || cmd === 'write_fallback' || cmd === 'write_error')) {
+        if (msg.writeId !== undefined && msg.writeId !== this._writeWaiter.writeId) return;
+        const waiter = this._writeWaiter;
+        this._writeWaiter = null;
+        waiter.resolve(msg);
+      }
     });
     this.worker?.addEventListener('error', (event) => {
+      if (this._writeWaiter) {
+        const waiter = this._writeWaiter;
+        this._writeWaiter = null;
+        waiter.reject(new Error(event?.message || 'Background CSV worker encountered an error.'));
+      }
       this._onReadWorkerError(event);
-    });
-    this.writeWorker = options.writeWorker !== undefined ? options.writeWorker : (typeof Worker !== 'undefined' ? new CsvWriteWorker() : null);
-    this.writeWorker?.addEventListener('message', (event) => {
-      const msg = event?.data;
-      const waiter = this._writeWaiter;
-      if (!waiter || !msg) return;
-      if (msg.writeId !== undefined && msg.writeId !== waiter.writeId) return;
-      this._writeWaiter = null;
-      waiter.resolve(msg);
-    });
-    this.writeWorker?.addEventListener('error', (event) => {
-      const waiter = this._writeWaiter;
-      if (!waiter) return;
-      this._writeWaiter = null;
-      waiter.reject(new Error(event?.message || 'Background write worker encountered an error.'));
     });
   }
 
+  get detectedEncoding() {
+    return this.dialect?.encoding || 'utf-8';
+  }
+
+  get detectedSeparator() {
+    return this.dialect?.delimiter || ',';
+  }
+
   get progressStatusText() {
-    return this._saveProgressText || this._readProgressText || null;
+    return this._saveProgressText || this._pendingProgressText || this._readProgressText || null;
+  }
+
+  get isLoading() {
+    return Boolean(this._pendingRemote) || (this.readId > 0 && !this.isReadComplete);
   }
 
   get hasFile() {
     return Boolean(this.file || this.handle || this.remoteUrl);
+  }
+
+  _nextReadId() {
+    this._seqId = Math.max(this._seqId, this.readId) + 1;
+    return this._seqId;
   }
 
   _clearRemoteState() {
@@ -140,113 +172,106 @@ export class CsvHandle {
     this.remoteMeta = null;
   }
 
-  _snapshotRollbackState(shouldRestoreLocation = false) {
-    let prevLocationHref = null;
-    if (shouldRestoreLocation) {
-      try {
-        prevLocationHref = (this.win?.location?.pathname || '/app/') + (this.win?.location?.search || '');
-      } catch {}
-    }
+  _createRemoteMeta(url, originalUrl, name) {
     return {
-      handle: this.handle,
-      file: this.file,
-      remoteUrl: this.remoteUrl,
-      remoteMeta: this.remoteMeta ? { ...this.remoteMeta } : null,
-      localLoadMode: this._localLoadMode,
-      forceReadOnly: this._forceReadOnly,
-      isIndexedMode: this.isIndexedMode,
-      indexedDf: this._indexedDf,
-      viewOnly: this.viewOnly,
-      isFirstChunkLoaded: this.isFirstChunkLoaded,
-      isReadComplete: this.isReadComplete,
-      suggestedFileName: this._suggestedFileName,
-      dialect: this.dialect ? { ...this.dialect } : CsvHandle.getDefaultDialect(),
-      detectedEncoding: this.detectedEncoding,
-      detectedSeparator: this.detectedSeparator,
-      dialectModified: this._dialectModified,
-      hasHeaderModified: this._hasHeaderModified,
-      headerEvaluated: this._headerEvaluated,
-      eolSeen: this._eolSeen,
-      syntheticRowCount: this._syntheticRowCount,
-      sampledChunks: this._sampledChunks,
-      totalPreviewChunks: this._totalPreviewChunks,
-      localPreviewBytes: this._localPreviewBytes,
-      knownOversized: this._knownOversized,
-      streamInterrupted: this._streamInterrupted,
-      recentEntryId: this._recentEntryId,
-      isSampleLoad: this._isSampleLoad,
-      docTitle: this.doc ? this.doc.title : null,
-      prevLocationHref,
+      url,
+      originalUrl,
+      name,
+      size: null,
+      lastModified: null,
+      mode: null,
+      truncated: false,
+      bytesTransferred: 0,
     };
   }
 
-  _restoreRollbackState() {
-    const snap = this._rollbackState;
-    this._rollbackState = null;
-    if (!snap) return false;
+  _syncRemoteMeta(data, meta = this.remoteMeta, syncDoc = true) {
+    if (!meta) return;
+    if (data.fileName) {
+      meta.name = data.fileName;
+      if (syncDoc) {
+        this._suggestedFileName = data.fileName;
+        if (this.doc) this.doc.title = data.fileName;
+      }
+    }
+    if (data.totalSize !== undefined) meta.size = data.totalSize;
+    if (data.lastModified != null) meta.lastModified = data.lastModified;
+    if (data.remoteMode) meta.mode = data.remoteMode;
+    if (data.truncated !== undefined) meta.truncated = Boolean(data.truncated);
+    if (data.bytesTransferred != null) meta.bytesTransferred = data.bytesTransferred;
+  }
 
-    this.handle = snap.handle;
-    this.file = snap.file;
-    this.remoteUrl = snap.remoteUrl;
-    this.remoteMeta = snap.remoteMeta ? { ...snap.remoteMeta } : null;
-    this._localLoadMode = snap.localLoadMode;
-    this._forceReadOnly = snap.forceReadOnly;
-    this.isIndexedMode = snap.isIndexedMode;
-    this._indexedDf = snap.indexedDf;
-    this.viewOnly = snap.viewOnly;
-    this.isFirstChunkLoaded = snap.isFirstChunkLoaded;
-    this.isReadComplete = snap.isReadComplete;
-    this._suggestedFileName = snap.suggestedFileName;
-    this.dialect = snap.dialect ? { ...snap.dialect } : CsvHandle.getDefaultDialect();
-    this.detectedEncoding = snap.detectedEncoding;
-    this.detectedSeparator = snap.detectedSeparator;
-    this._dialectModified = snap.dialectModified;
-    this._hasHeaderModified = snap.hasHeaderModified;
-    this._headerEvaluated = snap.headerEvaluated;
-    this._eolSeen = snap.eolSeen;
-    this._syntheticRowCount = snap.syntheticRowCount;
-    this._sampledChunks = snap.sampledChunks;
-    this._totalPreviewChunks = snap.totalPreviewChunks;
-    this._localPreviewBytes = snap.localPreviewBytes;
-    this._knownOversized = snap.knownOversized;
-    this._streamInterrupted = snap.streamInterrupted;
-    this._recentEntryId = snap.recentEntryId ?? null;
-    this._isSampleLoad = Boolean(snap.isSampleLoad);
-    this._readProgressText = null;
-    this._pendingDialectKeep = null;
-    if (this.doc && snap.docTitle !== null) this.doc.title = snap.docTitle;
-    if (snap.prevLocationHref !== null) {
+  _setFooterProgress(text, asHtml = false) {
+    const footerCenter = this.doc?.getElementById?.('footer-center');
+    if (!footerCenter) return;
+    if (asHtml) footerCenter.innerHTML = text;
+    else footerCenter.textContent = text;
+  }
+
+  _initReadDialect(overrides) {
+    const defaults = CsvHandle.getDefaultDialect();
+    const kept = this._pendingDialectKeep;
+    this._applyDialect({
+      ...defaults,
+      encoding: overrides?.encoding ? String(overrides.encoding).toLowerCase() : 'utf-8',
+      delimiter: overrides?.delimiter ? normalizeDelimiter(overrides.delimiter) : ',',
+      escapeMode: overrides?.escapeMode ?? kept?.escapeMode ?? defaults.escapeMode,
+      preserveQuotedEmpty: overrides?.preserveQuotedEmpty ?? kept?.preserveQuotedEmpty ?? defaults.preserveQuotedEmpty,
+      allowNewlinesOnSave: kept?.allowNewlinesOnSave ?? defaults.allowNewlinesOnSave,
+      fixedWidth: kept?.fixedWidth ?? defaults.fixedWidth,
+      hasBom: false,
+    }, false);
+  }
+
+  _commitPendingRemote() {
+    const pending = this._pendingRemote;
+    if (!pending) return;
+    this._pendingRemote = null;
+    this._pendingProgressText = null;
+    const { readId, url, meta, updateLocation, overrides } = pending;
+    Object.assign(this, SESSION_DEFAULTS, {
+      remoteUrl: url,
+      remoteMeta: meta,
+      _suggestedFileName: meta.name,
+      _pendingDialectKeep: overrides?.keepExtra ?? null,
+    });
+    this.readId = readId;
+    this._initReadDialect(overrides);
+    if (this.doc) this.doc.title = meta.name;
+    if (updateLocation) {
       try {
-        this.win?.history?.replaceState?.(null, '', snap.prevLocationHref);
+        const basePath = this.win?.location?.pathname || '/app/';
+        this.win?.history?.replaceState?.(null, '', `${basePath}?link=${encodeURIComponent(url)}`);
       } catch {}
     }
-    if (snap.isIndexedMode && snap.file && this.worker) {
-      this._pendingDialectKeep = (snap.dialectModified || snap.hasHeaderModified)
-        ? {
-            ...(snap.dialectModified ? { lineTerminator: snap.dialect.lineTerminator, fixedWidth: snap.dialect.fixedWidth, isStrict: snap.dialect.isStrict } : {}),
-            ...(snap.hasHeaderModified ? { hasHeader: snap.dialect.hasHeader } : {}),
-          }
-        : null;
-      this.readIndexed(snap.file, {
-        encoding: snap.dialectModified ? snap.dialect.encoding : null,
-        delimiter: snap.dialectModified ? snap.dialect.delimiter : null,
+  }
+
+  _presentRemoteError(data, failedUrl, updateLocation = false) {
+    if (DialogManager.container) {
+      RemoteErrorDialog.show({
+        code: data.code,
+        url: failedUrl,
+        status: data.status,
+        statusText: data.statusText,
+        message: data.message,
+        onRetry: failedUrl ? () => this.loadUrl(failedUrl, true, { updateLocation }) : null,
       });
+    } else {
+      const title = data.code === 'cors_or_network' ? 'CORS / Network Error' : 'Remote Load Error';
+      Notification.error(data.message || 'Could not load remote CSV.', title);
     }
-    return true;
   }
 
   _onReadWorkerError(event) {
-    if (this.readId <= 0 || this.isReadComplete) return;
     const message = event?.message || 'Background CSV worker encountered an error.';
-    if (this.remoteUrl) {
-      this.onReadError({
-        readId: this.readId,
-        url: this.remoteUrl,
-        code: 'worker_error',
-        message,
-      });
+    const remote = this._pendingRemote || (this.readId > 0 && !this.isReadComplete && this.remoteUrl
+      ? { readId: this.readId, url: this.remoteUrl }
+      : null);
+    if (remote) {
+      this.onReadError({ readId: remote.readId, url: remote.url, code: 'worker_error', message });
       return;
     }
+    if (this.readId <= 0 || this.isReadComplete) return;
     this.isReadComplete = true;
     this._readProgressText = null;
     this._loadingEditUpgrade = false;
@@ -257,12 +282,7 @@ export class CsvHandle {
   }
 
   _resetPartialLoadState() {
-    this._syntheticRowCount = 0;
-    this._sampledChunks = 0;
-    this._totalPreviewChunks = 0;
-    this._localPreviewBytes = 0;
-    this._knownOversized = false;
-    this._streamInterrupted = false;
+    Object.assign(this, PARTIAL_LOAD_DEFAULTS);
   }
 
   getPartialLoadInfo(sheet = getSheet()) {
@@ -278,12 +298,7 @@ export class CsvHandle {
       kind = this.remoteMeta?.mode === 'range' ? 'remote-range' : 'remote-truncated';
     }
 
-    let sourceDomain = null;
-    if (this.remoteUrl) {
-      try {
-        sourceDomain = new URL(this.remoteUrl).hostname.replace(/^www\./i, '') || null;
-      } catch {}
-    }
+    const sourceDomain = this.remoteUrl ? (extractHost(this.remoteUrl) || null) : null;
 
     let totalSize = isRemote
       ? (this.remoteMeta?.size ?? null)
@@ -330,32 +345,82 @@ export class CsvHandle {
   _applyDialect(next, markModified = false) {
     const encoding = String(next.encoding || 'utf-8').toLowerCase();
     const delimiter = normalizeDelimiter(next.delimiter || ',');
+    const escapeMode = normalizeEscapeMode(next.escapeMode);
+    const preserveQuotedEmpty = Boolean(next.preserveQuotedEmpty);
     const lineTerminator = normalizeLineTerminator(next.lineTerminator || 'CRLF');
     const hasBom = Boolean(next.hasBom) && supportsBom(encoding);
     const hasHeader = Boolean(next.hasHeader);
+    const allowNewlinesOnSave = next.allowNewlinesOnSave !== false;
     const fixedWidth = Math.max(0, Number(next.fixedWidth ?? 0) || 0);
-    const isStrict = Boolean(next.isStrict);
-    const prevSep = this.dialect?.delimiter;
+    const prev = this.dialect;
 
-    this.dialect = { encoding, delimiter, lineTerminator, hasBom, hasHeader, fixedWidth, isStrict };
-    this.detectedEncoding = encoding;
-    this.detectedSeparator = delimiter;
+    this.dialect = {
+      encoding,
+      delimiter,
+      escapeMode,
+      preserveQuotedEmpty,
+      hasHeader,
+      lineTerminator,
+      hasBom,
+      allowNewlinesOnSave,
+      fixedWidth,
+    };
     if (markModified) this._dialectModified = true;
-    if (prevSep !== undefined && prevSep !== delimiter) getSheet()?.refresh?.();
+    if (prev) {
+      const preserveChanged = prev.preserveQuotedEmpty !== preserveQuotedEmpty;
+      if (prev.delimiter !== delimiter || prev.escapeMode !== escapeMode || preserveChanged) {
+        if (preserveChanged) dom.macroPane?.syncWithSheet?.();
+        getSheet()?.refresh?.();
+      }
+    }
     dom.fileInfoPane?.refresh?.();
+  }
+
+  _hydrateDialectFromWorker(data, sampleRows, { alwaysEvaluated = false } = {}) {
+    const defaults = CsvHandle.getDefaultDialect();
+    const kept = this._pendingDialectKeep;
+    this._pendingDialectKeep = null;
+    this._eolSeen = Boolean(data.eol);
+    const hasHeader = kept?.hasHeader !== undefined
+      ? Boolean(kept.hasHeader)
+      : detectHasHeader(sampleRows);
+    this._hasHeaderModified = kept?.hasHeader !== undefined;
+    this._headerEvaluated = alwaysEvaluated || kept?.hasHeader !== undefined || sampleRows.length >= 2;
+    const markModified = Boolean(
+      kept && (
+        kept.escapeMode !== undefined ||
+        kept.preserveQuotedEmpty !== undefined ||
+        kept.lineTerminator !== undefined ||
+        kept.allowNewlinesOnSave !== undefined ||
+        kept.fixedWidth !== undefined
+      )
+    );
+    this._applyDialect({
+      encoding: data.encoding || defaults.encoding,
+      delimiter: data.sep || defaults.delimiter,
+      escapeMode: kept?.escapeMode ?? this.dialect?.escapeMode ?? defaults.escapeMode,
+      preserveQuotedEmpty: kept?.preserveQuotedEmpty ?? this.dialect?.preserveQuotedEmpty ?? defaults.preserveQuotedEmpty,
+      hasHeader,
+      lineTerminator: kept?.lineTerminator ?? data.eol ?? defaults.lineTerminator,
+      hasBom: data.hasBom !== undefined ? Boolean(data.hasBom) : false,
+      allowNewlinesOnSave: kept?.allowNewlinesOnSave ?? defaults.allowNewlinesOnSave,
+      fixedWidth: kept?.fixedWidth ?? defaults.fixedWidth,
+    }, markModified);
+    return hasHeader;
+  }
+
+  _syncSheetHeader(val) {
+    const sheet = getSheet();
+    if (!sheet) return;
+    if (typeof sheet.setHasHeader === 'function') sheet.setHasHeader(val, { syncHandle: false });
+    else if (sheet.df) sheet.df.hasHeader = val;
   }
 
   setHasHeader(val, { userInitiated = true, syncSheet = true } = {}) {
     const next = Boolean(val);
     if (userInitiated) this._hasHeaderModified = true;
     this.dialect = { ...this.dialect, hasHeader: next };
-    if (syncSheet) {
-      const sheet = getSheet();
-      if (sheet) {
-        if (typeof sheet.setHasHeader === 'function') sheet.setHasHeader(next, { syncHandle: false });
-        else if (sheet.df) sheet.df.hasHeader = next;
-      }
-    }
+    if (syncSheet) this._syncSheetHeader(next);
     dom.fileInfoPane?.refresh?.();
     return next;
   }
@@ -378,27 +443,46 @@ export class CsvHandle {
 
   updateDialect(patch) {
     if (!patch || typeof patch !== 'object') return this.getEditableDialect();
-    const merged = { ...this.getEditableDialect(), ...patch };
+    const current = this.getEditableDialect();
+    this.dialect = current;
+    const merged = { ...current, ...patch };
     if (patch.encoding !== undefined && !supportsBom(merged.encoding)) {
       merged.hasBom = false;
+    }
+    if (
+      this.hasFile && (
+        (patch.encoding !== undefined && String(merged.encoding || 'utf-8').toLowerCase() !== current.encoding) ||
+        (patch.delimiter !== undefined && normalizeDelimiter(merged.delimiter) !== current.delimiter) ||
+        (patch.escapeMode !== undefined && normalizeEscapeMode(merged.escapeMode) !== current.escapeMode) ||
+        (patch.preserveQuotedEmpty !== undefined && Boolean(merged.preserveQuotedEmpty) && !current.preserveQuotedEmpty)
+      )
+    ) {
+      this._parseDialectDirty = true;
     }
     const headerChanged = patch.hasHeader !== undefined;
     if (headerChanged) this._hasHeaderModified = true;
     this._applyDialect(merged, true);
-    if (headerChanged) {
-      const sheet = getSheet();
-      if (sheet) {
-        if (typeof sheet.setHasHeader === 'function') sheet.setHasHeader(merged.hasHeader, { syncHandle: false });
-        else if (sheet.df) sheet.df.hasHeader = merged.hasHeader;
-      }
-    }
+    if (headerChanged) this._syncSheetHeader(merged.hasHeader);
     return this.dialect;
   }
 
   resetDialectToDefaults() {
+    const current = this.getEditableDialect();
+    this.dialect = current;
     const sheet = getSheet();
-    const hasHeader = Boolean(sheet?.hasHeader ?? sheet?.df?.hasHeader ?? this.dialect?.hasHeader);
-    this._applyDialect({ ...CsvHandle.getDefaultDialect(), hasHeader }, true);
+    const hasHeader = Boolean(sheet?.hasHeader ?? sheet?.df?.hasHeader ?? current.hasHeader);
+    const next = { ...CsvHandle.getDefaultDialect(), hasHeader };
+    if (
+      this.hasFile && (
+        next.encoding !== current.encoding ||
+        next.delimiter !== current.delimiter ||
+        next.escapeMode !== current.escapeMode ||
+        (next.preserveQuotedEmpty && !current.preserveQuotedEmpty)
+      )
+    ) {
+      this._parseDialectDirty = true;
+    }
+    this._applyDialect(next, true);
     return this.dialect;
   }
 
@@ -406,12 +490,8 @@ export class CsvHandle {
     if (sheet?.isEditing) sheet.commitEdit();
   }
 
-  _isLoadingInProgress() {
-    return this.readId > 0 && !this.isReadComplete;
-  }
-
   _warnIfLoading() {
-    if (!this._isLoadingInProgress()) return false;
+    if (!this.isLoading) return false;
     Notification.warning('File is still loading. Please wait until loading finishes.', 'Loading');
     return true;
   }
@@ -519,38 +599,7 @@ export class CsvHandle {
       return false;
     }
     return this.confirmIfUnsaved(() => {
-      if (!this._rollbackState) {
-        this._rollbackState = this._snapshotRollbackState(updateLocation);
-      }
-      const initialName = deriveRemoteFileName(norm.url);
-      this._recentEntryId = null;
-      this._isSampleLoad = false;
-      this.handle = null;
-      this.file = null;
-      this._localLoadMode = 'auto';
-      this._forceReadOnly = null;
-      this.isIndexedMode = false;
-      this._indexedDf = null;
-      this.remoteUrl = norm.url;
-      this.remoteMeta = {
-        url: norm.url,
-        originalUrl: norm.originalUrl,
-        name: initialName,
-        size: null,
-        lastModified: null,
-        mode: null,
-        truncated: false,
-        bytesTransferred: 0,
-      };
-      this._suggestedFileName = initialName;
-      if (this.doc) this.doc.title = initialName;
-      if (updateLocation) {
-        try {
-          const basePath = this.win?.location?.pathname || '/app/';
-          this.win?.history?.replaceState?.(null, '', `${basePath}?link=${encodeURIComponent(norm.url)}`);
-        } catch {}
-      }
-      this.readUrl(norm.url);
+      this.readUrl(norm.url, {}, { originalUrl: norm.originalUrl, updateLocation });
     }, force);
   }
 
@@ -560,12 +609,7 @@ export class CsvHandle {
       return false;
     }
     const shareUrl = buildNanoCellLink(this.remoteUrl, this.win?.location?.origin);
-    if (await copyToClipboard(shareUrl)) {
-      Notification.quick('Copied shareable NanoCell ?link= URL', 2500, 'success');
-      return true;
-    }
-    Notification.warning('Clipboard copy was blocked by the browser.', 'Clipboard');
-    return false;
+    return copyWithFeedback(shareUrl, 'Copied shareable NanoCell ?link= URL', { duration: 2500, type: 'success' });
   }
 
   async launchFile(handle, force = false, { localMode = 'auto' } = {}) {
@@ -611,22 +655,6 @@ export class CsvHandle {
     }
 
     if (typeof win.addEventListener === 'function') {
-      win.addEventListener('message', (event) => {
-        const data = event?.data;
-        if (!data || typeof data !== 'object') return;
-        const expectedOrigin = win.location?.origin;
-        if (expectedOrigin && expectedOrigin !== 'null' && event.origin && event.origin !== expectedOrigin) return;
-        if (data.type === 'nanocell:load-extracted' && (!win.opener || event.source === win.opener)) {
-          this.loadExtractedData(data);
-          return;
-        }
-        const fileHandle = data.fileHandle;
-        if (fileHandle && fileHandle !== this._receivedMessageHandle) {
-          this._receivedMessageHandle = fileHandle;
-          this.launchFile(fileHandle);
-        }
-      });
-
       const preventDefault = (event) => event.preventDefault();
       for (const evt of ['dragover', 'dragenter', 'dragleave']) win.addEventListener(evt, preventDefault);
 
@@ -678,8 +706,6 @@ export class CsvHandle {
     if (extractMatch) {
       this._claimExtractedSheet(extractMatch[1], win);
     }
-
-    try { win.opener?.postMessage?.({ type: 'nanocell:ready' }, '*'); } catch {}
   }
 
   _claimExtractedSheet(token, win = this.win) {
@@ -734,82 +760,74 @@ export class CsvHandle {
   }
 
   onReadProgress(data) {
-    if (data.readId !== undefined && data.readId !== this.readId) return;
-    if (this.remoteMeta) {
-      if (data.fileName) {
-        this.remoteMeta.name = data.fileName;
-        this._suggestedFileName = data.fileName;
-        if (this.doc) this.doc.title = data.fileName;
-      }
-      if (data.totalSize !== undefined) this.remoteMeta.size = data.totalSize;
-      if (data.lastModified != null) this.remoteMeta.lastModified = data.lastModified;
-      if (data.remoteMode) this.remoteMeta.mode = data.remoteMode;
-    }
-    const footerCenter = this.doc?.getElementById?.('footer-center');
-    if (footerCenter && !this.isFirstChunkLoaded) {
+    const pending = (this._pendingRemote && data.readId === this._pendingRemote.readId) ? this._pendingRemote : null;
+    if (!pending && data.readId !== undefined && data.readId !== this.readId) return;
+    this._syncRemoteMeta(data, pending ? pending.meta : this.remoteMeta, !pending);
+    if (pending || !this.isFirstChunkLoaded) {
+      let progressText = null;
       if (data.phase === 'probing') {
-        footerCenter.textContent = 'Connecting...';
+        progressText = 'Connecting...';
       } else if (data.phase === 'sampling') {
-        footerCenter.textContent = data.totalSize
-          ? `Sampling ${formatCompactBytes(data.totalSize)}...`
-          : 'Sampling remote CSV...';
+        progressText = data.totalSize ? `Sampling ${formatCompactBytes(data.totalSize)}...` : 'Sampling remote CSV...';
       } else if (data.phase === 'streaming') {
-        footerCenter.textContent = data.bytesLoaded > 0
-          ? `Streaming ${formatCompactBytes(data.bytesLoaded)}...`
-          : 'Downloading...';
+        progressText = data.bytesLoaded > 0 ? `Streaming ${formatCompactBytes(data.bytesLoaded)}...` : 'Downloading...';
+      }
+      if (progressText) {
+        if (pending) this._pendingProgressText = progressText;
+        this._setFooterProgress(progressText);
       }
     }
     dom.fileInfoPane?.refresh?.();
   }
 
   onReadError(data) {
-    if (data.readId !== undefined && data.readId !== this.readId) return;
+    const pending = (this._pendingRemote && data.readId === this._pendingRemote.readId) ? this._pendingRemote : null;
+    if (!pending && data.readId !== undefined && data.readId !== this.readId) return;
+
+    if (pending) {
+      this._pendingRemote = null;
+      this._pendingProgressText = null;
+      const failedUrl = data.url || pending.url || '';
+      if (this.isIndexedMode && !this.isReadComplete && this.file && this.worker) {
+        const { encoding, delimiter, escapeMode, preserveQuotedEmpty, keepExtra } = this._captureUserDialectOverrides();
+        this._reopenLocal({
+          mode: 'indexed',
+          dialectOverrides: { encoding, delimiter, escapeMode, preserveQuotedEmpty },
+          keepExtra,
+        });
+      }
+      const sheet = getSheet();
+      if (sheet?.updateFooter) sheet.updateFooter();
+      else this._setFooterProgress('');
+      sheet?.refresh?.();
+      if (dom.cellDialog?.isOpen) dom.cellDialog.syncFromSheet?.();
+      dom.fileInfoPane?.refresh?.();
+      dom.recentFilesPane?.refresh?.();
+      this._presentRemoteError(data, failedUrl, pending.updateLocation);
+      return;
+    }
+
     const failedUrl = data.url || this.remoteUrl || '';
     this.isReadComplete = true;
-
-    if (!this.isFirstChunkLoaded) {
-      if (!this._restoreRollbackState()) {
-        this._clearRemoteState();
-        this._resetPartialLoadState();
-        this._recentEntryId = null;
-        if (this.doc) this.doc.title = this.file?.name || this.handle?.name || 'csv';
-      }
-      getSheet()?.refresh?.();
-      if (dom.cellDialog?.isOpen) dom.cellDialog.syncFromSheet?.();
-    } else {
-      this._rollbackState = null;
-      this._streamInterrupted = true;
-      getSheet()?.finishLoading?.({ trim: false });
-      const activeSheet = getSheet();
-      this._recordActiveRecent({ isPartial: true, cols: activeSheet?.df?.width ?? null, rows: null });
-    }
+    this._readProgressText = null;
+    this._streamInterrupted = true;
+    const activeSheet = getSheet();
+    activeSheet?.finishLoading?.({ trim: false });
+    this._recordActiveRecent({ isPartial: true, cols: activeSheet?.df?.width ?? null, rows: null });
     dom.fileInfoPane?.refresh?.();
     dom.recentFilesPane?.refresh?.();
-
-    if (DialogManager.container) {
-      RemoteErrorDialog.show({
-        code: data.code,
-        url: failedUrl,
-        status: data.status,
-        statusText: data.statusText,
-        message: data.message,
-        onRetry: failedUrl ? () => this.loadUrl(failedUrl, true) : null,
-      });
-    } else {
-      const title = data.code === 'cors_or_network' ? 'CORS / Network Error' : 'Remote Load Error';
-      Notification.error(data.message || 'Could not load remote CSV.', title);
-    }
+    this._presentRemoteError(data, failedUrl, false);
   }
 
   onChunkLoaded(data) {
+    if (this._pendingRemote && data.readId === this._pendingRemote.readId) {
+      this._commitPendingRemote();
+    }
     if (data.readId !== undefined && data.readId !== this.readId) return;
-    const footerCenter = this.doc?.getElementById?.('footer-center');
-    if (footerCenter) {
-      if (typeof data.status === 'number' && data.status >= 0) {
-        footerCenter.innerHTML = `${Math.round(data.status * 100)}%`;
-      } else if (data.bytesLoaded > 0) {
-        footerCenter.textContent = `Streaming ${formatCompactBytes(data.bytesLoaded)}...`;
-      }
+    if (typeof data.status === 'number' && data.status >= 0) {
+      this._setFooterProgress(`${Math.round(data.status * 100)}%`, true);
+    } else if (data.bytesLoaded > 0) {
+      this._setFooterProgress(`Streaming ${formatCompactBytes(data.bytesLoaded)}...`);
     }
 
     if (data.viewOnly !== undefined) {
@@ -823,18 +841,7 @@ export class CsvHandle {
       this._localPreviewBytes = Number(data.bytesLoaded) || 0;
     }
     if (data.knownOversized) this._knownOversized = true;
-    if (this.remoteMeta) {
-      if (data.fileName) {
-        this.remoteMeta.name = data.fileName;
-        this._suggestedFileName = data.fileName;
-        if (this.doc) this.doc.title = data.fileName;
-      }
-      if (data.totalSize !== undefined) this.remoteMeta.size = data.totalSize;
-      if (data.lastModified != null) this.remoteMeta.lastModified = data.lastModified;
-      if (data.remoteMode) this.remoteMeta.mode = data.remoteMode;
-      if (data.truncated !== undefined) this.remoteMeta.truncated = Boolean(data.truncated);
-      if (data.bytesTransferred != null) this.remoteMeta.bytesTransferred = data.bytesTransferred;
-    }
+    this._syncRemoteMeta(data);
 
     const isFirst = data.isFirstChunk || (!this.isFirstChunkLoaded && data.chunk != null);
     const isComplete = (typeof data.status === 'number' && data.status >= 1) || Boolean(data.isComplete);
@@ -850,28 +857,9 @@ export class CsvHandle {
     let sheet;
 
     if (isFirst) {
-      this._rollbackState = null;
       this.isFirstChunkLoaded = true;
-      const defaults = CsvHandle.getDefaultDialect();
-      const kept = this._pendingDialectKeep;
-      this._pendingDialectKeep = null;
-      this._eolSeen = Boolean(data.eol);
-      const encoding = data.encoding || defaults.encoding;
       const initialRows = data.chunk?.length > 0 ? data.chunk : [['']];
-      const hasHeader = kept?.hasHeader !== undefined
-        ? Boolean(kept.hasHeader)
-        : HeaderDetector.detect(initialRows);
-      this._hasHeaderModified = kept?.hasHeader !== undefined;
-      this._headerEvaluated = kept?.hasHeader !== undefined || initialRows.length >= 2;
-      this._applyDialect({
-        encoding,
-        delimiter: data.sep || defaults.delimiter,
-        lineTerminator: kept?.lineTerminator ?? data.eol ?? defaults.lineTerminator,
-        hasBom: data.hasBom !== undefined ? Boolean(data.hasBom) : false,
-        hasHeader,
-        fixedWidth: kept?.fixedWidth ?? defaults.fixedWidth,
-        isStrict: kept?.isStrict ?? defaults.isStrict,
-      }, Boolean(kept?.lineTerminator !== undefined || kept?.fixedWidth !== undefined || kept?.isStrict !== undefined));
+      const hasHeader = this._hydrateDialectFromWorker(data, initialRows);
       const df = new Dataframe(initialRows, { hasHeader });
       const resolvedReadOnly = !this.viewOnly && (
         this._forceReadOnly !== null ? Boolean(this._forceReadOnly) : Boolean(settings.readOnlyOnOpen)
@@ -879,7 +867,6 @@ export class CsvHandle {
       sheet = getSheet();
       sheet?.loadDataframe(df, {
         viewOnly: this.viewOnly,
-        indexedReadOnly: false,
         readOnly: resolvedReadOnly,
         isLoading: !isComplete,
       });
@@ -906,7 +893,7 @@ export class CsvHandle {
         sheet.df.appendRows(data.chunk, true);
         if (!this._headerEvaluated && !this._hasHeaderModified && sheet.df.height >= 2) {
           this._headerEvaluated = true;
-          const detected = HeaderDetector.detect(sheet.df.data);
+          const detected = detectHasHeader(sheet.df.data);
           if (detected !== Boolean(sheet.df.hasHeader)) {
             this.setHasHeader(detected, { userInitiated: false });
           }
@@ -955,7 +942,7 @@ export class CsvHandle {
     if (!sheet) return;
     const trimmed = sheet.finishLoading({ trim: Boolean(settings.trim) });
     if (trimmed && !this._hasHeaderModified) {
-      const detected = HeaderDetector.detect(sheet.df.data);
+      const detected = detectHasHeader(sheet.df.data);
       if (detected !== Boolean(sheet.df.hasHeader)) {
         this.setHasHeader(detected, { userInitiated: false });
       }
@@ -964,7 +951,6 @@ export class CsvHandle {
 
   onIndexReady(data) {
     if (data.readId !== undefined && data.readId !== this.readId) return;
-    this._rollbackState = null;
     this.isFirstChunkLoaded = true;
     this.viewOnly = false;
     this.isIndexedMode = true;
@@ -973,26 +959,8 @@ export class CsvHandle {
       ? null
       : `Indexing ${Math.round((Number(data.status) || 0) * 100)}%...`;
 
-    const defaults = CsvHandle.getDefaultDialect();
-    const kept = this._pendingDialectKeep;
-    this._pendingDialectKeep = null;
-    this._eolSeen = Boolean(data.eol);
-    const encoding = data.encoding || defaults.encoding;
     const firstBlockRows = data.firstBlockRows?.length > 0 ? data.firstBlockRows : [['']];
-    const hasHeader = kept?.hasHeader !== undefined
-      ? Boolean(kept.hasHeader)
-      : HeaderDetector.detect(firstBlockRows);
-    this._hasHeaderModified = kept?.hasHeader !== undefined;
-    this._headerEvaluated = true;
-    this._applyDialect({
-      encoding,
-      delimiter: data.sep || defaults.delimiter,
-      lineTerminator: kept?.lineTerminator ?? data.eol ?? defaults.lineTerminator,
-      hasBom: data.hasBom !== undefined ? Boolean(data.hasBom) : false,
-      hasHeader,
-      fixedWidth: kept?.fixedWidth ?? defaults.fixedWidth,
-      isStrict: kept?.isStrict ?? defaults.isStrict,
-    }, Boolean(kept?.lineTerminator !== undefined || kept?.fixedWidth !== undefined || kept?.isStrict !== undefined));
+    const hasHeader = this._hydrateDialectFromWorker(data, firstBlockRows, { alwaysEvaluated: true });
 
     const currentReadId = this.readId;
     const df = new IndexedDataframe({
@@ -1016,7 +984,6 @@ export class CsvHandle {
     const sheet = getSheet();
     sheet?.loadDataframe(df, {
       viewOnly: false,
-      indexedReadOnly: true,
       readOnly: false,
       isLoading: false,
     });
@@ -1083,45 +1050,35 @@ export class CsvHandle {
     if (dom.cellDialog?.isOpen) dom.cellDialog.syncFromSheet?.();
   }
 
-  readIndexed(file, overrides = {}) {
-    if (this.worker && this.readId > 0 && (!this.isReadComplete || this.isIndexedMode)) {
+  _beginReadSession(overrides = {}, patch = {}) {
+    if (this.worker && (this._pendingRemote || (this.readId > 0 && (!this.isReadComplete || this.isIndexedMode)))) {
       this.postToWorker('abort', {});
     }
-    this._rollbackState = null;
-    const currentReadId = ++this.readId;
-    this.file = file;
-    this._suggestedFileName = null;
-    this.isFirstChunkLoaded = false;
-    this.isReadComplete = false;
-    this.viewOnly = false;
-    this.isIndexedMode = true;
-    this._localLoadMode = 'indexed';
-    this._forceReadOnly = null;
-    this._indexedDf = null;
-    this._loadingEditUpgrade = false;
-    this._readProgressText = 'Indexing...';
-    this._dialectModified = false;
-    this._hasHeaderModified = false;
-    this._headerEvaluated = false;
-    this._eolSeen = false;
-    this._resetPartialLoadState();
+    this._pendingRemote = null;
+    this._pendingProgressText = null;
+    const currentReadId = (this.readId = this._nextReadId());
+    Object.assign(this, READ_RESET_DEFAULTS, patch);
+    this._initReadDialect(overrides);
+    return { currentReadId, initialEncoding: this.dialect.encoding, initialSep: this.dialect.delimiter };
+  }
 
-    const defaults = CsvHandle.getDefaultDialect();
-    const initialEncoding = overrides.encoding ? String(overrides.encoding).toLowerCase() : 'utf-8';
-    const initialSep = overrides.delimiter ? normalizeDelimiter(overrides.delimiter) : ',';
-    this._applyDialect({
-      ...defaults,
-      encoding: initialEncoding,
-      delimiter: initialSep,
-      hasBom: false,
-    }, false);
+  readIndexed(file, overrides = {}) {
+    const { currentReadId } = this._beginReadSession(overrides, {
+      file,
+      _suggestedFileName: null,
+      isIndexedMode: true,
+      _localLoadMode: 'indexed',
+      _showIndexedToast: Boolean(overrides.showIndexedToast),
+      _readProgressText: 'Indexing...',
+    });
 
     this.postToWorker('index_local', {
       readId: currentReadId,
       file,
       stride: INDEX_BLOCK_STRIDE,
       trimUnquoted: Boolean(settings.trimUnquoted),
-      preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+      escapeMode: this.dialect.escapeMode,
+      preserveQuotedEmpty: this.dialect.preserveQuotedEmpty,
       encodingOverride: overrides.encoding ?? null,
       delimiterOverride: overrides.delimiter ?? null,
     });
@@ -1129,40 +1086,67 @@ export class CsvHandle {
 
   _captureUserDialectOverrides() {
     if (!this._dialectModified && !this._hasHeaderModified) {
-      return { encoding: null, delimiter: null, keepExtra: null };
+      return { encoding: null, delimiter: null, escapeMode: undefined, preserveQuotedEmpty: undefined, keepExtra: null };
     }
     const current = this.getEditableDialect();
     return {
       encoding: this._dialectModified ? current.encoding : null,
       delimiter: this._dialectModified ? current.delimiter : null,
+      escapeMode: this._dialectModified ? current.escapeMode : undefined,
+      preserveQuotedEmpty: this._dialectModified ? current.preserveQuotedEmpty : undefined,
       keepExtra: {
-        ...(this._dialectModified ? { lineTerminator: current.lineTerminator, fixedWidth: current.fixedWidth, isStrict: current.isStrict } : {}),
+        ...(this._dialectModified ? {
+          escapeMode: current.escapeMode,
+          preserveQuotedEmpty: current.preserveQuotedEmpty,
+          lineTerminator: current.lineTerminator,
+          allowNewlinesOnSave: current.allowNewlinesOnSave,
+          fixedWidth: current.fixedWidth,
+        } : {}),
         ...(this._hasHeaderModified ? { hasHeader: current.hasHeader } : {}),
       },
     };
+  }
+
+  async _reopenLocal({ mode = 'auto', forceReadOnly, dialectOverrides = null, keepExtra = null, loadingEditUpgrade = false, showIndexedToast = false, errorMsg = 'Could not load file.' } = {}) {
+    try {
+      const file = this.handle !== null ? await this.handle.getFile() : this.file;
+      if (!file) return false;
+      this._pendingDialectKeep = keepExtra;
+      const base = dialectOverrides || {};
+      if (mode === 'indexed') {
+        this.readIndexed(file, { ...base, showIndexedToast });
+      } else {
+        this.read(file, {
+          localMode: mode,
+          loadingEditUpgrade,
+          ...(forceReadOnly !== undefined ? { forceReadOnly } : {}),
+          ...base,
+        });
+      }
+      return true;
+    } catch (err) {
+      this._pendingDialectKeep = null;
+      this._loadingEditUpgrade = false;
+      this._showIndexedToast = false;
+      console.error(errorMsg, err);
+      Notification.error(err?.message || errorMsg);
+      return false;
+    }
   }
 
   /**
    * Tier 1 (Sampled Preview) -> Tier 2 (Large File Indexed Read-Only streaming, no prompt).
    */
   async loadFullFile() {
-    if (this._warnIfBusy()) return false;
-    if (this.remoteUrl || !this.viewOnly || (!this.handle && !this.file)) return false;
-    try {
-      const file = this.handle !== null ? await this.handle.getFile() : this.file;
-      if (!file) return false;
-      const { encoding, delimiter, keepExtra } = this._captureUserDialectOverrides();
-      this._pendingDialectKeep = keepExtra;
-      this._showIndexedToast = true;
-      this.readIndexed(file, { encoding, delimiter });
-      return true;
-    } catch (err) {
-      this._pendingDialectKeep = null;
-      this._showIndexedToast = false;
-      console.error('Failed to index full local file:', err);
-      Notification.error(err?.message || 'Could not load full local file.');
-      return false;
-    }
+    if (this._warnIfBusy() || this.remoteUrl || !this.viewOnly || (!this.handle && !this.file)) return false;
+    const { encoding, delimiter, escapeMode, preserveQuotedEmpty, keepExtra } = this._captureUserDialectOverrides();
+    return this._reopenLocal({
+      mode: 'indexed',
+      dialectOverrides: { encoding, delimiter, escapeMode, preserveQuotedEmpty },
+      keepExtra,
+      showIndexedToast: true,
+      errorMsg: 'Could not load full local file.',
+    });
   }
 
   /**
@@ -1183,60 +1167,30 @@ export class CsvHandle {
   }
 
   async _loadLocalInFullEditMode() {
-    if (this._warnIfBusy()) return false;
-    if (this.remoteUrl || (!this.handle && !this.file)) return false;
-    try {
-      const file = this.handle !== null ? await this.handle.getFile() : this.file;
-      if (!file) return false;
-      const { encoding, delimiter, keepExtra } = this._captureUserDialectOverrides();
-      this._pendingDialectKeep = keepExtra;
-      this._loadingEditUpgrade = true;
-      this.read(file, { localMode: 'full', forceReadOnly: false, encoding, delimiter });
-      return true;
-    } catch (err) {
-      this._pendingDialectKeep = null;
-      this._loadingEditUpgrade = false;
-      console.error('Failed to load full file in Edit mode:', err);
-      Notification.error(err?.message || 'Could not load full file in Edit mode.');
-      return false;
-    }
+    if (this._warnIfBusy() || this.remoteUrl || (!this.handle && !this.file)) return false;
+    const { encoding, delimiter, escapeMode, preserveQuotedEmpty, keepExtra } = this._captureUserDialectOverrides();
+    return this._reopenLocal({
+      mode: 'full',
+      forceReadOnly: false,
+      dialectOverrides: { encoding, delimiter, escapeMode, preserveQuotedEmpty },
+      keepExtra,
+      loadingEditUpgrade: true,
+      errorMsg: 'Could not load full file in Edit mode.',
+    });
   }
 
   read(file, overrides = {}) {
-    if (this.worker && this.readId > 0 && (!this.isReadComplete || this.isIndexedMode)) {
-      this.postToWorker('abort', {});
-    }
-    this._rollbackState = null;
-    const currentReadId = ++this.readId;
-    this.file = file;
-    this._suggestedFileName = null;
-    this.isFirstChunkLoaded = false;
-    this.isReadComplete = false;
-    this.isIndexedMode = false;
-    this._indexedDf = null;
-    this._showIndexedToast = false;
-    this._readProgressText = null;
-    this._dialectModified = false;
-    this._hasHeaderModified = false;
-    this._headerEvaluated = false;
-    this._eolSeen = false;
-    this._resetPartialLoadState();
-
-    const localMode = overrides.localMode ?? 'auto';
-    this._localLoadMode = localMode === 'full' ? 'full' : 'auto';
-    this._forceReadOnly = overrides.forceReadOnly !== undefined ? overrides.forceReadOnly : null;
-
-    const defaults = CsvHandle.getDefaultDialect();
-    const initialEncoding = overrides.encoding ? String(overrides.encoding).toLowerCase() : 'utf-8';
-    const initialSep = overrides.delimiter ? normalizeDelimiter(overrides.delimiter) : ',';
-    this._applyDialect({
-      ...defaults,
-      encoding: initialEncoding,
-      delimiter: initialSep,
-      hasBom: false,
-    }, false);
-    this.viewOnly = this._localLoadMode !== 'full'
+    const localMode = overrides.localMode === 'full' ? 'full' : 'auto';
+    const viewOnly = localMode !== 'full'
       && ((file?.size ? file.size / 1000000 : 0) > Number(settings.editMaxFileSize));
+    const { currentReadId, initialEncoding, initialSep } = this._beginReadSession(overrides, {
+      file,
+      _suggestedFileName: null,
+      _localLoadMode: localMode,
+      _forceReadOnly: overrides.forceReadOnly !== undefined ? overrides.forceReadOnly : null,
+      _loadingEditUpgrade: Boolean(overrides.loadingEditUpgrade),
+      viewOnly,
+    });
 
     if (!file || file.size == 0) {
       this.onChunkLoaded({
@@ -1249,61 +1203,35 @@ export class CsvHandle {
         readId: currentReadId, file, viewOnly: this.viewOnly,
         previewChunks: settings.previewChunks, previewRows: settings.previewRows,
         trimUnquoted: Boolean(settings.trimUnquoted),
-        preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+        escapeMode: this.dialect.escapeMode,
+        preserveQuotedEmpty: this.dialect.preserveQuotedEmpty,
         encodingOverride: overrides.encoding ?? null,
         delimiterOverride: overrides.delimiter ?? null,
       });
     }
   }
 
-  readUrl(url, overrides = {}) {
-    if (this.worker && this.readId > 0 && (!this.isReadComplete || this.isIndexedMode)) {
+  readUrl(url, overrides = {}, { originalUrl = null, updateLocation = false } = {}) {
+    if (this.worker && !this._pendingRemote && this.readId > 0 && !this.isReadComplete && !this.isIndexedMode) {
       this.postToWorker('abort', {});
     }
-    const currentReadId = ++this.readId;
-    this.handle = null;
-    this.file = null;
-    this.isIndexedMode = false;
-    this._indexedDf = null;
-    this._localLoadMode = 'auto';
-    this._forceReadOnly = null;
-    this._loadingEditUpgrade = false;
-    this._showIndexedToast = false;
-    this._readProgressText = null;
-    this.remoteUrl = url;
-    if (!this.remoteMeta || this.remoteMeta.url !== url) {
-      const name = deriveRemoteFileName(url);
-      this.remoteMeta = {
-        url,
-        originalUrl: url,
-        name,
-        size: null,
-        lastModified: null,
-        mode: null,
-        truncated: false,
-        bytesTransferred: 0,
-      };
-      this._suggestedFileName = name;
-    }
-    this.isFirstChunkLoaded = false;
-    this.isReadComplete = false;
-    this.viewOnly = false;
-    this._dialectModified = false;
-    this._hasHeaderModified = false;
-    this._headerEvaluated = false;
-    this._eolSeen = false;
-    this._resetPartialLoadState();
+    const currentReadId = this._nextReadId();
+    const resolvedOriginal = originalUrl || (this.remoteMeta?.url === url ? this.remoteMeta.originalUrl : null) || url;
+    const initialName = (this.remoteMeta?.url === url && this.remoteMeta.name) ? this.remoteMeta.name : deriveRemoteFileName(url);
+    const keepExtra = overrides.keepExtra !== undefined ? overrides.keepExtra : this._pendingDialectKeep;
+    this._pendingDialectKeep = null;
     const defaults = CsvHandle.getDefaultDialect();
-    const initialEncoding = overrides.encoding ? String(overrides.encoding).toLowerCase() : 'utf-8';
-    const initialSep = overrides.delimiter ? normalizeDelimiter(overrides.delimiter) : ',';
-    this._applyDialect({
-      ...defaults,
-      encoding: initialEncoding,
-      delimiter: initialSep,
-      hasBom: false,
-    }, false);
-    const footerCenter = this.doc?.getElementById?.('footer-center');
-    if (footerCenter) footerCenter.textContent = 'Connecting...';
+    const escapeMode = normalizeEscapeMode(overrides.escapeMode ?? keepExtra?.escapeMode ?? defaults.escapeMode);
+    const preserveQuotedEmpty = Boolean(overrides.preserveQuotedEmpty ?? keepExtra?.preserveQuotedEmpty ?? defaults.preserveQuotedEmpty);
+    this._pendingRemote = {
+      readId: currentReadId,
+      url,
+      meta: this._createRemoteMeta(url, resolvedOriginal, initialName),
+      updateLocation: Boolean(updateLocation),
+      overrides: { ...overrides, escapeMode, preserveQuotedEmpty, keepExtra },
+    };
+    this._pendingProgressText = 'Connecting...';
+    this._setFooterProgress('Connecting...');
 
     this.postToWorker('read_url', {
       readId: currentReadId,
@@ -1312,7 +1240,8 @@ export class CsvHandle {
       previewChunks: settings.previewChunks,
       previewRows: settings.previewRows,
       trimUnquoted: Boolean(settings.trimUnquoted),
-      preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+      escapeMode,
+      preserveQuotedEmpty,
       encodingOverride: overrides.encoding ?? null,
       delimiterOverride: overrides.delimiter ?? null,
     });
@@ -1338,10 +1267,10 @@ export class CsvHandle {
     input.click?.();
   }
 
-  async _withPicker(method, onPicked, onFallback, extraOptions = null) {
+  async _withPicker(method, onPicked, onFallback, extraOptions = null, { notifyCompat = true, errorTitle } = {}) {
     const win = this.win;
     if (typeof win?.[method] !== 'function') {
-      showBrowserCompatibilityNotice();
+      if (notifyCompat) showBrowserCompatibilityNotice();
       return onFallback();
     }
     let picked;
@@ -1349,15 +1278,16 @@ export class CsvHandle {
       const opts = extraOptions ? { ...CsvHandle.pickerOptions, ...extraOptions } : CsvHandle.pickerOptions;
       picked = await win[method](opts);
     } catch (err) {
-      if (err?.name === 'AbortError') return;
-      showBrowserCompatibilityNotice();
+      if (err?.name === 'AbortError') return false;
+      if (notifyCompat) showBrowserCompatibilityNotice();
       return onFallback();
     }
     try {
       return await onPicked(picked);
     } catch (err) {
       console.error('An unexpected error occurred:', err);
-      Notification.error(err?.message || 'An unexpected file operation error occurred.');
+      Notification.error(err?.message || 'An unexpected file operation error occurred.', errorTitle);
+      return false;
     }
   }
 
@@ -1387,52 +1317,48 @@ export class CsvHandle {
 
   reparse(overrides = {}, force = false) {
     if (this._warnIfSaving()) return;
-    if (this.handle === null && this.file === null && !this.remoteUrl) {
+    if (!this.hasFile) {
       return Notification.quick('No file to re-parse.');
     }
     const preservedMode = this._localLoadMode;
     const current = this.getEditableDialect();
     const useAuto = Boolean(overrides.autoDetect);
-    const nextEncoding = useAuto ? null : (overrides.encoding !== undefined ? overrides.encoding : current.encoding);
-    const nextDelimiter = useAuto ? null : (overrides.delimiter !== undefined ? overrides.delimiter : current.delimiter);
-    const keepExtra = !useAuto && (this._dialectModified || this._hasHeaderModified)
-      ? {
-          ...(this._dialectModified ? { lineTerminator: current.lineTerminator, fixedWidth: current.fixedWidth, isStrict: current.isStrict } : {}),
-          ...(this._hasHeaderModified ? { hasHeader: current.hasHeader } : {}),
-        }
-      : null;
+    const encoding = useAuto ? null : (overrides.encoding !== undefined ? overrides.encoding : current.encoding);
+    const delimiter = useAuto ? null : (overrides.delimiter !== undefined ? overrides.delimiter : current.delimiter);
+    const escapeMode = useAuto ? undefined : (overrides.escapeMode !== undefined ? normalizeEscapeMode(overrides.escapeMode) : current.escapeMode);
+    const preserveQuotedEmpty = useAuto ? undefined : (overrides.preserveQuotedEmpty !== undefined ? Boolean(overrides.preserveQuotedEmpty) : current.preserveQuotedEmpty);
+    const baseKeep = useAuto ? null : this._captureUserDialectOverrides().keepExtra;
+    const hasExplicitEscape = !useAuto && overrides.escapeMode !== undefined;
+    const hasExplicitPreserve = !useAuto && overrides.preserveQuotedEmpty !== undefined;
+    const keepExtra = useAuto ? null : (
+      (baseKeep || hasExplicitEscape || hasExplicitPreserve)
+        ? {
+            ...baseKeep,
+            ...(hasExplicitEscape ? { escapeMode } : {}),
+            ...(hasExplicitPreserve ? { preserveQuotedEmpty } : {}),
+          }
+        : null
+    );
+    const dialectOverrides = {
+      encoding,
+      delimiter,
+      ...(escapeMode !== undefined ? { escapeMode } : {}),
+      ...(preserveQuotedEmpty !== undefined ? { preserveQuotedEmpty } : {}),
+    };
 
     return this.confirmIfUnsaved(async () => {
-      try {
-        if (this.handle !== null) {
-          const file = await this.handle.getFile();
-          if (!file) return;
-          this._pendingDialectKeep = keepExtra;
-          if (preservedMode === 'indexed') {
-            this.readIndexed(file, { encoding: nextEncoding, delimiter: nextDelimiter });
-          } else {
-            this.read(file, { localMode: preservedMode, encoding: nextEncoding, delimiter: nextDelimiter });
-          }
-          return;
-        }
-        if (this.file !== null) {
-          this._pendingDialectKeep = keepExtra;
-          if (preservedMode === 'indexed') {
-            this.readIndexed(this.file, { encoding: nextEncoding, delimiter: nextDelimiter });
-          } else {
-            const effectiveMode = this.remoteUrl ? 'full' : preservedMode;
-            this.read(this.file, { localMode: effectiveMode, encoding: nextEncoding, delimiter: nextDelimiter });
-          }
-          return;
-        }
-        if (this.remoteUrl) {
-          this._pendingDialectKeep = keepExtra;
-          this.readUrl(this.remoteUrl, { encoding: nextEncoding, delimiter: nextDelimiter });
-        }
-      } catch (err) {
-        this._pendingDialectKeep = null;
-        console.error('Failed to re-parse file:', err);
-        Notification.error(err?.message || 'Could not re-parse file.');
+      if (this.handle !== null || this.file !== null) {
+        const mode = preservedMode === 'indexed' ? 'indexed' : (this.remoteUrl ? 'full' : preservedMode);
+        await this._reopenLocal({
+          mode,
+          dialectOverrides,
+          keepExtra,
+          errorMsg: 'Could not re-parse file.',
+        });
+        return;
+      }
+      if (this.remoteUrl) {
+        this.readUrl(this.remoteUrl, { ...dialectOverrides, keepExtra });
       }
     }, force);
   }
@@ -1445,7 +1371,7 @@ export class CsvHandle {
     return new Promise((resolve, reject) => {
       this._writeWaiter = { writeId, resolve, reject };
       try {
-        this.writeWorker.postMessage({ cmd, data });
+        this.worker.postMessage({ cmd, data });
       } catch (err) {
         this._writeWaiter = null;
         reject(err);
@@ -1458,17 +1384,32 @@ export class CsvHandle {
       this._writeWaiter = null;
     }
     try {
-      this.writeWorker?.postMessage({ cmd: 'write_abort', data: { writeId } });
+      this.worker?.postMessage({ cmd: 'write_abort', data: { writeId } });
     } catch {}
+  }
+
+  _buildWriteDialect(saveOptions = {}) {
+    return this.getEffectiveDialect(saveOptions);
+  }
+
+  _warnEncodingFallback(requestedEncoding, sample) {
+    const charHint = sample ? ` ("${sample}")` : '';
+    Notification.warning(
+      `Some characters${charHint} cannot be represented in ${formatEncodingLabel(requestedEncoding)}. Saved as UTF-8 instead.`,
+      'Encoding Fallback',
+      4500
+    );
   }
 
   async _runChunkedWritePass(matrix, dialect, onEncodedChunk, { preferBinaryUtf8 = true, onProgress = null } = {}) {
     const totalRows = matrix.length;
     const totalChunks = Math.max(1, Math.ceil(totalRows / WRITE_CHUNK_ROWS));
+    const useWorker = Boolean(this._canWorkerWrite && this.worker);
+    const writeId = useWorker ? ++this._writeId : 0;
+    let localWriter = null;
 
-    if (this.writeWorker) {
-      const writeId = ++this._writeId;
-      try {
+    try {
+      if (useWorker) {
         const initRes = await this._postToWriteWorker(writeId, 'write_init', {
           writeId,
           dialect,
@@ -1477,88 +1418,46 @@ export class CsvHandle {
         if (initRes?.cmd === 'write_error') {
           throw new Error(initRes.message || 'Write worker initialization failed');
         }
+      } else {
+        localWriter = new CsvChunkWriter(dialect, { preferBinaryUtf8 });
+      }
 
-        let lastRes = null;
-        for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-          const start = chunkIndex * WRITE_CHUNK_ROWS;
-          const end = Math.min(totalRows, start + WRITE_CHUNK_ROWS);
-          const rows = totalRows > 0 ? matrix.slice(start, end) : [];
-          const isFirst = chunkIndex === 0;
-          const isLast = chunkIndex === totalChunks - 1;
-          const res = await this._postToWriteWorker(writeId, 'write_chunk', {
-            writeId,
-            chunkIndex,
-            rows,
-            isFirst,
-            isLast,
-          });
-          if (res?.cmd === 'write_fallback') {
-            return {
-              needsRestart: true,
-              unrepresentableSample: res.unrepresentableSample,
-            };
-          }
-          if (res?.cmd === 'write_error') {
-            throw new Error(res.message || 'Failed to serialize CSV chunk');
-          }
-          await onEncodedChunk(res.payload, { chunkIndex, isFirst, isLast });
-          lastRes = res;
-          if (totalChunks > 1) {
-            onProgress?.((chunkIndex + 1) / totalChunks);
-          }
+      let lastRes = null;
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        const start = chunkIndex * WRITE_CHUNK_ROWS;
+        const rows = totalRows > 0 ? matrix.slice(start, Math.min(totalRows, start + WRITE_CHUNK_ROWS)) : [];
+        const isFirst = chunkIndex === 0;
+        const isLast = chunkIndex === totalChunks - 1;
+        const res = useWorker
+          ? await this._postToWriteWorker(writeId, 'write_chunk', { writeId, chunkIndex, rows, isFirst, isLast })
+          : localWriter.encodeChunk(rows, { isFirst, isLast });
+
+        if (res?.cmd === 'write_fallback' || res?.needsRestart) {
+          return { needsRestart: true, unrepresentableSample: res.unrepresentableSample };
         }
-
-        return {
-          needsRestart: false,
-          appliedEncoding: lastRes?.appliedEncoding || dialect.encoding,
-          appliedHasBom: Boolean(lastRes?.appliedHasBom),
-          fallbackUsed: Boolean(lastRes?.fallbackUsed),
-          unrepresentableSample: lastRes?.unrepresentableSample,
-        };
-      } catch (err) {
-        this._abortWriteWorker(writeId);
-        throw err;
+        if (res?.cmd === 'write_error') {
+          throw new Error(res.message || 'Failed to serialize CSV chunk');
+        }
+        await onEncodedChunk(res.payload, { chunkIndex, isFirst, isLast });
+        lastRes = res;
+        if (totalChunks > 1) onProgress?.((chunkIndex + 1) / totalChunks);
       }
+
+      return {
+        needsRestart: false,
+        appliedEncoding: lastRes?.appliedEncoding || dialect.encoding,
+        appliedHasBom: Boolean(lastRes?.appliedHasBom),
+        fallbackUsed: Boolean(lastRes?.fallbackUsed),
+        unrepresentableSample: lastRes?.unrepresentableSample,
+      };
+    } catch (err) {
+      if (useWorker) this._abortWriteWorker(writeId);
+      throw err;
     }
-
-    // Headless / no-Worker fallback using the identical CsvChunkWriter logic
-    const writer = new CsvChunkWriter(dialect, { preferBinaryUtf8 });
-    let lastRes = null;
-    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-      const start = chunkIndex * WRITE_CHUNK_ROWS;
-      const end = Math.min(totalRows, start + WRITE_CHUNK_ROWS);
-      const rows = totalRows > 0 ? matrix.slice(start, end) : [];
-      const isFirst = chunkIndex === 0;
-      const isLast = chunkIndex === totalChunks - 1;
-      const res = writer.encodeChunk(rows, { isFirst, isLast });
-      if (res.needsRestart) {
-        return {
-          needsRestart: true,
-          unrepresentableSample: res.unrepresentableSample,
-        };
-      }
-      await onEncodedChunk(res.payload, { chunkIndex, isFirst, isLast });
-      lastRes = res;
-      if (totalChunks > 1) {
-        onProgress?.((chunkIndex + 1) / totalChunks);
-      }
-    }
-
-    return {
-      needsRestart: false,
-      appliedEncoding: lastRes?.appliedEncoding || dialect.encoding,
-      appliedHasBom: Boolean(lastRes?.appliedHasBom),
-      fallbackUsed: Boolean(lastRes?.fallbackUsed),
-      unrepresentableSample: lastRes?.unrepresentableSample,
-    };
   }
 
   async _streamWriteToSink(matrix, saveOptions, { writeChunk, resetSink, preferBinaryUtf8 = true, onProgress = null }) {
-    const baseDialect = this.getEffectiveDialect(saveOptions);
-    const dialect = {
-      ...baseDialect,
-      preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
-    };
+    const dialect = this._buildWriteDialect(saveOptions);
     let result = await this._runChunkedWritePass(matrix, dialect, writeChunk, { preferBinaryUtf8, onProgress });
     let fallbackSample = result.unrepresentableSample;
     let fallbackUsed = Boolean(result.fallbackUsed);
@@ -1566,25 +1465,30 @@ export class CsvHandle {
     if (result.needsRestart) {
       await resetSink?.();
       fallbackUsed = true;
-      const utf8Dialect = { ...dialect, encoding: 'utf-8', hasBom: false };
-      result = await this._runChunkedWritePass(matrix, utf8Dialect, writeChunk, { preferBinaryUtf8, onProgress });
-    }
-
-    if (fallbackUsed) {
-      const charHint = fallbackSample ? ` ("${fallbackSample}")` : '';
-      Notification.warning(
-        `Some characters${charHint} cannot be represented in ${formatEncodingLabel(dialect.encoding)}. Saved as UTF-8 instead.`,
-        'Encoding Fallback',
-        4500
+      result = await this._runChunkedWritePass(
+        matrix,
+        { ...dialect, encoding: 'utf-8', hasBom: false },
+        writeChunk,
+        { preferBinaryUtf8, onProgress }
       );
     }
 
-    const appliedDialect = {
-      ...dialect,
-      encoding: result.appliedEncoding,
-      hasBom: result.appliedHasBom,
+    if (fallbackUsed) this._warnEncodingFallback(dialect.encoding, fallbackSample);
+
+    return {
+      appliedDialect: { ...dialect, encoding: result.appliedEncoding, hasBom: result.appliedHasBom },
+      fallbackUsed,
     };
-    return { appliedDialect, fallbackUsed };
+  }
+
+  _encodeSingleChunkSync(matrix, saveOptions = {}) {
+    const dialect = this._buildWriteDialect(saveOptions);
+    const res = new CsvChunkWriter(dialect, { preferBinaryUtf8: false }).encodeChunk(matrix, { isFirst: true, isLast: true });
+    if (res.fallbackUsed) this._warnEncodingFallback(dialect.encoding, res.unrepresentableSample);
+    return {
+      payload: res.payload,
+      appliedDialect: { ...dialect, encoding: res.appliedEncoding, hasBom: res.appliedHasBom },
+    };
   }
 
   _beginSavingState(sheet) {
@@ -1600,9 +1504,8 @@ export class CsvHandle {
   _updateSaveProgress(sheet, ratio) {
     const pct = Math.min(99, Math.max(1, Math.round(ratio * 100)));
     this._saveProgressText = `Saving ${pct}%...`;
-    const footerCenter = this.doc?.getElementById?.('footer-center');
-    if (footerCenter) footerCenter.textContent = this._saveProgressText;
-    sheet?.updateFooter?.();
+    if (sheet?.updateFooter) sheet.updateFooter();
+    else this._setFooterProgress(this._saveProgressText);
   }
 
   _endSavingState(sheet) {
@@ -1616,28 +1519,60 @@ export class CsvHandle {
     dom.fileInfoPane?.refresh?.();
   }
 
-  _encodeForSave(matrix, saveOptions = {}) {
-    const dialect = this.getEffectiveDialect(saveOptions);
-    const serialized = CsvHandle.serializeMatrix(matrix, dialect);
-    const encoded = TextCodec.encode(serialized, dialect.encoding, dialect.hasBom);
-    if (encoded.fallbackUsed) {
-      const charHint = encoded.unrepresentableSample ? ` ("${encoded.unrepresentableSample}")` : '';
-      Notification.warning(
-        `Some characters${charHint} cannot be represented in ${formatEncodingLabel(dialect.encoding)}. Saved as UTF-8 instead.`,
-        'Encoding Fallback',
-        4500
-      );
+  async _writeToFileHandle(targetHandle, sheet, matrix, saveOptions = {}, onWritten = null) {
+    let writableStream = null;
+    const preferBinaryUtf8 = Boolean(
+      this._canWorkerWrite &&
+      this.worker &&
+      typeof FileSystemFileHandle !== 'undefined' &&
+      targetHandle instanceof FileSystemFileHandle
+    );
+
+    this._beginSavingState(sheet);
+    try {
+      const res = await this._streamWriteToSink(matrix, saveOptions, {
+        preferBinaryUtf8,
+        onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
+        writeChunk: async (payload) => {
+          if (!writableStream) writableStream = await targetHandle.createWritable();
+          await writableStream.write(payload);
+        },
+        resetSink: async () => {
+          if (writableStream) {
+            try { await writableStream.abort?.(); } catch {}
+            writableStream = null;
+          }
+        },
+      });
+      if (!writableStream) writableStream = await targetHandle.createWritable();
+      await writableStream.close();
+      writableStream = null;
+      if (onWritten) await onWritten(res);
+      return res;
+    } catch (err) {
+      if (writableStream) {
+        try { await writableStream.abort?.(); } catch {}
+      }
+      throw err;
+    } finally {
+      this._endSavingState(sheet);
     }
-    const appliedDialect = {
-      ...dialect,
-      encoding: encoded.encoding,
-      hasBom: encoded.hasBom,
-    };
-    return {
-      payload: encoded.textPayload !== null ? encoded.textPayload : encoded.bytes,
-      encoded,
-      appliedDialect,
-    };
+  }
+
+  async _writeToBlobParts(sheet, matrix, saveOptions = {}) {
+    const parts = [];
+    this._beginSavingState(sheet);
+    try {
+      const res = await this._streamWriteToSink(matrix, saveOptions, {
+        preferBinaryUtf8: true,
+        onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
+        writeChunk: async (payload) => { parts.push(payload); },
+        resetSink: async () => { parts.length = 0; },
+      });
+      return { parts, ...res };
+    } finally {
+      this._endSavingState(sheet);
+    }
   }
 
   async saveAs(options = {}) {
@@ -1666,61 +1601,30 @@ export class CsvHandle {
     }
     if (!sheet) return;
 
-    let writableStream = null;
-    const preferBinaryUtf8 = Boolean(
-      this.writeWorker &&
-      typeof FileSystemFileHandle !== 'undefined' &&
-      targetHandle instanceof FileSystemFileHandle
-    );
-
-    this._beginSavingState(sheet);
     try {
-      const { appliedDialect } = await this._streamWriteToSink(sheet.df.data, options, {
-        preferBinaryUtf8,
-        onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
-        writeChunk: async (payload) => {
-          if (!writableStream) {
-            writableStream = await targetHandle.createWritable();
-          }
-          await writableStream.write(payload);
-        },
-        resetSink: async () => {
-          if (writableStream) {
-            try { await writableStream.abort?.(); } catch {}
-            writableStream = null;
-          }
-        },
-      });
-      if (!writableStream) {
-        writableStream = await targetHandle.createWritable();
-      }
-      await writableStream.close();
-      writableStream = null;
-      this.handle = targetHandle;
-      this._clearRemoteState();
-      this._resetPartialLoadState();
-      this._cleanRemoteQueryParam();
-      this._applyDialect(appliedDialect, false);
-      this.file = await targetHandle.getFile();
-      if ((this.file?.size ? this.file.size / 1_000_000 : 0) > Number(settings.editMaxFileSize)) {
-        this._localLoadMode = 'full';
-      }
-      if (this.doc) this.doc.title = this.file.name;
-      sheet.df.isSaved = true;
-      this._isSampleLoad = false;
-      this._recordActiveRecent({
-        isPartial: false,
-        cols: sheet.df.width,
-        rows: sheet.df.height,
+      await this._writeToFileHandle(targetHandle, sheet, sheet.df.data, options, async ({ appliedDialect }) => {
+        this.handle = targetHandle;
+        this._clearRemoteState();
+        this._resetPartialLoadState();
+        this._cleanRemoteQueryParam();
+        this._parseDialectDirty = false;
+        this._applyDialect(appliedDialect, false);
+        this.file = await targetHandle.getFile();
+        if ((this.file?.size ? this.file.size / 1_000_000 : 0) > Number(settings.editMaxFileSize)) {
+          this._localLoadMode = 'full';
+        }
+        if (this.doc) this.doc.title = this.file.name;
+        sheet.df.isSaved = true;
+        this._isSampleLoad = false;
+        this._recordActiveRecent({
+          isPartial: false,
+          cols: sheet.df.width,
+          rows: sheet.df.height,
+        });
       });
     } catch (err) {
-      if (writableStream) {
-        try { await writableStream.abort?.(); } catch {}
-      }
       console.error('Error saving file:', err);
-      Notification.confirm(err);
-    } finally {
-      this._endSavingState(sheet);
+      Notification.error(err?.message || String(err), 'Save Failed');
     }
   }
 
@@ -1735,6 +1639,7 @@ export class CsvHandle {
     const finishDownload = (outBlob, appliedDialect) => {
       const outName = filename || this.file?.name || this._suggestedFileName || 'export.csv';
       downloadBlob(outBlob, outName, doc);
+      if (markSaved) this._parseDialectDirty = false;
       if (appliedDialect) this._applyDialect(appliedDialect, false);
       if (markSaved) {
         sheet.df.isSaved = true;
@@ -1743,24 +1648,14 @@ export class CsvHandle {
       Notification.quick(markSaved ? `File saved as ${outName}` : `Exported ${outName}`);
     };
 
-    if (!blob && this.writeWorker) {
+    if (!blob && this._canWorkerWrite && this.worker) {
       return (async () => {
-        const parts = [];
-        this._beginSavingState(sheet);
         try {
-          const { appliedDialect } = await this._streamWriteToSink(sheet.df.data, saveOptions, {
-            preferBinaryUtf8: true,
-            onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
-            writeChunk: async (payload) => { parts.push(payload); },
-            resetSink: async () => { parts.length = 0; },
-          });
-          const outBlob = new Blob(parts, { type: `text/csv;charset=${appliedDialect.encoding};` });
-          finishDownload(outBlob, appliedDialect);
+          const { parts, appliedDialect } = await this._writeToBlobParts(sheet, sheet.df.data, saveOptions);
+          finishDownload(new Blob(parts, { type: `text/csv;charset=${appliedDialect.encoding};` }), appliedDialect);
         } catch (err) {
           console.error('Error downloading file:', err);
-          Notification.confirm(err);
-        } finally {
-          this._endSavingState(sheet);
+          Notification.error(err?.message || String(err), 'Save Failed');
         }
       })();
     }
@@ -1768,25 +1663,15 @@ export class CsvHandle {
     try {
       let appliedDialect = null;
       if (!blob) {
-        const res = this._encodeForSave(sheet.df.data, saveOptions);
+        const res = this._encodeSingleChunkSync(sheet.df.data, saveOptions);
         appliedDialect = res.appliedDialect;
         blob = new Blob([res.payload], { type: `text/csv;charset=${appliedDialect.encoding};` });
       }
       finishDownload(blob, appliedDialect);
     } catch (err) {
       console.error('Error downloading file:', err);
-      Notification.confirm(err);
+      Notification.error(err?.message || String(err), 'Save Failed');
     }
-  }
-
-  static formatData(format, rows, pretty = true, hasHeader = Boolean(getSheet()?.hasHeader ?? getSheet()?.df?.hasHeader)) {
-    if (format === 'csv') return CsvHandle.serializeMatrix(rows);
-    const preserveQuotedEmpty = Boolean(settings.preserveQuotedEmpty);
-    const s = new CsvSerializer(format === 'tsv' ? { delimiter: '\t', preserveQuotedEmpty } : { preserveQuotedEmpty });
-    if (format === 'json') return s.serializeJson(rows, { pretty, hasHeader });
-    if (format === 'md') return s.serializeMarkdown(rows, { hasHeader });
-    if (format === 'html') return s.serializeHtml(rows, { hasHeader });
-    return s.serialize(rows);
   }
 
   _getBaseFilename(fallback = 'export', includeSuggested = false) {
@@ -1800,9 +1685,21 @@ export class CsvHandle {
     if (!sheet?.df) return Notification.quick('No active data to export.');
     this._commitActiveEdit(sheet);
     const { ext, mime } = EXPORT_FORMATS[format] || EXPORT_FORMATS.csv;
-    const content = CsvHandle.formatData(format, sheet.df.data, pretty);
-    const blob = new Blob([content], { type: `${mime};charset=utf-8` });
-    this.exportDownload(blob, `${this._getBaseFilename()}.${ext}`);
+    const dialect = this.getEditableDialect();
+    try {
+      const content = CsvSerializer.format(format, sheet.df.data, {
+        pretty,
+        hasHeader: Boolean(sheet.hasHeader ?? sheet.df.hasHeader),
+        preserveQuotedEmpty: Boolean(dialect.preserveQuotedEmpty),
+        csvDialect: format === 'csv' ? dialect : undefined,
+      });
+      const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+      this.exportDownload(blob, `${this._getBaseFilename()}.${ext}`);
+    } catch (err) {
+      console.error('Error exporting file:', err);
+      Notification.error(err?.message || String(err), 'Export Failed');
+      return false;
+    }
   }
 
   exportJson(pretty = true) { this._exportAs('json', pretty); }
@@ -1833,9 +1730,12 @@ export class CsvHandle {
     const rows = this.buildFilteredMatrix(sheet, rowIndices);
     if (rows.length === 0) return false;
 
+    const BC = this.win?.BroadcastChannel ?? globalThis.BroadcastChannel;
+    if (typeof BC !== 'function') return false;
+
     const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
-      type: 'nanocell:load-extracted',
+      type: 'nanocell:extract-payload',
       token,
       rows,
       hasHeader: Boolean(sheet.hasHeader),
@@ -1843,15 +1743,11 @@ export class CsvHandle {
       title: this._buildFilteredFilename(),
     };
 
-    const BC = this.win?.BroadcastChannel ?? globalThis.BroadcastChannel;
-    const rawOrigin = this.win?.location?.origin;
-    const targetOrigin = rawOrigin && rawOrigin !== 'null' ? rawOrigin : '*';
     let delivered = false;
-    let channel = null;
+    let channel = new BC('nanocell-extract');
     let popupWarnTimer = null;
 
     const cleanup = (deferClose = false) => {
-      this.win?.removeEventListener?.('message', onWindowMessage);
       clearTimeout(timeoutId);
       clearTimeout(popupWarnTimer);
       if (channel) {
@@ -1862,51 +1758,30 @@ export class CsvHandle {
       }
     };
 
-    if (typeof BC === 'function') {
-      channel = new BC('nanocell-extract');
-      channel.onmessage = (event) => {
-        const msg = event?.data;
-        if (delivered || !msg || msg.type !== 'nanocell:extract-claim' || msg.token !== token) return;
-        delivered = true;
-        try {
-          channel.postMessage({ ...payload, type: 'nanocell:extract-payload' });
-        } catch (err) {
-          console.error('Failed to broadcast extracted data:', err);
-        }
-        cleanup(true);
-      };
-    }
-
-    let child = null;
-    const onWindowMessage = (event) => {
-      if (delivered || !child || event.source !== child || event.data?.type !== 'nanocell:ready') return;
-      if (targetOrigin !== '*' && event.origin && event.origin !== targetOrigin) return;
+    channel.onmessage = (event) => {
+      const msg = event?.data;
+      if (delivered || !msg || msg.type !== 'nanocell:extract-claim' || msg.token !== token) return;
       delivered = true;
-      cleanup();
       try {
-        child.postMessage(payload, targetOrigin);
+        channel.postMessage(payload);
       } catch (err) {
-        console.error('Failed to send extracted data to new window:', err);
+        console.error('Failed to broadcast extracted data:', err);
       }
+      cleanup(true);
     };
-    const timeoutId = setTimeout(cleanup, 30000);
-    this.win?.addEventListener?.('message', onWindowMessage);
 
-    child = this.win?.open?.(`/app/#extract=${token}`, '_blank') ?? null;
+    const timeoutId = setTimeout(cleanup, 30000);
+    const child = this.win?.open?.(`/app/#extract=${token}`, '_blank') ?? null;
     if (!child) {
-      const warnPopupBlocked = () => Notification.warning(
-        'Popup was blocked by your browser. Allow popups for this site, or use Export CSV / Keep Matching.',
-        'Extract to New Sheet',
-        4500
-      );
-      if (!channel) {
-        cleanup();
-        warnPopupBlocked();
-        return false;
-      }
       // In embedded webviews and standalone PWAs, window.open() may open a tab asynchronously while returning null.
       popupWarnTimer = setTimeout(() => {
-        if (!delivered) warnPopupBlocked();
+        if (!delivered) {
+          Notification.warning(
+            'Popup was blocked by your browser. Allow popups for this site, or use Export CSV / Keep Matching.',
+            'Extract to New Sheet',
+            4500
+          );
+        }
       }, 1000);
     }
     return true;
@@ -1916,28 +1791,20 @@ export class CsvHandle {
     if (!Array.isArray(rows) || rows.length === 0) return false;
     const sheet = getSheet();
     if (!sheet) return false;
-    this._rollbackState = null;
-    this._recentEntryId = null;
-    this._isSampleLoad = false;
-    this._clearRemoteState();
-    this._resetPartialLoadState();
-    this.handle = null;
-    this.file = null;
-    this.viewOnly = false;
-    this.isIndexedMode = false;
-    this._indexedDf = null;
-    this._localLoadMode = 'auto';
-    this._forceReadOnly = null;
-    this.isFirstChunkLoaded = true;
-    this.isReadComplete = true;
-    this._suggestedFileName = title || 'filtered.csv';
+    this._pendingRemote = null;
+    this._pendingProgressText = null;
+    Object.assign(this, SESSION_DEFAULTS, {
+      isFirstChunkLoaded: true,
+      isReadComplete: true,
+      _suggestedFileName: title || 'filtered.csv',
+      _hasHeaderModified: true,
+      _headerEvaluated: true,
+    });
     if (this.doc) this.doc.title = this._suggestedFileName;
     const baseDialect = dialect ? { ...CsvHandle.getDefaultDialect(), ...dialect } : CsvHandle.getDefaultDialect();
-    this._hasHeaderModified = true;
-    this._headerEvaluated = true;
     this._applyDialect({ ...baseDialect, hasHeader: Boolean(hasHeader) }, Boolean(dialect));
     const df = new Dataframe(rows, { hasHeader: Boolean(hasHeader) });
-    sheet.loadDataframe(df, { viewOnly: false, indexedReadOnly: false, readOnly: false, isLoading: false });
+    sheet.loadDataframe(df, { viewOnly: false, readOnly: false, isLoading: false });
     sheet.df.isSaved = false;
     sheet.refresh();
     const dataRows = Math.max(0, df.height - (hasHeader ? 1 : 0));
@@ -1953,77 +1820,31 @@ export class CsvHandle {
     if (rows.length === 0) return false;
 
     const filename = this._buildFilteredFilename();
-    const downloadFallback = async () => {
-      const parts = [];
-      this._beginSavingState(sheet);
-      try {
-        const { appliedDialect } = await this._streamWriteToSink(rows, {}, {
-          preferBinaryUtf8: true,
-          onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
-          writeChunk: async (payload) => { parts.push(payload); },
-          resetSink: async () => { parts.length = 0; },
-        });
-        const blob = new Blob(parts, { type: `text/csv;charset=${appliedDialect.encoding};` });
-        this.exportDownload(blob, filename, { markSaved: false });
-        return true;
-      } catch (err) {
-        console.error('Error exporting filtered CSV:', err);
-        Notification.confirm(err);
-        return false;
-      } finally {
-        this._endSavingState(sheet);
-      }
-    };
-
-    if (typeof this.win?.showSaveFilePicker === 'function') {
-      let picked;
-      try {
-        picked = await this.win.showSaveFilePicker({ ...CsvHandle.pickerOptions, suggestedName: filename });
-      } catch (err) {
-        if (err?.name === 'AbortError') return false;
-        return await downloadFallback();
-      }
-      let writable = null;
-      const preferBinaryUtf8 = Boolean(
-        this.writeWorker &&
-        typeof FileSystemFileHandle !== 'undefined' &&
-        picked instanceof FileSystemFileHandle
-      );
-      this._beginSavingState(sheet);
-      try {
-        await this._streamWriteToSink(rows, {}, {
-          preferBinaryUtf8,
-          onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
-          writeChunk: async (payload) => {
-            if (!writable) writable = await picked.createWritable();
-            await writable.write(payload);
-          },
-          resetSink: async () => {
-            if (writable) {
-              try { await writable.abort?.(); } catch {}
-              writable = null;
-            }
-          },
-        });
-        if (!writable) writable = await picked.createWritable();
-        await writable.close();
-        writable = null;
+    return this._withPicker(
+      'showSaveFilePicker',
+      async (picked) => {
+        await this._writeToFileHandle(picked, sheet, rows, {});
         Notification.quick(
           `Exported ${formatThousands(rowIndices.length)} filtered row${rowIndices.length === 1 ? '' : 's'} to ${picked.name || filename}`,
           3000,
           'success'
         );
         return true;
-      } catch (err) {
-        if (writable) { try { await writable.abort?.(); } catch {} }
-        console.error('Error exporting filtered CSV:', err);
-        Notification.confirm(err);
-        return false;
-      } finally {
-        this._endSavingState(sheet);
-      }
-    }
-    return await downloadFallback();
+      },
+      async () => {
+        try {
+          const { parts, appliedDialect } = await this._writeToBlobParts(sheet, rows, {});
+          this.exportDownload(new Blob(parts, { type: `text/csv;charset=${appliedDialect.encoding};` }), filename, { markSaved: false });
+          return true;
+        } catch (err) {
+          console.error('Error exporting filtered CSV:', err);
+          Notification.error(err?.message || String(err), 'Export Failed');
+          return false;
+        }
+      },
+      { suggestedName: filename },
+      { notifyCompat: false, errorTitle: 'Export Failed' }
+    );
   }
 
   async shareFile(format = 'csv') {
@@ -2037,31 +1858,22 @@ export class CsvHandle {
 
     let payloadParts;
     let textContent = '';
-    if (format === 'csv') {
-      if (this.writeWorker) {
-        const parts = [];
-        this._beginSavingState(sheet);
-        try {
-          await this._streamWriteToSink(sheet.df.data, {}, {
-            preferBinaryUtf8: true,
-            onProgress: (ratio) => this._updateSaveProgress(sheet, ratio),
-            writeChunk: async (chunk) => { parts.push(chunk); },
-            resetSink: async () => { parts.length = 0; },
-          });
-        } finally {
-          this._endSavingState(sheet);
-        }
+    try {
+      if (format === 'csv') {
+        const { parts } = await this._writeToBlobParts(sheet, sheet.df.data, {});
         payloadParts = parts;
       } else {
-        const res = this._encodeForSave(sheet.df.data);
-        payloadParts = [res.payload];
-        textContent = typeof res.payload === 'string'
-          ? res.payload
-          : CsvHandle.serializeMatrix(sheet.df.data, res.appliedDialect);
+        textContent = CsvSerializer.format(format, sheet.df.data, {
+          pretty: true,
+          hasHeader: Boolean(sheet.hasHeader ?? sheet.df.hasHeader),
+          preserveQuotedEmpty: Boolean(this.getEditableDialect().preserveQuotedEmpty),
+        });
+        payloadParts = [textContent];
       }
-    } else {
-      textContent = CsvHandle.formatData(format, sheet.df.data);
-      payloadParts = [textContent];
+    } catch (err) {
+      console.error('Error sharing file:', err);
+      Notification.error(err?.message || String(err), 'Share Failed');
+      return false;
     }
 
     if (typeof nav?.share === 'function') {
@@ -2084,75 +1896,5 @@ export class CsvHandle {
     const blob = new Blob(payloadParts, { type: `${mimeType};charset=utf-8` });
     this.exportDownload(blob, filename);
     return true;
-  }
-
-  async _copyFormatted(message, format) {
-    const sheet = getSheet();
-    if (!sheet) return;
-    if (sheet.df?.isIndexed) {
-      const range = sheet.getOrderedRange();
-      if (!sheet.df.hasCachedRange(range.ymin, range.ymax)) {
-        Notification.warning(
-          'Selection spans uncached rows in Large File Read-Only mode. Copy visible rows or click the lock icon to load in Edit mode.',
-          'Copy'
-        );
-        return;
-      }
-    }
-    const forStructuredFormat = format === 'json' || format === 'md';
-    const { matrix, hasHeader } = sheet.getCopyMatrix({ forStructuredFormat });
-    const text = CsvHandle.formatData(format, matrix, true, hasHeader);
-    const html = format === 'html' ? text : '';
-    if (await copyToClipboard(text, html)) {
-      Notification.quick(message);
-    } else if (globalThis.navigator?.clipboard?.writeText) {
-      Notification.quick('Clipboard copy not permitted by browser');
-    }
-  }
-
-  async copyTsv() { return this._copyFormatted('Copied selection as TSV', 'tsv'); }
-  async copyCsv() { return this._copyFormatted('Copied selection as CSV', 'csv'); }
-  async copyHtml() { return this._copyFormatted('Copied selection as HTML table', 'html'); }
-  async copyMarkdown() { return this._copyFormatted('Copied selection as Markdown table', 'md'); }
-  async copyJson() { return this._copyFormatted('Copied selection as JSON to clipboard', 'json'); }
-
-  async copyDistinct() {
-    const sheet = getSheet();
-    if (!sheet) return;
-    if (sheet.isIndexedReadOnly) {
-      sheet.warnIfLocked('Copy Distinct');
-      return;
-    }
-    const result = sheet.getDistinctSelectionValues();
-    if (result.exceeded === 'cells') {
-      return Notification.warning(
-        `Selection has ${formatThousands(result.scannedCells)} cells (max ${formatThousands(result.limit)} for Copy Distinct Values).`,
-        'Selection Too Large'
-      );
-    }
-    if (result.exceeded === 'distinct') {
-      return Notification.warning(
-        `Selection exceeds the maximum of ${formatThousands(result.limit)} distinct values.`,
-        'Too Many Distinct Values'
-      );
-    }
-    const text = result.values.join('\n');
-    if (await copyToClipboard(text)) {
-      const count = result.values.length;
-      Notification.quick(`Copied ${formatThousands(count)} distinct value${count === 1 ? '' : 's'} to clipboard`);
-    } else if (globalThis.navigator?.clipboard?.writeText) {
-      Notification.quick('Clipboard copy not permitted by browser');
-    }
-  }
-
-  static serializeMatrix(matrix, dialectOverride) {
-    const d = dialectOverride || CsvHandle.getDefaultDialect();
-    return new CsvSerializer({
-      delimiter: d.delimiter,
-      lineTerminator: d.lineTerminator,
-      isStrict: d.isStrict,
-      fixedWidth: d.fixedWidth,
-      preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty)
-    }).serialize(matrix);
   }
 }

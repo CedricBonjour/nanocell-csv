@@ -4,7 +4,8 @@
  * macro editor, and three-tier validation preview.
  */
 
-import { getSheet, settings, formatShortcut } from './state.js';
+import { getSheet, isPreserveQuotedEmpty, settings } from './state.js';
+import { formatShortcut } from './platform.js';
 import { defineEl, escapeHtml, clamp } from './utils.js';
 import './Glyph.js';
 import './Control.js';
@@ -15,15 +16,15 @@ import {
   DEFAULT_MACROS,
   formatRuleLabel,
   formatRuleDescription,
-} from '../core/catalog.js';
+} from '../core/catalog.ts';
 import {
   DataValidator,
   VALIDATION_RULES,
   VALIDATION_RULE_MAP,
   NON_VISUAL_ONLY_RE,
   summarizePrecisionLoss,
-} from '../core/DataValidator.js';
-import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.js';
+} from '../core/DataValidator.ts';
+import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.ts';
 
 const ITEM_HEIGHT = 44;
 
@@ -48,7 +49,7 @@ function getValidationOptions(extra) {
   const base = {
     commaReplacement: settings.commaReplacement,
     booleanFormat: settings.booleanFormat,
-    preserveQuotedEmpty: Boolean(settings.preserveQuotedEmpty),
+    preserveQuotedEmpty: isPreserveQuotedEmpty(),
   };
   return extra ? { ...base, ...extra } : base;
 }
@@ -141,11 +142,11 @@ export class MacroPane extends SideDrawerPane {
           </div>
           <div class="macro-field">
             <label class="drawer-label" for="macro-desc-input">Description</label>
-            <textarea id="macro-desc-input" class="macro-input macro-textarea" rows="2" placeholder="Macro description"></textarea>
+            <textarea id="macro-desc-input" class="macro-input macro-textarea" rows="4" placeholder="Macro description"></textarea>
           </div>
           <div class="drawer-section-header">
             <span class="drawer-label">Steps</span>
-            <ui-button icon="add" size="sm" class="macro-add-step-btn">Add Step</ui-button>
+            <ui-glyph icon="add" class="macro-add-step-btn" title="Add step"></ui-glyph>
           </div>
           <div class="validation-columns-view macro-steps-list"></div>
         </div>
@@ -801,7 +802,7 @@ export class MacroPane extends SideDrawerPane {
 
   formatValue(value) {
     if (!value) return '<em>empty</em>';
-    if (value === QUOTED_EMPTY_CELL && settings.preserveQuotedEmpty) {
+    if (value === QUOTED_EMPTY_CELL && isPreserveQuotedEmpty()) {
       return '<span class="empty-string-badge">empty string</span>';
     }
     if (NON_VISUAL_ONLY_RE.test(value)) {
@@ -883,7 +884,7 @@ export class MacroPane extends SideDrawerPane {
     const steps = Array.isArray(macro.steps) ? macro.steps : [];
 
     if (steps.length === 0) {
-      this.stepsList.innerHTML = `<div class="empty-state">No steps yet. Click "Add Step" to add a single-step macro.</div>`;
+      this.stepsList.innerHTML = `<div class="empty-state">No steps yet. Click "+" to add a single-step macro.</div>`;
       return;
     }
 

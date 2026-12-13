@@ -5,7 +5,7 @@
 /* 1. Typography & Root Tokens */
 @font-face {
   font-family: "DM Mono";
-  src: url("fonts/DMMono-Regular.ttf") format("truetype");
+  src: url("fonts/DMMono-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -13,7 +13,7 @@
 
 @font-face {
   font-family: "DM Mono";
-  src: url("fonts/DMMono-Medium.ttf") format("truetype");
+  src: url("fonts/DMMono-Medium.woff2") format("woff2");
   font-weight: 500;
   font-style: normal;
   font-display: swap;
@@ -21,7 +21,7 @@
 
 @font-face {
   font-family: "inconsolata";
-  src: url("fonts/Inconsolata-Regular.ttf") format("truetype");
+  src: url("fonts/Inconsolata-Regular.woff2") format("woff2");
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -29,7 +29,7 @@
 
 @font-face {
   font-family: "inconsolata";
-  src: url("fonts/Inconsolata-Bold.ttf") format("truetype");
+  src: url("fonts/Inconsolata-Bold.woff2") format("woff2");
   font-weight: bold;
   font-style: normal;
   font-display: swap;
@@ -821,7 +821,7 @@ ui-list {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  width: 140px;
+  width: 176px;
   padding: 2px;
 }
 
@@ -840,7 +840,9 @@ ui-num[size="sm"] {
 ui-num > span,
 ui-list > span {
   flex: 1;
+  min-width: 0;
   text-align: center;
+  white-space: nowrap;
 }
 
 ui-list > span {
@@ -1422,15 +1424,6 @@ ui-cmenu {
   padding: 2px 6px;
 }
 
-.cmd-palette-footer {
-  display: flex;
-  justify-content: space-around;
-  padding: 8px 16px;
-  border-top: 1px solid var(--border);
-  color: var(--grey);
-  background-color: var(--bg1);
-}
-
 .shortcut-hints kbd {
   padding: 1px 4px;
   margin: 0 2px;
@@ -1783,27 +1776,114 @@ ui-input:has([aria-invalid="true"]) .ctrl-badge {
   color: var(--txt-soft);
 }
 
+.settings-subhead,
+.file-info-subhead {
+  background-color: color-mix(in srgb, var(--bg1) 55%, var(--bg2));
+  border-bottom: 1px solid var(--border);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--grey);
+}
+
+.settings-subhead {
+  padding: 6px 16px 5px;
+  font-size: 10.5px;
+}
+
 .setting-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 12px 16px;
-  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--border);
   cursor: pointer;
 }
 
 .setting-row:last-child { border-bottom: none; }
 
-.setting-row:focus-within {
-  background-color: var(--bg2);
-  border-left-color: var(--active);
+.setting-row:hover {
+  background-color: color-mix(in srgb, var(--bg2) 55%, transparent);
 }
 
 .setting-label {
   width: 360px;
   max-width: 65%;
   text-align: left;
+}
+
+.setting-help-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: rgba(0, 0, 0, 0.45);
+}
+
+.setting-help-popup {
+  width: min(460px, 100%);
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: left;
+  white-space: normal;
+}
+
+.setting-help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-help-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--txt);
+}
+
+.setting-help-desc,
+.setting-help-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--txt-soft);
+}
+
+.setting-help-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.setting-help-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.45px;
+  color: var(--grey);
+}
+
+.setting-help-example {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background-color: var(--bg2);
+  border: 1px solid var(--border);
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--txt);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
 }
 
 ui-button[disabled],
@@ -2175,6 +2255,11 @@ ui-tabs[disabled] {
   overflow: hidden;
 }
 
+.file-info-subhead {
+  padding: 6px 12px 5px;
+  font-size: 10px;
+}
+
 .file-info-row {
   display: flex;
   align-items: center;
@@ -2212,7 +2297,7 @@ ui-tabs[disabled] {
 
 .file-info-row ui-list,
 .file-info-row ui-num {
-  width: 152px;
+  width: 168px;
   height: 28px;
   flex-shrink: 0;
 }
@@ -2474,7 +2559,7 @@ ui-about {
   margin-bottom: 12px;
 }
 
-.about-brand svg {
+.about-brand img {
   width: 2em;
   height: 2em;
   flex: 0 0 auto;
@@ -2512,33 +2597,6 @@ ui-about {
   display: inline-flex;
 }
 
-.about-reset-panel {
-  max-width: 480px;
-  width: 90vw;
-  background-color: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-
-.about-reset-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.about-reset-warning {
-  margin: 0;
-  color: var(--txt-soft);
-  line-height: 1.45;
-  white-space: normal;
-}
-
 .about-reset-checklist {
   display: flex;
   flex-direction: column;
@@ -2570,15 +2628,7 @@ ui-about {
   overflow-wrap: break-word;
 }
 
-.about-reset-actions {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-/* Remote URL & Error Fallback Dialogs */
+/* Modal Dialog Cards (Remote URL, Error Fallback, Large File & Reset) */
 .remote-dialog-wrap {
   display: flex;
   justify-content: center;
@@ -2591,7 +2641,7 @@ ui-about {
 
 .remote-dialog-panel {
   max-width: 520px;
-  width: 100%;
+  width: min(520px, calc(100vw - 48px));
   background-color: var(--bg2);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2704,22 +2754,6 @@ ui-about {
 
 .large-load-details p {
   margin: 6px 0 2px;
-}
-
-.large-load-checkbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--txt-soft);
-  cursor: pointer;
-  user-select: none;
-  margin-top: 2px;
-}
-
-.large-load-checkbox input[type="checkbox"] {
-  accent-color: var(--active);
-  cursor: pointer;
 }
 
 .sheet td > div.cell-loading {

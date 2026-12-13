@@ -2,8 +2,8 @@
  * @file test/Dataframe.test.ts
  * Tests for Dataframe streaming row ingestion, lock state handling, and view-only support.
  */
-import { Dataframe, QUOTED_EMPTY_CELL, displayCellValue } from '../app/core/Dataframe.js';
-import { evaluateFilters } from '../app/core/DataFilter.js';
+import { Dataframe, QUOTED_EMPTY_CELL, displayCellValue } from '../app/core/Dataframe.ts';
+import { evaluateFilters } from '../app/core/DataFilter.ts';
 
 interface TestResult {
   passed: number;
@@ -380,6 +380,19 @@ export function runDataframeTests(): TestResult {
       ['header', 'a', 'b', QUOTED_EMPTY_CELL, ''],
       'Ascending sort places non-empty values first, and keeps empty / QUOTED_EMPTY_CELL rows at the bottom'
     );
+
+    const mixed = () => new Dataframe([['val'], ['10'], ['Apple'], ['2'], ['']]);
+    const beforeDf = mixed();
+    beforeDf.sort(0, { ascending: true, hasHeader: true, numberSort: 'before' });
+    assertSeries(beforeDf.data.map(r => r[0]), ['val', '2', '10', 'Apple', ''], 'numberSort=before sorts numbers numerically before text');
+
+    const afterDf = mixed();
+    afterDf.sort(0, { ascending: true, hasHeader: true, numberSort: 'after' });
+    assertSeries(afterDf.data.map(r => r[0]), ['val', 'Apple', '2', '10', ''], 'numberSort=after sorts numbers numerically after text');
+
+    const asTextDf = mixed();
+    asTextDf.sort(0, { ascending: true, hasHeader: true, numberSort: 'as_text' });
+    assertSeries(asTextDf.data.map(r => r[0]), ['val', '10', '2', 'Apple', ''], 'numberSort=as_text sorts numbers lexicographically as text');
   });
 
   test('QUOTED_EMPTY_CELL: Find, replaceAll, and evaluateFilters do not match raw \\0 byte on non-empty queries', () => {

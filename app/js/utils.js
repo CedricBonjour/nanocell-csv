@@ -4,10 +4,30 @@
  * Pure leaf module with zero internal dependencies.
  */
 
+import { escapeHtml } from '../core/catalog.ts';
+export { escapeHtml };
+
 // --- Custom Element & DOM Utilities ---
 
 export function defineEl(tag, cls) {
   if (!customElements.get(tag)) customElements.define(tag, cls);
+}
+
+const _shadowSheetCache = new Map();
+export function applyShadowStyles(shadowRoot, cssList) {
+  if (typeof CSSStyleSheet === 'function' && 'replaceSync' in CSSStyleSheet.prototype && 'adoptedStyleSheets' in shadowRoot) {
+    shadowRoot.adoptedStyleSheets = cssList.map((css) => {
+      let sheet = _shadowSheetCache.get(css);
+      if (!sheet) {
+        sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        _shadowSheetCache.set(css, sheet);
+      }
+      return sheet;
+    });
+    return true;
+  }
+  return false;
 }
 
 export function isInputElement(el) {
@@ -121,18 +141,24 @@ export function bindOverlayKeys(
   return handle;
 }
 
-// --- String, Formatting & Escaping Utilities ---
+export const ModalCoordinator = {
+  active: null,
+  onOpen: null,
+  onClose: null,
+  activate(modal) {
+    const prev = this.active;
+    this.active = modal;
+    if (prev && prev !== modal) prev.close();
+    this.onOpen?.(modal);
+  },
+  deactivate(modal) {
+    if (this.active !== modal) return;
+    this.active = null;
+    this.onClose?.(modal);
+  },
+};
 
-export function escapeHtml(text) {
-  if (typeof text !== 'string') text = String(text ?? '');
-  if (!/[&<>"']/.test(text)) return text;
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
+// --- String, Formatting & Escaping Utilities ---
 
 export function formatCellHtml(value, showSpaceDots = false) {
   let html = String(value ?? '')
@@ -153,6 +179,23 @@ export function formatThousands(value) {
 
 export function getTodayIsoDate(now = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+export function formatTimestamp(ts, fallback = '') {
+  if (!ts) return fallback;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return fallback;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+export function extractHost(rawUrl) {
+  if (!rawUrl) return '';
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
 }
 
 export function fuzzyScore(query, text) {
@@ -412,8 +455,8 @@ export function buildNanoCellLink(remoteUrl, origin = 'https://www.nanocell-csv.
   return `${baseOrigin}/app/?link=${encodeURIComponent(remoteUrl)}`;
 }
 
-export function formatCompactBytes(bytes) {
-  if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes))) return '';
+export function formatCompactBytes(bytes, { exact = false } = {}) {
+  if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes))) return exact ? '—' : '';
   const n = Number(bytes);
   if (n < 1024) return `${n} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
@@ -423,5 +466,6 @@ export function formatCompactBytes(bytes) {
     val /= 1024;
     idx++;
   }
+  if (exact) return `${val.toFixed(2)} ${units[idx]} (${n.toLocaleString('en-US')} B)`;
   return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
 }

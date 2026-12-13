@@ -6,8 +6,9 @@
  * single-step undoable Keep Matching / Delete Matching row actions.
  */
 
-import { dom, getSheet, getCsvHandle, formatShortcut } from './state.js';
-import { defineEl, formatThousands, clamp, isImeComposing } from './utils.js';
+import { dom, getSheet, getCsvHandle } from './state.js';
+import { formatShortcut } from './platform.js';
+import { defineEl, formatThousands, clamp } from './utils.js';
 import { Glyph } from './Glyph.js';
 import { ListInput, UiButton } from './Control.js';
 import { Notification } from './Notification.js';
@@ -20,11 +21,10 @@ import {
   computeNumberHints,
   computeDateHints,
   evaluateFilters,
-} from '../core/DataFilter.js';
-import { isIsoDate } from '../core/catalog.js';
+} from '../core/DataFilter.ts';
+import { isIsoDate } from '../core/catalog.ts';
 
 const INPUT_DEBOUNCE_MS = 140;
-const isCtrlQ = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toUpperCase() === 'Q';
 
 function isRuleUntouchedDraft(rule) {
   if (!rule || rule.kind === 'blank' || rule.op === 'valid' || rule.op === 'invalid') return false;
@@ -111,15 +111,6 @@ export class FilterPane extends SideDrawerPane {
     this.keepBtn.addEventListener('click', () => this.keepMatchingRows());
     this.deleteBtn.addEventListener('click', () => this.deleteMatchingRows());
 
-    this.addEventListener('keydown', (e) => {
-      if (isImeComposing(e)) return;
-      if (isCtrlQ(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.close();
-      }
-    });
-
     this.updateHeader({ title: 'Filter', showBack: false, showBadge: false });
     this._renderRulesList();
     this._syncChrome();
@@ -167,20 +158,9 @@ export class FilterPane extends SideDrawerPane {
   _canOpen() {
     const sheet = getSheet();
     if (!sheet) return false;
-    if (sheet.viewOnly) {
-      Notification.warning('Filter is not available in Fast Preview mode.', 'Filter');
-      return false;
-    }
-    if (sheet.isIndexedReadOnly) {
-      Notification.warning('Filtering requires loading the full file into memory. Click the lock icon to load in Edit mode.', 'Filter');
-      return false;
-    }
-    if (sheet.isLoading) {
-      Notification.warning('File is still loading. Please wait until loading finishes.', 'Filter');
-      return false;
-    }
-    if (sheet.isSaving) {
-      Notification.warning('File is currently saving. Please wait until saving finishes.', 'Filter');
+    const blockMsg = sheet.lockInfo?.filterMessage;
+    if (blockMsg) {
+      Notification.warning(blockMsg, 'Filter');
       return false;
     }
     if (sheet.isEditing) sheet.commitEdit();

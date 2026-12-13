@@ -6,13 +6,16 @@
 
 import {
   THEMES,
+  THEME_BG1,
   ENCODING_OPTIONS,
   DELIMITER_OPTIONS,
+  ESCAPE_MODE_OPTIONS,
+  NUMBER_SORT_OPTIONS,
   EOL_OPTIONS,
   COMMA_REPLACEMENTS,
   BOOLEAN_FORMATS,
   DEFAULT_MACROS,
-} from '../core/catalog.js';
+} from '../core/catalog.ts';
 
 let activeSheet = null;
 let activeCsvHandle = null;
@@ -21,6 +24,9 @@ export function getSheet() { return activeSheet; }
 export function setSheet(sheet) { activeSheet = sheet; }
 export function getCsvHandle() { return activeCsvHandle; }
 export function setCsvHandle(handle) { activeCsvHandle = handle; }
+export function isPreserveQuotedEmpty() {
+  return Boolean(activeCsvHandle?.getEditableDialect?.()?.preserveQuotedEmpty ?? settings.preserveQuotedEmpty);
+}
 
 /**
  * Registry of boot-time DOM singletons (panes, palette, footer, scrollers...).
@@ -43,19 +49,20 @@ export const dom = {};
  * @property {boolean} highlightNonCompliant
  * @property {string} encoding
  * @property {string} delimiter
+ * @property {string} escapeMode
+ * @property {boolean} preserveQuotedEmpty
  * @property {string} lineTerminator
  * @property {boolean} hasBom
+ * @property {boolean} allowNewlinesOnSave
  * @property {number} fixedWidthSize
- * @property {boolean} strictSave
  * @property {boolean} forceDefaultSave
  * @property {boolean} readOnlyOnOpen
  * @property {boolean} trim
  * @property {boolean} trimUnquoted
- * @property {boolean} preserveQuotedEmpty
  * @property {number} editMaxFileSize
  * @property {number} previewChunks
  * @property {number} previewRows
- * @property {boolean} sortNumbersFirst
+ * @property {string} sortNumbers
  * @property {boolean} copyPasteHtml
  * @property {boolean} copyIncludeHeaders
  * @property {string} commaReplacement
@@ -66,7 +73,6 @@ export const dom = {};
 
 /** @type {AppSettings} */
 const settings = {};
-globalThis.settings = settings;
 
 function cloneArrayValue(arr) {
   return arr.map(item =>
@@ -92,16 +98,6 @@ function coerceSettingValue(val, defaultVal) {
   if (typeof defaultVal === 'boolean') return val === true || val === 'true';
   return val;
 }
-
-const THEME_BG1_FALLBACKS = {
-  nord: '#242933',
-  light: '#e7e7e7',
-  slate: '#f1f5f9',
-  dark: '#111111',
-  solarized: '#eee8d5',
-  night: '#0d0d0d',
-  dracula: '#21222c',
-};
 
 export class Setting {
   constructor(def) {
@@ -138,7 +134,7 @@ export class Setting {
 
   static init() {
     for (const def of Setting.list) {
-      if (!def.title) new Setting(def);
+      if (def.key) new Setting(def);
     }
     Setting.setTheme();
   }
@@ -152,7 +148,7 @@ export class Setting {
       const computedBg = typeof globalThis.getComputedStyle === 'function' && doc.documentElement
         ? globalThis.getComputedStyle(doc.documentElement).getPropertyValue('--bg1').trim()
         : '';
-      const themeColor = computedBg || THEME_BG1_FALLBACKS[activeTheme] || THEME_BG1_FALLBACKS.nord;
+      const themeColor = computedBg || THEME_BG1[activeTheme] || THEME_BG1.nord;
       let meta = doc.querySelector?.('meta[name="theme-color"]');
       if (!meta && doc.head && typeof doc.createElement === 'function') {
         meta = doc.createElement('meta');
@@ -183,7 +179,7 @@ const refreshSheetAndFileInfo = () => { getSheet()?.refresh(); refreshFileInfo()
 const refreshMacroPane = () => dom.macroPane?.refreshFromSettings();
 
 Setting.list = [
-  { title: 'Appearance' },
+  { title: 'Appearance & Workspace' },
   { key: 'theme', defaultValue: 'nord', name: 'Theme', list: [...THEMES], onChange: Setting.setTheme },
   { key: 'font', defaultValue: 13, name: 'Font Size', min: 7, max: 24, onChange: (fontSize) => {
     globalThis.document?.body?.style?.setProperty('--app-font-size', `${fontSize}px`);
@@ -211,39 +207,42 @@ Setting.list = [
   { key: 'shortcutHints', defaultValue: true, name: 'Keyboard Shortcut Hints', onChange: (isVisible) => {
     globalThis.document?.body?.classList?.toggle('hide-shortcut-hints', !isVisible);
   } },
-  { key: 'highlightNonCompliant', defaultValue: true, name: 'Warning color on line return, delimiter and double quote values', onChange: () => getSheet()?.reload?.() },
+  { key: 'highlightNonCompliant', defaultValue: true, name: 'Warning color on delimiter, quote, escape, and line return values', onChange: () => getSheet()?.reload?.() },
 
-  { title: 'Save (defaults)' },
-  { key: 'encoding', defaultValue: 'utf-8', name: 'Encoding', list: [...ENCODING_OPTIONS], onChange: refreshFileInfo },
-  { key: 'delimiter', defaultValue: ',', name: 'Delimiter', list: [...DELIMITER_OPTIONS], onChange: refreshSheetAndFileInfo },
-  { key: 'lineTerminator', defaultValue: 'CRLF', name: 'Line ending (EOL)', list: [...EOL_OPTIONS], onChange: refreshFileInfo },
-  { key: 'hasBom', defaultValue: false, name: 'Byte Order Mark (BOM)', onChange: refreshFileInfo },
-  { key: 'fixedWidthSize', defaultValue: 0, name: 'Minimum column size', min: 0, max: 100, onChange: refreshFileInfo },
-  { key: 'strictSave', defaultValue: false, name: 'Save-Strict (error on delimiter, quotes, or line breaks)', onChange: refreshFileInfo },
-  { key: 'forceDefaultSave', defaultValue: false, name: 'Always force save with defaults', onChange: refreshSheetAndFileInfo },
-
-  { title: 'Csv Open' },
-  { key: 'readOnlyOnOpen', defaultValue: false, name: 'Open in read-only mode' },
-  { key: 'trim', defaultValue: false, name: 'Remove empty rows and columns' },
-  { key: 'trimUnquoted', defaultValue: true, name: 'Trim unquoted whitespace' },
+  { title: 'CSV File Defaults' },
+  { subhead: 'Read & Write' },
+  { key: 'encoding', defaultValue: 'utf-8', name: 'Default encoding', list: [...ENCODING_OPTIONS], onChange: refreshFileInfo },
+  { key: 'delimiter', defaultValue: ',', name: 'Default delimiter', list: [...DELIMITER_OPTIONS], onChange: refreshSheetAndFileInfo },
+  { key: 'escapeMode', defaultValue: 'rfc', name: 'Escape character standard', list: [...ESCAPE_MODE_OPTIONS], onChange: refreshSheetAndFileInfo },
   { key: 'preserveQuotedEmpty', defaultValue: false, name: 'Preserve quoted empty strings ("")', onChange: () => {
     dom.macroPane?.syncWithSheet?.();
-    getSheet()?.refresh();
+    refreshSheetAndFileInfo();
   } },
+  { subhead: 'Save Only' },
+  { key: 'lineTerminator', defaultValue: 'CRLF', name: 'Default line ending (EOL)', list: [...EOL_OPTIONS], onChange: refreshFileInfo },
+  { key: 'hasBom', defaultValue: false, name: 'Default Byte Order Mark (BOM)', onChange: refreshFileInfo },
+  { key: 'allowNewlinesOnSave', defaultValue: true, name: 'Authorize line returns in values on save', onChange: refreshFileInfo },
+  { key: 'fixedWidthSize', defaultValue: 0, name: 'Default minimum column size', min: 0, max: 100, onChange: refreshFileInfo },
+  { key: 'forceDefaultSave', defaultValue: false, name: 'Always force CSV File Defaults on Save (Ctrl+S)', onChange: refreshSheetAndFileInfo },
 
-  { title: 'Csv View Only' },
+  { title: 'File Open' },
+  { key: 'readOnlyOnOpen', defaultValue: false, name: 'Open files in read-only mode' },
+  { key: 'trim', defaultValue: false, name: 'Remove empty rows and columns on open' },
+  { key: 'trimUnquoted', defaultValue: false, name: 'Trim unquoted whitespace on parse' },
+
+  { title: 'Large Files' },
   { key: 'editMaxFileSize', defaultValue: 10, name: 'Max editable file size (MB)', min: 1, max: Infinity, stepMode: 'pow2' },
-  { key: 'previewChunks', defaultValue: 8, name: 'Number of chunks loaded', min: 8, stepMode: 'pow2' },
-  { key: 'previewRows', defaultValue: 8, name: 'Number of rows per chunk loaded', min: 8, stepMode: 'pow2' },
+  { key: 'previewChunks', defaultValue: 8, name: 'Number of preview chunks', min: 8, stepMode: 'pow2' },
+  { key: 'previewRows', defaultValue: 8, name: 'Rows per preview chunk', min: 8, stepMode: 'pow2' },
 
   { title: 'Sort' },
-  { key: 'sortNumbersFirst', defaultValue: false, name: 'Numbers are sorted before text' },
+  { key: 'sortNumbers', defaultValue: 'after', name: 'Numbers sorted', list: [...NUMBER_SORT_OPTIONS] },
 
-  { title: 'Copy / Paste' },
+  { title: 'Clipboard' },
   { key: 'copyPasteHtml', defaultValue: false, name: 'Context-aware HTML copy & paste' },
-  { key: 'copyIncludeHeaders', defaultValue: false, name: 'Always include header/title row of selected cells' },
+  { key: 'copyIncludeHeaders', defaultValue: false, name: 'Always include header row of selected cells' },
 
-  { title: 'Macros' },
+  { title: 'Macros & Validation' },
   { key: 'booleanFormat', defaultValue: 'true/false', name: 'Boolean target format', list: [...BOOLEAN_FORMATS], onChange: refreshMacroPane },
   { key: 'commaReplacement', defaultValue: '-', name: 'Text comma replacement character', list: [...COMMA_REPLACEMENTS], onChange: refreshMacroPane },
   { key: 'macros', defaultValue: DEFAULT_MACROS, hidden: true, preserveOnReset: true, onChange: refreshMacroPane },
@@ -255,5 +254,3 @@ Setting.map = new Map(Setting.list.filter(def => def.key).map(def => [def.key, d
 Setting.getDef = (key) => Setting.map.get(key);
 
 export { settings };
-
-export * from './platform.js';

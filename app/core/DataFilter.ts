@@ -5,8 +5,8 @@
  * strict calendar-validated yyyy-mm-dd date bounds, and empty/QA rules.
  */
 
-import { Dataframe, displayCellValue } from './Dataframe.js';
-import { parseCellNumber, parseIsoDateKey, formatYmd } from './catalog.js';
+import { Dataframe, displayCellValue } from './Dataframe.ts';
+import { parseCellNumber, parseIsoDateKey, formatYmd } from './catalog.ts';
 
 export type FilterKind = 'text' | 'number' | 'date' | 'blank';
 

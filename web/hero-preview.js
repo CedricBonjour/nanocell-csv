@@ -1,5 +1,5 @@
 import appStyleCss from '../app/style.css?inline';
-import { formatCellHtml } from '../app/js/utils.js';
+import { formatCellHtml, applyShadowStyles } from '../app/js/utils.js';
 import { Glyph } from '../app/js/Glyph.js';
 import { formatShortcut, env } from '../app/js/platform.js';
 import {
@@ -7,7 +7,7 @@ import {
   ACTION_BAR_SECTIONS,
   buildCommandCatalog,
   classifyCell,
-} from '../app/core/catalog.js';
+} from '../app/core/catalog.ts';
 
 const SAMPLE_APP_URL = '/app/?sample=base-sample.csv';
 const START_ROW = 17; // 1-based CSV row (Charles)
@@ -340,17 +340,19 @@ export function mountHeroPreview(hostEl, frameEl) {
   const { headers, slice, totalRows } = readFallbackTable(hostEl);
   const shadow = hostEl.shadowRoot || hostEl.attachShadow({ mode: 'open' });
 
-  const appStyle = document.createElement('style');
-  appStyle.textContent = appStyleCss;
-
-  const overrideStyle = document.createElement('style');
-  overrideStyle.textContent = PREVIEW_OVERRIDE_CSS;
-
   const shell = document.createElement('div');
   shell.className = 'preview-shell';
   shell.setAttribute('data-theme', 'nord');
 
-  shadow.replaceChildren(appStyle, overrideStyle, shell);
+  if (applyShadowStyles(shadow, [appStyleCss, PREVIEW_OVERRIDE_CSS])) {
+    shadow.replaceChildren(shell);
+  } else {
+    const appStyle = document.createElement('style');
+    appStyle.textContent = appStyleCss;
+    const overrideStyle = document.createElement('style');
+    overrideStyle.textContent = PREVIEW_OVERRIDE_CSS;
+    shadow.replaceChildren(appStyle, overrideStyle, shell);
+  }
   syncFrameTheme(frameEl, shell, 'nord');
 
   const header = buildHeader();

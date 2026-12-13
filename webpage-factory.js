@@ -628,8 +628,7 @@ export function renderSecondaryNav({ active = 'article' } = {}) {
       <span>NanoCell</span>
       <span class="nav-brand-sub">CSV Editor</span>
     </a>
-    <div class="nav-actions">
-      <a class="nav-link" href="/">&larr; Home</a>${articlesLink}
+    <div class="nav-actions">${articlesLink}
       <a class="btn" href="/app/" target="_blank" rel="noopener">Launch Editor &rarr;</a>
     </div>
   </nav>`;

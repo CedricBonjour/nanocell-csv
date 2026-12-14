@@ -277,6 +277,12 @@ const CMENU_ROW_DEFS = [
       { id: 'deleteCol', icon: 'col', title: 'Delete Col', commandId: 'deleteCol' },
     ],
   },
+  {
+    id: 'merge', label: 'Merge', structural: true,
+    actions: [
+      { id: 'mergeCols', icon: 'merge', title: 'Merge Columns', commandId: 'mergeCols' },
+    ],
+  },
 ];
 
 const CMENU_FORMAT_ITEMS = [

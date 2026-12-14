@@ -611,6 +611,32 @@ export class Dataframe {
     );
   }
 
+  mergeCols(startIndex: number, count = 1): boolean {
+    if (this.lock || startIndex < 0 || startIndex >= this.width || count < 2) return false;
+    const actualCount = Math.min(count, this.width - startIndex);
+    if (actualCount < 2) return false;
+    const colsData = Array.from({ length: actualCount }, (_, c) => this._data.map(row => row[startIndex + c] ?? ''));
+    const mergedCol = this._data.map((_, y) => {
+      const parts = colsData.map(col => col[y] ?? '');
+      const joined = parts.map(displayCellValue).join('');
+      return joined === '' && parts.every(v => v === QUOTED_EMPTY_CELL) ? QUOTED_EMPTY_CELL : joined;
+    });
+    this.record(
+      () => {
+        for (let y = 0; y < this.height; y++) {
+          this._data[y].splice(startIndex, actualCount, mergedCol[y] ?? '');
+        }
+      },
+      () => {
+        for (let y = 0; y < this.height; y++) {
+          this._data[y].splice(startIndex, 1, ...colsData.map(col => col[y] ?? ''));
+        }
+      },
+      () => { this.mergeCols(startIndex, actualCount); }
+    );
+    return true;
+  }
+
   deleteRows(startIndex: number, count = 1): string[][] {
     if (this.lock || startIndex < 0 || startIndex >= this.height || count <= 0) return [];
     const actualCount = Math.min(count, this.height - startIndex);

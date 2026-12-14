@@ -36,6 +36,7 @@ const ACTION_HANDLERS = {
   deleteCol: () => getSheet().deleteCols(),
   duplicateRow: () => getSheet().duplicateRows(),
   duplicateCol: () => getSheet().duplicateCols(),
+  mergeCols: () => getSheet().mergeCols(),
   delete: () => getSheet().deleteSelection(),
   settings: () => SettingDialog.show(),
   cycleTheme: () => {

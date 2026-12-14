@@ -485,6 +485,12 @@ export function openContextMenuAt(event) {
     const canDeleteCol = r.xmin < sheet.df.width && sheet.df.width > 1 && colSpan < sheet.df.width;
     if ((isRowHeader || isCell) && canDeleteRow) visibleActions.push('deleteRow');
     if ((isColHeader || isCell) && canDeleteCol) visibleActions.push('deleteCol');
+
+    const isFullColumns = r.ymin === 0 && r.ymax >= Math.max(0, sheet.rowCount - 1);
+    const hasTwoDataCols = Math.min(r.xmax, sheet.df.width - 1) > r.xmin;
+    if ((isColHeader || isCell) && colSpan > 1 && hasTwoDataCols && isFullColumns) {
+      visibleActions.push('mergeCols');
+    }
   }
 
   if (visibleActions.length === 0) {

@@ -22,7 +22,13 @@ You are responsible for ensuring that your use of the Software complies with app
 
 ### III - Contributions & Feedback
 
-Forking the public [GitHub repository](https://github.com/CedricBonjour/nanocell-csv) solely to test bug fixes and submit pull requests back to that repository is expressly permitted. If you submit any code, pull requests, documentation, bug reports, or feature suggestions ("Contributions"), you grant Cedric Bonjour a perpetual, worldwide, irrevocable, non-exclusive, royalty-free, transferable, and sublicensable license to use, reproduce, modify, distribute, and relicense those Contributions under any license terms, including commercial licenses.
+Forking the public [GitHub repository](https://github.com/CedricBonjour/nanocell-csv) solely to test bug fixes and submit pull requests back to that repository is expressly permitted.
+
+If you submit any code, pull requests, assets, documentation, bug reports, or feature suggestions ("Contributions"), you agree that:
+
+- **License Grant:** You grant Cedric Bonjour a perpetual (for the full statutory duration of applicable intellectual property rights), worldwide, irrevocable, non-exclusive, royalty-free, transferable, and sublicensable copyright and patent license to use, reproduce, modify, display, distribute, and relicense your Contributions under any license terms, including commercial licenses. You retain ownership of the copyright in your own Contributions.
+- **Voluntary & No Claim:** All Contributions are voluntary and unpaid. Submitting or having a Contribution merged does not grant you any ownership interest, co-authorship claim over the Software as a whole, equity, royalties, revenue share, or other claim over NanoCell CSV or its commercial licensing or monetization, nor does it create any employment, agency, or partnership relationship. Cedric Bonjour has no obligation to review, accept, merge, maintain, or credit any Contribution.
+- **Originality & Authority:** You represent that each Contribution is your own original creation (or that any third-party material is clearly identified and under a compatible license) and that you have the legal right and authority to grant the license above (including where created in the course of employment).
 
 ### IV - Disclaimer of Warranties
 

@@ -6,7 +6,7 @@
  */
 
 import { type CellValue, normalizeCellValue, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.ts';
-import { ENCODING_OPTIONS, ESCAPE_MODE_OPTIONS, type EscapeMode, escapeHtml } from './catalog.ts';
+import { ENCODING_OPTIONS, ESCAPE_MODE_OPTIONS, type EscapeMode, escapeHtml, MONO_FONT_STACK } from './catalog.ts';
 
 export interface CsvDialect {
   readonly delimiter: string;
@@ -1146,7 +1146,7 @@ export class CsvSerializer {
     }
     sections.push(`<tbody>${bodyRows.join('')}</tbody>`);
 
-    return `<table style="border-collapse:collapse;font-family:monospace;font-size:13px;">${sections.join('')}</table>`;
+    return `<table style="border-collapse:collapse;font-family:${MONO_FONT_STACK};font-size:13px;">${sections.join('')}</table>`;
   }
 
   static format(

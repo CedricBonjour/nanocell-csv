@@ -4,6 +4,7 @@
  * (Currency Column validation, extractCurrency, parseCurrencyNumber, headers, dates, and cell rules).
  */
 import assert from 'node:assert';
+import { COMMA_REPLACEMENTS, FORMAT_MENU_RULES, formatRuleMenuLabel } from '../app/core/catalog.ts';
 import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.ts';
 import {
   BOOLEAN_FORMATS,
@@ -595,6 +596,34 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     dfCurr.undo();
     dfCurr.undo();
     assert.deepStrictEqual(dfCurr.data, initialCurr, 'Currency proposals undo must restore live _data after transpose');
+  });
+
+  test('Format offers text comma replacement after Trim with the current target', () => {
+    const trimIndex = FORMAT_MENU_RULES.findIndex(r => r.id === 'trim_whitespace');
+    const rule = FORMAT_MENU_RULES[trimIndex + 1];
+    assert.strictEqual(rule?.id, 'text_commas');
+    assert.strictEqual(rule.cmdId, 'validateTextCommas');
+    assert.strictEqual(formatRuleMenuLabel(rule), 'Replace Commas (-)');
+    for (const commaReplacement of COMMA_REPLACEMENTS) {
+      assert.strictEqual(formatRuleMenuLabel(rule, { commaReplacement }), `Replace Commas (${commaReplacement})`);
+    }
+  });
+
+  test('Text comma replacement respects cell, range and column scopes and undoes in one step', () => {
+    const data = [['a,b', 'c,d', 'e,f'], ['g,h', 'plain', 'i,j'], ['k,l', 'm,n', 'o,p']];
+    for (const [scope, expected] of [
+      [{ range: { xmin: 1, xmax: 1, ymin: 0, ymax: 0 } }, ['c|d']],
+      [{ range: { xmin: 0, xmax: 1, ymin: 0, ymax: 1 } }, ['a|b', 'c|d', 'g|h']],
+      [{ cols: [0] }, ['g|h', 'k|l']],
+      [{ cols: [0, 2] }, ['g|h', 'i|j', 'k|l', 'o|p']],
+    ] as const) {
+      const df = new Dataframe(data.map(row => [...row]), { hasHeader: true });
+      const { proposals } = DataValidator.runRule(df, 'text_commas', { ...scope, commaReplacement: '|' });
+      DataValidator.applyProposals(df, 'text_commas', proposals);
+      assert.deepStrictEqual(df.data.flat().filter(value => value.includes('|')), expected);
+      df.undo();
+      assert.deepStrictEqual(df.data, data);
+    }
   });
 
   test('ValidationOptions override commaReplacement and preserveQuotedEmpty without mutating module state', () => {

@@ -733,6 +733,7 @@ export function openContextMenuAt(event) {
     formatScope,
     view: 'main',
     booleanFormat: settings.booleanFormat || 'true/false',
+    commaReplacement: settings.commaReplacement,
     actionIcons,
   });
   menu.openAtPoint(event.clientX - 2, event.clientY - 2);

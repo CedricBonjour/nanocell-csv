@@ -356,7 +356,7 @@ export class ContextMenu extends HTMLElement {
 
       const actionsEl = document.createElement('div');
       actionsEl.className = 'cmenu-actions';
-      actionsEl.appendChild(new Glyph(rule.icon, {
+      const glyph = actionsEl.appendChild(new Glyph(rule.icon, {
         cls: 'cmenu-glyph',
         title: label,
         onClick: (e) => { e.stopPropagation(); this.runFormatItem(rule); },
@@ -365,7 +365,7 @@ export class ContextMenu extends HTMLElement {
 
       rowEl.append(labelEl, actionsEl);
       this.formatListEl.appendChild(rowEl);
-      this.formatRows.push({ rule, labelEl });
+      this.formatRows.push({ rule, labelEl, glyph });
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -419,9 +419,10 @@ export class ContextMenu extends HTMLElement {
     this._view = 'format';
     this.backGlyph.hidden = false;
     this.headerTitleEl.textContent = 'Format';
-    const opts = { booleanFormat: this.booleanFormat };
-    for (const { rule, labelEl } of this.formatRows) {
+    const opts = { booleanFormat: this.booleanFormat, commaReplacement: this.commaReplacement };
+    for (const { rule, labelEl, glyph } of this.formatRows) {
       labelEl.textContent = formatRuleMenuLabel(rule, opts);
+      glyph.label = labelEl.textContent;
     }
     this.listEl.hidden = true;
     this.formatListEl.hidden = false;
@@ -474,12 +475,13 @@ export class ContextMenu extends HTMLElement {
     }
   }
 
-  showContext({ header = '', items = [], targetCol = null, targetCols = [], formatScope = null, view = 'main', booleanFormat, actionIcons } = {}) {
+  showContext({ header = '', items = [], targetCol = null, targetCols = [], formatScope = null, view = 'main', booleanFormat, commaReplacement, actionIcons } = {}) {
     this.targetCol = targetCol;
     this.targetCols = Array.isArray(targetCols) ? targetCols : [];
     this.formatScope = formatScope ?? (this.targetCols.length > 0 ? { cols: [...this.targetCols] } : null);
     this._rootHeaderText = header;
     if (booleanFormat !== undefined) this.booleanFormat = booleanFormat;
+    this.commaReplacement = commaReplacement;
     if (actionIcons) {
       for (const [actionId, iconName] of Object.entries(actionIcons)) {
         const entry = this.actionMap.get(actionId);

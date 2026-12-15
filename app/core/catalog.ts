@@ -167,7 +167,7 @@ export const VALIDATION_RULE_DEFS: readonly ValidationRuleMeta[] = [
   { id: 'titlecase', cmdId: 'validateTitleCase', label: 'Format Title Case', description: 'Capitalize the first letter of each word in text cells', icon: 'match_case' },
 ];
 
-const FORMAT_MENU_ORDER = ['dates', 'currency_inline', 'currency_split', 'numbers', 'integers', 'booleans', 'lowercase', 'uppercase', 'trim_whitespace'] as const;
+const FORMAT_MENU_ORDER = ['dates', 'currency_inline', 'currency_split', 'numbers', 'integers', 'booleans', 'lowercase', 'uppercase', 'trim_whitespace', 'text_commas'] as const;
 export const FORMAT_MENU_RULES: readonly ValidationRuleMeta[] = FORMAT_MENU_ORDER
   .map((id) => VALIDATION_RULE_DEFS.find((r) => r.id === id)!)
   .filter(Boolean);
@@ -197,7 +197,9 @@ export const formatRuleLabel = (rule: ValidationRuleMeta, opts?: RuleFormatOptio
   formatRuleField(rule, 'label', opts);
 
 export const formatRuleMenuLabel = (rule: ValidationRuleMeta, opts?: RuleFormatOptions): string =>
-  rule.id === 'booleans' ? `Boolean (${resolveBooleanFormat(opts)})` : (rule.menuLabel || rule.label);
+  rule.id === 'booleans' ? `Boolean (${resolveBooleanFormat(opts)})` :
+  rule.id === 'text_commas' ? `Replace Commas (${opts?.commaReplacement || '-'})` :
+  rule.menuLabel || rule.label;
 
 export const formatRuleDescription = (rule: ValidationRuleMeta, opts?: RuleFormatOptions): string =>
   formatRuleField(rule, 'description', opts);

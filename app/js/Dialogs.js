@@ -368,7 +368,7 @@ export class AboutDialog extends HTMLElement {
   }
 
   renderMain() {
-    const { data, links } = getAppShare();
+    const { data, links, inboxes } = getAppShare();
     this.innerHTML = `
       <div class="about-brand" role="img" aria-label="NanoCell CSV Editor">
         <img src="/logo.svg" alt="" aria-hidden="true" />
@@ -393,10 +393,15 @@ export class AboutDialog extends HTMLElement {
         </div>
         <div id="about-share" class="floating-panel" role="group" aria-label="Share NanoCell" hidden>
           <output></output>
-          <ui-button icon="copy">Copy Link</ui-button>
-          ${env.supportsWebShare ? '<ui-button icon="share">Share via device</ui-button>' : ''}
+          <ui-glyph icon="link" title="Copy Link"></ui-glyph>
+          ${env.supportsWebShare ? '<ui-glyph icon="share" title="Share via device"></ui-glyph>' : ''}
           ${Object.entries(links).map(([label, href]) =>
-            `<ui-button href="${escapeHtml(href)}" target="_blank">${label}</ui-button>`
+            `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">
+              <ui-glyph icon="${label.toLowerCase()}" role="presentation" tabindex="-1"></ui-glyph>
+            </a>`
+          ).join('')}
+          ${Object.keys(inboxes).map(label =>
+            `<ui-glyph icon="${label.toLowerCase()}" title="Copy for ${label}"></ui-glyph>`
           ).join('')}
         </div>
         <ui-button href="${data.url}" target="_blank">www.nanocell-csv.com</ui-button>
@@ -413,7 +418,7 @@ export class AboutDialog extends HTMLElement {
 
     const shareBtn = this.querySelector('[aria-controls="about-share"]');
     const panel = this.querySelector('#about-share');
-    const copyLink = panel.querySelector('[icon="copy"]');
+    const copyLink = panel.querySelector('[icon="link"]');
     const status = panel.querySelector('output');
     const setOpen = (open) => {
       panel.hidden = !open;
@@ -433,10 +438,21 @@ export class AboutDialog extends HTMLElement {
         shareBtn.focus();
       },
     });
-    copyLink.onclick = async () => {
-      const copied = await copyWithFeedback(data.url, '', { warnOnFail: false });
-      status.textContent = copied ? 'Link copied' : 'Clipboard copy blocked';
+    const copy = async (label) => {
+      const text = label ? `${data.text} ${data.url}` : data.url;
+      const copied = await copyWithFeedback(text, '', { warnOnFail: false });
+      if (!copied) {
+        status.textContent = 'Clipboard copy blocked';
+      } else if (label) {
+        status.innerHTML = `Copied. Paste in <a href="${inboxes[label]}" target="_blank" rel="noopener noreferrer">${label}</a>.`;
+      } else {
+        status.textContent = 'Link copied';
+      }
     };
+    copyLink.onclick = () => copy();
+    for (const label of Object.keys(inboxes)) {
+      panel.querySelector(`[icon="${label.toLowerCase()}"]`).onclick = () => copy(label);
+    }
     if (env.supportsWebShare) {
       panel.querySelector('[icon="share"]').onclick = async () => {
         status.textContent = '';

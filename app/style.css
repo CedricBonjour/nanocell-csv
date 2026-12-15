@@ -2599,6 +2599,7 @@ ui-about {
 }
 
 #about-share {
+  --glyph-size: 36px;
   position: absolute;
   bottom: calc(100% + 8px);
   display: flex;
@@ -2609,6 +2610,19 @@ ui-about {
   width: min(280px, 95vw);
   max-height: calc(100dvh - 130px);
   overflow: auto;
+}
+
+#about-share > a {
+  display: flex;
+}
+
+#about-share output a {
+  color: var(--active);
+  text-decoration: underline;
+}
+
+#about-share output a:focus-visible {
+  outline: 1px solid;
 }
 
 #about-share output {

@@ -183,9 +183,16 @@ export function getAppShare() {
     X: `https://twitter.com/intent/tweet?text=${text}&url=${url}`,
     Reddit: `https://www.reddit.com/submit?url=${url}&title=${text}`,
     WhatsApp: `https://wa.me/?text=${message}`,
+    Mastodon: `https://share.joinmastodon.org/#text=${message}`,
+    Bluesky: `https://bsky.app/intent/compose?text=${message}`,
+    Facebook: `https://www.facebook.com/sharer/sharer.php?u=${url}`,
     Email: `mailto:?subject=${encodeURIComponent(data.title)}&body=${message}`,
   };
-  return { data, links };
+  const inboxes = {
+    Instagram: 'https://www.instagram.com/direct/inbox/',
+    TikTok: 'https://www.tiktok.com/messages',
+  };
+  return { data, links, inboxes };
 }
 
 export function createPwaManager(options = {}) {

@@ -9,7 +9,7 @@ import {
   createWriteWorkerHandler,
 } from '../app/js/csvWorker.js';
 import { CsvParser, TextCodec } from '../app/core/Csv.ts';
-import { getSheet, setSheet, setCsvHandle, isPreserveQuotedEmpty } from '../app/js/state.js';
+import { getSheet, setSheet, setCsvHandle, isPreserveQuotedEmpty, getSourceDelimiter } from '../app/js/state.js';
 import { Dataframe, QUOTED_EMPTY_CELL, PREVIEW_GAP_CELL } from '../app/core/Dataframe.ts';
 
 if (typeof globalThis.HTMLElement === 'undefined') {
@@ -1902,6 +1902,70 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     (csvHandle as any)._pendingRemote = { readId: 11, url: 'https://example.test/fail.csv', updateLocation: false };
     csvHandle.onReadError({ readId: 11, url: 'https://example.test/fail.csv', code: 'cors_or_network', message: 'Failed' });
     assertDialectForwarded('onReadError()', 'index_local');
+  });
+
+  await test('sourceDelimiter lifecycle: preserves parsed ";" delimiter when Save delimiter changes, updates on save/reparse, and falls back to editable dialect on unsaved sheets', async () => {
+    const { mockWindow, mockDocument } = createMockTestHarness();
+    const prevHandle = null;
+    const mockSheet: any = {
+      df: new Dataframe([['eur_usd'], ['1,085'], ['1,092']], { hasHeader: true }),
+      hasHeader: true,
+      isEditing: false,
+      refresh() {},
+      setHasHeader(v: boolean) { this.hasHeader = v; this.df.hasHeader = v; },
+      loadDataframe(df: Dataframe) { this.df = df; this.hasHeader = df.hasHeader; },
+    };
+    const prevSheet = getSheet();
+    setSheet(mockSheet);
+    const csvHandle = new CsvHandle({ window: mockWindow, document: mockDocument, worker: null, workerWrites: false });
+    setCsvHandle(csvHandle);
+    try {
+      // 1. Fresh unsaved sheet follows editable dialect (defaults to ',') and updates live when changed to ';'
+      assert.strictEqual(csvHandle.sourceDelimiter, ',');
+      assert.strictEqual(getSourceDelimiter(), ',');
+      csvHandle.updateDialect({ delimiter: ';' });
+      assert.strictEqual(csvHandle.sourceDelimiter, ';');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      // 2. Hydrating a parsed ';' file pins _parsedDelimiter to ';' even if Save delimiter is switched to ',' before formatting
+      csvHandle.file = createTestFile('eur_usd\n1,085\n1,092\n', 'eu.csv');
+      csvHandle._hydrateDialectFromWorker({ sep: ';', encoding: 'utf-8', eol: '\n', hasBom: false }, [['eur_usd'], ['1,085']]);
+      assert.strictEqual(csvHandle.detectedSeparator, ';');
+      assert.strictEqual(csvHandle.sourceDelimiter, ';');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      csvHandle.updateDialect({ delimiter: ',' });
+      assert.strictEqual(csvHandle.detectedSeparator, ',', 'Editable save delimiter switched to comma');
+      assert.strictEqual(csvHandle.sourceDelimiter, ';', 'sourceDelimiter must retain parsed ";" until re-parsed or saved');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      // 3. Re-hydrating after reparse with ',' updates sourceDelimiter to ','
+      csvHandle._hydrateDialectFromWorker({ sep: ',', encoding: 'utf-8', eol: '\n', hasBom: false }, [['eur_usd'], ['1,085']]);
+      assert.strictEqual(csvHandle.sourceDelimiter, ',');
+      assert.strictEqual(getSourceDelimiter(), ',');
+
+      // 4. loadExtractedData with ';' dialect preserves sourceDelimiter === ';'
+      (csvHandle as any).loadExtractedData({
+        rows: [['eur_usd'], ['1,085']],
+        hasHeader: true,
+        dialect: { delimiter: ';' },
+        title: 'extracted.csv',
+      });
+      assert.strictEqual(csvHandle.sourceDelimiter, ';');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      // 5. Saving to disk with ',' dialect updates sourceDelimiter to ','
+      const mockFileHandle = createMockFileHandle('eur_usd\n1,085\n', 'converted.csv');
+      csvHandle.handle = mockFileHandle;
+      csvHandle.updateDialect({ delimiter: ',' });
+      assert.strictEqual(csvHandle.sourceDelimiter, ';', 'Before saving, sourceDelimiter stays ";"');
+      await csvHandle.save();
+      assert.strictEqual(csvHandle.sourceDelimiter, ',', 'After saving as ",", sourceDelimiter updates to ","');
+      assert.strictEqual(getSourceDelimiter(), ',');
+    } finally {
+      setCsvHandle(prevHandle);
+      setSheet(prevSheet);
+    }
   });
 
   return { passed, failed };

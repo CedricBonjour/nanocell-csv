@@ -51,7 +51,6 @@ export interface ValidationProposal {
   readonly hasPrecisionLoss?: boolean;
   readonly isRowDeletion?: boolean;
   readonly isColDeletion?: boolean;
-  readonly deleteLabel?: string;
   dupOfY?: number;
   status?: 'pending' | 'accepted' | 'rejected';
 }
@@ -66,10 +65,16 @@ export interface ValidationRunResult {
   readonly reason?: 'coexistence' | 'ambiguous' | 'no_dates';
 }
 
+export interface NumberParseOptions {
+  readonly commaDecimal?: boolean;
+}
+
 export interface ValidationOptions {
   readonly commaReplacement?: string;
   readonly booleanFormat?: string;
   readonly preserveQuotedEmpty?: boolean;
+  readonly delimiter?: string;
+  readonly commaDecimal?: boolean;
   readonly cols?: readonly number[];
   readonly range?: CellRange;
 }
@@ -94,6 +99,13 @@ function resolveBooleanPair(format?: string): readonly [string, string] {
 }
 
 const TEXT_COMMA_RE = /([^\S\r\n]*),([^\S\r\n]*)/g;
+const LINE_RETURN_RE = /\r\n|[\r\n]/g;
+const DELETION_RULE_IDS: ReadonlySet<string> = new Set([
+  'duplicate_rows',
+  'empty_rows_cols',
+  'comment_rows_hash',
+  'comment_rows_slash',
+]);
 
 function replaceTextCommas(val: string, rep = '-'): string {
   if (!val || isNumeric(val) || !val.includes(',')) return val;
@@ -109,13 +121,11 @@ function replaceTextCommas(val: string, rep = '-'): string {
 }
 
 const RULE_TRANSFORMS: Readonly<Record<string, (val: string, options?: ValidationOptions) => string>> = {
-  numbers: val => formatNumberCell(val),
-  integers: val => formatIntegerCell(val),
   null_literals: val => normalizeNullLiteral(val),
   clean_empty: (val, opts) => cleanEmptyCell(val, Boolean(opts?.preserveQuotedEmpty)),
   trim_whitespace: val => cleanWhitespace(val),
   strip_accents: val => stripAccents(val),
-  line_returns: val => (!isNumeric(val) && /[\r\n]/.test(val)) ? val.replace(/\r\n|[\r\n]/g, '|') : val,
+  line_returns: val => (!isNumeric(val) && (val.includes('\n') || val.includes('\r'))) ? val.replace(LINE_RETURN_RE, '|') : val,
   double_quotes: val => (!isNumeric(val) && val.includes('"')) ? val.replaceAll('"', "'") : val,
   text_commas: (val, opts) => replaceTextCommas(val, opts?.commaReplacement || '-'),
   lowercase: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toLowerCase() : val,
@@ -138,6 +148,8 @@ for (const [tok, iso] of CURRENCY_SYMBOL_ENTRIES) CURRENCY_LOOKUP.set(tok.toLowe
 for (const [tok, iso] of CURRENCY_ALPHA_ENTRIES) CURRENCY_LOOKUP.set(tok.toLowerCase(), iso);
 
 const GENERIC_SYMBOLS = new Set(['$', '¥', '￥']);
+// ISO-4217 currencies with 0 minor units: never default to 3-decimal comma interpretation without explicit evidence
+const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'CLP']);
 
 // Lookbehind-free anchored prefix/suffix regexes for V8 fast-path execution
 const PREFIX_RE = new RegExp(`^([+-]?\\s*)(?:(${CURRENCY_SYMBOL_ALT})|(${CURRENCY_ALPHA_ALT})(?![a-zA-Z]))\\s*`, 'i');
@@ -160,9 +172,59 @@ const US_THOUSANDS_INT_RE = /^[1-9]\d{0,2}(?:,\d{3})+$/;
 const INDIAN_THOUSANDS_INT_RE = /^[1-9]\d?(?:,\d{2})+,\d{3}$/;
 const US_THOUSANDS_COMMA_DEC_RE = /^[1-9]\d{0,2}(?:,\d{3})+,\d{1,2}$/;
 const EU_THOUSANDS_INT_RE = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
+const SINGLE_AMBIGUOUS_DOT_RE = /^[1-9]\d{0,2}\.\d{3}$/;
 const DIGITS_ONLY_RE = /^\d+$/;
 const PLAIN_DEC_DOT_RE = /^\d*\.\d+$/;
 const PLAIN_DEC_COMMA_RE = /^\d*,\d+$/;
+
+type NumberEvidenceKind =
+  | 'comma_decimal'
+  | 'comma_thousands'
+  | 'dot_decimal'
+  | 'ambiguous_comma'
+  | 'neutral';
+
+interface ParsedNumberInfo {
+  readonly normalized: string;
+  readonly kind: NumberEvidenceKind;
+}
+
+interface DetailedCurrencyExtractResult extends CurrencyExtractResult {
+  readonly kind?: NumberEvidenceKind;
+}
+
+interface LocaleEvidence {
+  commaDecimal: number;
+  commaThousands: number;
+  dotDecimal: number;
+}
+
+interface ColumnLocaleStats {
+  readonly total: LocaleEvidence;
+  readonly byCurrency: Map<string, LocaleEvidence>;
+  readonly distinctCurrencies: Set<string>;
+}
+
+function createLocaleEvidence(): LocaleEvidence {
+  return { commaDecimal: 0, commaThousands: 0, dotDecimal: 0 };
+}
+
+function recordEvidenceKind(ev: LocaleEvidence, kind: NumberEvidenceKind): void {
+  if (kind === 'comma_decimal') ev.commaDecimal++;
+  else if (kind === 'comma_thousands') ev.commaThousands++;
+  else if (kind === 'dot_decimal') ev.dotDecimal++;
+}
+
+function isMixedEvidence(ev: LocaleEvidence): boolean {
+  return ev.commaDecimal > 0 && ev.commaThousands > 0;
+}
+
+function resolveEvidence(ev: LocaleEvidence): boolean | null {
+  if (ev.commaDecimal > 0 && ev.commaThousands === 0) return true;
+  if (ev.commaThousands > 0 && ev.commaDecimal === 0) return false;
+  if (ev.commaDecimal === 0 && ev.commaThousands === 0 && ev.dotDecimal > 0) return false;
+  return null;
+}
 
 function stripLeadingZeros(digits: string): string {
   let i = 0;
@@ -177,7 +239,7 @@ export interface CurrencyExtractResult {
   readonly normalized?: string;
 }
 
-export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
+function extractCurrencyDetailed(rawVal: unknown, commaDecimal = false): DetailedCurrencyExtractResult {
   if (rawVal == null) return { iso3: null, remaining: '' };
   const trimmed = String(rawVal).trim();
   if (!trimmed) return { iso3: null, remaining: '' };
@@ -249,15 +311,22 @@ export function extractCurrency(rawVal: unknown): CurrencyExtractResult {
 
   // Only valid if the remaining string after currency extraction is a recognizable number
   if (iso3 !== null) {
-    const normalized = normalizeNumberString(s);
-    if (normalized === null) return { iso3: null, remaining: trimmed };
-    return { iso3, remaining: s, normalized };
+    const parsed = parseNumberDetailed(s, commaDecimal);
+    if (parsed === null) return { iso3: null, remaining: trimmed };
+    return { iso3, remaining: s, normalized: parsed.normalized, kind: parsed.kind };
   }
 
   return { iso3, remaining: s };
 }
 
-export function normalizeNumberString(rawText: string): string | null {
+export function extractCurrency(rawVal: unknown, options?: NumberParseOptions): CurrencyExtractResult {
+  const res = extractCurrencyDetailed(rawVal, Boolean(options?.commaDecimal));
+  return res.normalized !== undefined
+    ? { iso3: res.iso3, remaining: res.remaining, normalized: res.normalized }
+    : { iso3: res.iso3, remaining: res.remaining };
+}
+
+function parseNumberDetailed(rawText: string, commaDecimal = false): ParsedNumberInfo | null {
   if (typeof rawText !== 'string' || !rawText) return null;
   let s = rawText.trim();
   if (!s) return null;
@@ -265,10 +334,16 @@ export function normalizeNumberString(rawText: string): string | null {
 
   // Fast path for already-canonical decimal numbers (e.g. "42", "-123.45", "0.5")
   if (CANONICAL_NUM_RE.test(s)) {
-    if (s.charCodeAt(0) === 45 && ALL_ZEROS_NUM_RE.test(s.slice(1))) {
-      return s.slice(1);
+    const normalized = (s.charCodeAt(0) === 45 && ALL_ZEROS_NUM_RE.test(s.slice(1)))
+      ? s.slice(1)
+      : s;
+    const dotIdx = normalized.indexOf('.');
+    let kind: NumberEvidenceKind = 'neutral';
+    if (dotIdx !== -1) {
+      const unsigned = normalized.charCodeAt(0) === 45 ? normalized.slice(1) : normalized;
+      kind = SINGLE_AMBIGUOUS_DOT_RE.test(unsigned) ? 'neutral' : 'dot_decimal';
     }
-    return s;
+    return { normalized, kind };
   }
 
   // 1. Parse sign and accounting parentheses strictly (reject double/conflicting signs)
@@ -319,6 +394,7 @@ export function normalizeNumberString(rawText: string): string | null {
   const hasSpace = SPACE_GROUP_SEP_RE.test(s);
   const hasApos = APOS_GROUP_SEP_RE.test(s);
   let magnitude: string | null = null;
+  let kind: NumberEvidenceKind = 'neutral';
 
   if (hasSpace || hasApos) {
     if (hasSpace && hasApos) return null;
@@ -328,6 +404,7 @@ export function normalizeNumberString(rawText: string): string | null {
     if (swissSep !== null) {
       if (!intRe.test(s)) return null;
       magnitude = s.replace(stripSepRe, '') + '.00';
+      kind = swissSep === ',' ? 'comma_decimal' : 'dot_decimal';
     } else {
       const firstComma = s.indexOf(',');
       const firstDot = s.indexOf('.');
@@ -339,6 +416,7 @@ export function normalizeNumberString(rawText: string): string | null {
         const fracPart = s.slice(decIdx + 1);
         if (!intRe.test(intPart) || !DIGITS_ONLY_RE.test(fracPart)) return null;
         magnitude = intPart.replace(stripSepRe, '') + '.' + fracPart;
+        kind = s[decIdx] === ',' ? 'comma_decimal' : 'dot_decimal';
       } else {
         if (!intRe.test(s)) return null;
         magnitude = s.replace(stripSepRe, '');
@@ -347,10 +425,13 @@ export function normalizeNumberString(rawText: string): string | null {
   } else if (swissSep !== null) {
     if (DIGITS_ONLY_RE.test(s)) {
       magnitude = stripLeadingZeros(s) + '.00';
+      kind = swissSep === ',' ? 'comma_decimal' : 'dot_decimal';
     } else if (swissSep === '.' && (US_THOUSANDS_INT_RE.test(s) || INDIAN_THOUSANDS_INT_RE.test(s))) {
       magnitude = s.replaceAll(',', '') + '.00';
+      kind = 'comma_thousands';
     } else if (swissSep === ',' && EU_THOUSANDS_INT_RE.test(s)) {
       magnitude = s.replaceAll('.', '') + '.00';
+      kind = 'comma_decimal';
     } else {
       return null;
     }
@@ -364,12 +445,14 @@ export function normalizeNumberString(rawText: string): string | null {
       if (lastDot > lastComma) {
         if (firstDot === lastDot && US_THOUSANDS_DEC_RE.test(s)) {
           magnitude = s.replaceAll(',', '');
+          kind = 'comma_thousands';
         } else {
           return null;
         }
       } else {
         if (firstComma === lastComma && EU_THOUSANDS_DEC_RE.test(s)) {
           magnitude = s.replaceAll('.', '').replace(',', '.');
+          kind = 'comma_decimal';
         } else {
           return null;
         }
@@ -379,16 +462,19 @@ export function normalizeNumberString(rawText: string): string | null {
       if (firstComma === lastComma) {
         const afterLen = s.length - lastComma - 1;
         if (afterLen === 3 && US_THOUSANDS_INT_RE.test(s)) {
-          magnitude = s.replace(',', '');
+          kind = 'ambiguous_comma';
+          magnitude = commaDecimal ? s.replace(',', '.') : s.replace(',', '');
         } else if (PLAIN_DEC_COMMA_RE.test(s)) {
           const before = s.slice(0, lastComma);
           const after = s.slice(lastComma + 1);
           magnitude = (before ? stripLeadingZeros(before) : '0') + '.' + after;
+          kind = 'comma_decimal';
         } else {
           return null;
         }
       } else if (US_THOUSANDS_INT_RE.test(s) || INDIAN_THOUSANDS_INT_RE.test(s)) {
         magnitude = s.replaceAll(',', '');
+        kind = 'comma_thousands';
       } else if (US_THOUSANDS_COMMA_DEC_RE.test(s)) {
         magnitude = s.slice(0, lastComma).replaceAll(',', '') + '.' + s.slice(lastComma + 1);
       } else {
@@ -400,8 +486,10 @@ export function normalizeNumberString(rawText: string): string | null {
         const before = s.slice(0, firstDot);
         const after = s.slice(firstDot + 1);
         magnitude = (before ? stripLeadingZeros(before) : '0') + '.' + after;
+        kind = SINGLE_AMBIGUOUS_DOT_RE.test(s) ? 'neutral' : 'dot_decimal';
       } else if (EU_THOUSANDS_INT_RE.test(s)) {
         magnitude = s.replaceAll('.', '');
+        kind = 'comma_decimal';
       } else {
         return null;
       }
@@ -412,14 +500,19 @@ export function normalizeNumberString(rawText: string): string | null {
   }
 
   if (magnitude === null) return null;
-  if (isNegative && !ALL_ZEROS_NUM_RE.test(magnitude)) {
-    return '-' + magnitude;
-  }
-  return magnitude;
+  const normalized = (isNegative && !ALL_ZEROS_NUM_RE.test(magnitude))
+    ? '-' + magnitude
+    : magnitude;
+  return { normalized, kind };
 }
 
-export function parseCurrencyNumber(rawText: string): string | null {
-  const s = normalizeNumberString(rawText);
+export function normalizeNumberString(rawText: string, options?: NumberParseOptions): string | null {
+  const parsed = parseNumberDetailed(rawText, Boolean(options?.commaDecimal));
+  return parsed ? parsed.normalized : null;
+}
+
+export function parseCurrencyNumber(rawText: string, options?: NumberParseOptions): string | null {
+  const s = normalizeNumberString(rawText, options);
   return s !== null ? roundNumericString(s, 2) : null;
 }
 
@@ -440,19 +533,267 @@ export function summarizePrecisionLoss(proposals: readonly ValidationProposal[])
   return { count, sample };
 }
 
-function evaluateCurrencyCell(raw: string): {
-  readonly iso3: string | null;
-  readonly formatted: string;
-  readonly hasPrecisionLoss: boolean;
-} | null {
-  const { iso3, remaining, normalized: preNormalized } = extractCurrency(raw);
-  const normalized = preNormalized !== undefined ? preNormalized : normalizeNumberString(remaining);
-  if (normalized === null) return null;
-  return {
-    iso3,
-    formatted: roundNumericString(normalized, 2),
-    hasPrecisionLoss: hasExcessDecimals(normalized, 2),
-  };
+function classifyCellEvidence(raw: string, isCurrencyRule: boolean): { readonly kind: NumberEvidenceKind; readonly iso3: string | null } | null {
+  // Fast O(1) guard: cells without ',' or '.' never contribute comma/dot decimal or thousands evidence
+  if (raw.indexOf(',') === -1 && raw.indexOf('.') === -1) {
+    if (!isCurrencyRule) return null;
+    // Still track distinct currencies (e.g. "$50", "€100") so multi-currency columns are detected accurately
+    const c = extractCurrencyDetailed(raw);
+    return c.iso3 !== null ? { kind: 'neutral', iso3: c.iso3 } : null;
+  }
+  if (isCurrencyRule) {
+    const ext = extractCurrencyDetailed(raw);
+    if (ext.kind !== undefined) return { kind: ext.kind, iso3: ext.iso3 };
+    const parsed = parseNumberDetailed(ext.remaining);
+    return parsed ? { kind: parsed.kind, iso3: null } : null;
+  }
+  const parsed = parseNumberDetailed(raw);
+  return parsed ? { kind: parsed.kind, iso3: null } : null;
+}
+
+function scanColumnLocaleStats(
+  dataframe: Dataframe,
+  col: number,
+  yStart: number,
+  yEnd: number,
+  preserveEmpty: boolean,
+  isCurrencyRule: boolean
+): ColumnLocaleStats {
+  const total = createLocaleEvidence();
+  const byCurrency = new Map<string, LocaleEvidence>();
+  const distinctCurrencies = new Set<string>();
+  const rows = dataframe.data;
+
+  for (let y = yStart; y < yEnd; y++) {
+    const raw = rows[y]?.[col];
+    if (!raw || (preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
+    const str = String(raw);
+    const info = classifyCellEvidence(str, isCurrencyRule);
+    if (!info) continue;
+    recordEvidenceKind(total, info.kind);
+    if (isCurrencyRule && info.iso3 !== null) {
+      distinctCurrencies.add(info.iso3);
+      let currEv = byCurrency.get(info.iso3);
+      if (!currEv) {
+        currEv = createLocaleEvidence();
+        byCurrency.set(info.iso3, currEv);
+      }
+      recordEvidenceKind(currEv, info.kind);
+    } else if (!isCurrencyRule && isMixedEvidence(total)) {
+      // Non-currency column is guaranteed mixed once both comma_decimal and comma_thousands appear
+      break;
+    }
+  }
+
+  return { total, byCurrency, distinctCurrencies };
+}
+
+class NumericLocaleContext {
+  private readonly dataframe: Dataframe;
+  private readonly isCurrencyRule: boolean;
+  private readonly preserveEmpty: boolean;
+  private readonly delimiter?: string;
+  private readonly explicitCommaDecimal?: boolean;
+  private readonly fullStartY: number;
+  private readonly fullEndY: number;
+  private readonly sliceStartY: number | null;
+  private readonly sliceEndY: number | null;
+  private readonly scopedCols: readonly number[] | null;
+  private readonly sliceCache = new Map<number, ColumnLocaleStats>();
+  private readonly colCache = new Map<number, ColumnLocaleStats>();
+  private scopedEvidence: LocaleEvidence | null = null;
+  private sheetEvidence: LocaleEvidence | null = null;
+
+  constructor(dataframe: Dataframe, isCurrencyRule: boolean, options?: ValidationOptions) {
+    this.dataframe = dataframe;
+    this.isCurrencyRule = isCurrencyRule;
+    this.preserveEmpty = Boolean(options?.preserveQuotedEmpty);
+    this.delimiter = options?.delimiter;
+    this.explicitCommaDecimal = options?.commaDecimal;
+    const height = Math.min(dataframe.height, dataframe.data.length);
+    const width = dataframe.width;
+    this.fullStartY = dataframe.hasHeader ? 1 : 0;
+    this.fullEndY = height;
+
+    const bounds = resolveRangeBounds(width, height, options?.range);
+    if (bounds) {
+      if (bounds.ymin > this.fullStartY || bounds.ymax + 1 < this.fullEndY) {
+        this.sliceStartY = bounds.ymin;
+        this.sliceEndY = bounds.ymax + 1;
+      } else {
+        this.sliceStartY = null;
+        this.sliceEndY = null;
+      }
+      const rangeColCount = bounds.xmax - bounds.xmin + 1;
+      this.scopedCols = rangeColCount > 1 && rangeColCount < width
+        ? Array.from({ length: rangeColCount }, (_, i) => bounds.xmin + i)
+        : null;
+    } else {
+      this.sliceStartY = null;
+      this.sliceEndY = null;
+      const targetCols = resolveTargetCols(width, options?.cols);
+      this.scopedCols = targetCols && targetCols.length > 1 && targetCols.length < width
+        ? targetCols
+        : null;
+    }
+  }
+
+  private getSliceStats(col: number): ColumnLocaleStats | null {
+    if (this.sliceStartY === null || this.sliceEndY === null) return null;
+    let stats = this.sliceCache.get(col);
+    if (!stats) {
+      stats = scanColumnLocaleStats(
+        this.dataframe,
+        col,
+        this.sliceStartY,
+        this.sliceEndY,
+        this.preserveEmpty,
+        this.isCurrencyRule
+      );
+      this.sliceCache.set(col, stats);
+    }
+    return stats;
+  }
+
+  private getColStats(col: number): ColumnLocaleStats {
+    let stats = this.colCache.get(col);
+    if (!stats) {
+      stats = scanColumnLocaleStats(
+        this.dataframe,
+        col,
+        this.fullStartY,
+        this.fullEndY,
+        this.preserveEmpty,
+        this.isCurrencyRule
+      );
+      this.colCache.set(col, stats);
+    }
+    return stats;
+  }
+
+  private scanColumnsEvidence(cols: readonly number[] | null, yStart: number, yEnd: number): LocaleEvidence {
+    const ev = createLocaleEvidence();
+    const rows = this.dataframe.data;
+    const width = this.dataframe.width;
+    for (let y = yStart; y < yEnd; y++) {
+      const row = rows[y];
+      if (!row) continue;
+      if (cols) {
+        for (let i = 0; i < cols.length; i++) {
+          const x = cols[i];
+          const raw = row[x];
+          if (!raw || (this.preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
+          const str = String(raw);
+          if (str.indexOf(',') === -1 && str.indexOf('.') === -1) continue;
+          const info = classifyCellEvidence(str, true);
+          if (info) recordEvidenceKind(ev, info.kind);
+          if (isMixedEvidence(ev)) return ev;
+        }
+      } else {
+        const rowLen = Math.min(width, row.length);
+        for (let x = 0; x < rowLen; x++) {
+          const raw = row[x];
+          if (!raw || (this.preserveEmpty && raw === QUOTED_EMPTY_CELL)) continue;
+          const str = String(raw);
+          if (str.indexOf(',') === -1 && str.indexOf('.') === -1) continue;
+          const info = classifyCellEvidence(str, true);
+          if (info) recordEvidenceKind(ev, info.kind);
+          if (isMixedEvidence(ev)) return ev;
+        }
+      }
+    }
+    return ev;
+  }
+
+  private getScopedEvidence(): LocaleEvidence | null {
+    if (!this.scopedCols) return null;
+    if (!this.scopedEvidence) {
+      const yStart = this.sliceStartY ?? this.fullStartY;
+      const yEnd = this.sliceEndY ?? this.fullEndY;
+      this.scopedEvidence = this.scanColumnsEvidence(this.scopedCols, yStart, yEnd);
+    }
+    return this.scopedEvidence;
+  }
+
+  private getSheetEvidence(): LocaleEvidence {
+    if (!this.sheetEvidence) {
+      this.sheetEvidence = this.scanColumnsEvidence(null, this.fullStartY, this.fullEndY);
+    }
+    return this.sheetEvidence;
+  }
+
+  private resolveCrossColumnEvidence(ev: LocaleEvidence): boolean | null {
+    // Strict cross-column rule: plain dot_decimal alone (e.g. already-formatted 19.99) does not override ';' delimiter
+    if (ev.commaDecimal > 0 && ev.commaThousands === 0 && ev.dotDecimal === 0) return true;
+    if (ev.commaThousands > 0 && ev.commaDecimal === 0) return false;
+    return null;
+  }
+
+  resolveCommaDecimal(col: number, iso3: string | null = null): boolean {
+    // Tier 0: Explicit programmatic override
+    if (this.explicitCommaDecimal !== undefined) return this.explicitCommaDecimal;
+
+    const sliceStats = this.getSliceStats(col);
+
+    // Tier 1 (currency rules): per-currency evidence in selection slice, then full column
+    if (this.isCurrencyRule && iso3 !== null) {
+      if (sliceStats) {
+        const sliceCurrEv = sliceStats.byCurrency.get(iso3);
+        if (sliceCurrEv) {
+          if (isMixedEvidence(sliceCurrEv)) return false;
+          const res = resolveEvidence(sliceCurrEv);
+          if (res !== null) return res;
+        }
+      }
+      const colStats = this.getColStats(col);
+      const colCurrEv = colStats.byCurrency.get(iso3);
+      if (colCurrEv) {
+        if (isMixedEvidence(colCurrEv)) return false;
+        const res = resolveEvidence(colCurrEv);
+        if (res !== null) return res;
+      }
+
+      // Zero-decimal currencies (JPY, KRW, VND, CLP) with no explicit comma-decimal evidence stay thousands
+      if (ZERO_DECIMAL_CURRENCIES.has(iso3)) return false;
+
+      // Multi-currency column: avoid bleeding another currency's locale into iso3
+      const isMultiCurrency = colStats.distinctCurrencies.size > 1 || (sliceStats ? sliceStats.distinctCurrencies.size > 1 : false);
+      if (isMultiCurrency) {
+        if (isMixedEvidence(colStats.total)) return false;
+        return this.delimiter === ';';
+      }
+    }
+
+    // Tier 2a: Selection slice evidence for column x (isolates clean sub-ranges inside mixed columns)
+    if (sliceStats) {
+      if (isMixedEvidence(sliceStats.total)) return false;
+      const sliceRes = resolveEvidence(sliceStats.total);
+      if (sliceRes !== null) return sliceRes;
+    }
+
+    // Tier 2b: Full column x evidence (lazily computed only if selection slice didn't resolve)
+    const colStats = this.getColStats(col);
+    if (isMixedEvidence(colStats.total)) return false;
+    const colRes = resolveEvidence(colStats.total);
+    if (colRes !== null) return colRes;
+
+    // Tier 3a: Multi-column selection sibling evidence (when user selected a subset of columns)
+    const scopedEv = this.getScopedEvidence();
+    if (scopedEv) {
+      const scopedRes = this.resolveCrossColumnEvidence(scopedEv);
+      if (scopedRes !== null) return scopedRes;
+    }
+
+    // Tier 3b: Sheet-wide evidence (includes currency columns so e.g. '19,99 €' informs sibling '1,085')
+    const sheetRes = this.resolveCrossColumnEvidence(this.getSheetEvidence());
+    if (sheetRes !== null) return sheetRes;
+
+    // Tier 4: CSV source delimiter signal
+    if (this.delimiter === ';') return true;
+
+    // Tier 5: Default (US/UK thousands separator)
+    return false;
+  }
 }
 
 class PrecisionLossAbort extends Error {
@@ -461,23 +802,6 @@ class PrecisionLossAbort extends Error {
     super('Precision loss confirmation required');
     this.summary = summary;
   }
-}
-
-function formatNumberCell(val: string): string {
-  const trimmed = val.trim();
-  if (!trimmed) return val;
-  const normalized = normalizeNumberString(trimmed);
-  if (normalized === null || normalized === val) return val;
-  return normalized;
-}
-
-function formatIntegerCell(val: string): string {
-  const trimmed = val.trim();
-  if (!trimmed) return val;
-  const normalized = normalizeNumberString(trimmed);
-  if (normalized === null) return val;
-  const formatted = normalized.includes('.') ? roundNumericString(normalized, 0) : normalized;
-  return formatted === val ? val : formatted;
 }
 
 function resolveTargetCols(width: number, cols?: readonly number[]): number[] | null {
@@ -645,6 +969,8 @@ export class DataValidator {
   static runRule(dataframe: Dataframe, ruleId: string, options?: ValidationOptions): ValidationRunResult {
     if (ruleId === 'headers') return { proposals: this.validateHeaders(dataframe) };
     if (ruleId === 'dates') return this.validateDates(dataframe, options);
+    if (ruleId === 'numbers') return { proposals: this.validateNumbers(dataframe, options) };
+    if (ruleId === 'integers') return { proposals: this.validateIntegers(dataframe, options) };
     if (ruleId === 'currency_split') return { proposals: this.validateCurrencySplit(dataframe, options) };
     if (ruleId === 'currency_inline') return { proposals: this.validateCurrencyInline(dataframe, options) };
     if (ruleId === 'booleans') return { proposals: this.validateBooleans(dataframe, options) };
@@ -666,7 +992,7 @@ export class DataValidator {
     if (dataframe.lock || !itemsList?.length) return;
     if (ruleId === 'currency_split') {
       this.applyCurrencySplitProposals(dataframe, itemsList, allItems, currencySplitColMap);
-    } else if (ruleId === 'duplicate_rows' || ruleId === 'empty_rows_cols' || ruleId === 'comment_rows_hash' || ruleId === 'comment_rows_slash') {
+    } else if (DELETION_RULE_IDS.has(ruleId)) {
       this.applyDeletionProposals(dataframe, itemsList, allItems);
     } else {
       dataframe.applyChanges(itemsList.map(({ x, y, oldValue, newValue }) => ({ x, y, oldValue, newValue })));
@@ -944,60 +1270,162 @@ export class DataValidator {
     for (let y = startY; y < height; y++) {
       const first = rows[y]?.[0];
       if (first == null) continue;
-      if (!String(first).trimStart().startsWith(prefix)) continue;
+      const trimmed = String(first).trim();
+      if (!trimmed.startsWith(prefix)) continue;
+      if (prefix === '#' && NULL_TOKENS.has(trimmed.toLowerCase())) continue;
       proposals.push({
         x: 0,
         y,
         oldValue: `Row ${y + 1}`,
         newValue: label,
         isRowDeletion: true,
-        deleteLabel: label,
         status: 'pending',
       });
+    }
+
+    return proposals.length >= height ? proposals.slice(1) : proposals;
+  }
+
+  private static validateNumericRule(
+    dataframe: Dataframe,
+    roundToInt: boolean,
+    options?: ValidationOptions
+  ): ValidationProposal[] {
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
+    const explicitCommaDecimal = options?.commaDecimal;
+    const proposals: ValidationProposal[] = [];
+    const deferred: { idx: number; x: number; y: number; raw: string }[] = [];
+
+    const buildNewValue = (normalized: string): string =>
+      roundToInt && normalized.includes('.') ? roundNumericString(normalized, 0) : normalized;
+
+    this.forEachCell(dataframe, (raw, x, y) => {
+      const parsed = parseNumberDetailed(raw, Boolean(explicitCommaDecimal));
+      if (!parsed) return;
+      if (parsed.kind === 'ambiguous_comma' && explicitCommaDecimal === undefined) {
+        const idx = proposals.length;
+        proposals.push({ x, y, oldValue: raw, newValue: '', status: 'pending' });
+        deferred.push({ idx, x, y, raw });
+        return;
+      }
+      const newValue = buildNewValue(parsed.normalized);
+      if (newValue !== raw) {
+        proposals.push({ x, y, oldValue: raw, newValue, status: 'pending' });
+      }
+    }, preserveEmpty, options?.cols, options?.range);
+
+    if (deferred.length > 0) {
+      const ctx = new NumericLocaleContext(dataframe, false, options);
+      for (const item of deferred) {
+        const commaDecimal = ctx.resolveCommaDecimal(item.x, null);
+        const normalized = normalizeNumberString(item.raw, { commaDecimal });
+        const newValue = normalized !== null ? buildNewValue(normalized) : item.raw;
+        proposals[item.idx] = { x: item.x, y: item.y, oldValue: item.raw, newValue, status: 'pending' };
+      }
+      return proposals.filter(p => p.newValue !== p.oldValue);
+    }
+
+    return proposals;
+  }
+
+  static validateNumbers(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    return this.validateNumericRule(dataframe, false, options);
+  }
+
+  static validateIntegers(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
+    return this.validateNumericRule(dataframe, true, options);
+  }
+
+  private static validateCurrencyRule(
+    dataframe: Dataframe,
+    inline: boolean,
+    options?: ValidationOptions
+  ): ValidationProposal[] {
+    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
+    const explicitCommaDecimal = options?.commaDecimal;
+    const proposals: ValidationProposal[] = [];
+    const deferred: { idx: number; x: number; y: number; raw: string; remaining: string; iso3: string | null }[] = [];
+
+    const buildProposal = (x: number, y: number, raw: string, iso3: string | null, normalized: string): ValidationProposal | null => {
+      const formatted = roundNumericString(normalized, 2);
+      const hasPrecisionLoss = hasExcessDecimals(normalized, 2);
+      if (inline) {
+        const newValue = iso3 ? `${formatted} ${iso3}` : formatted;
+        if (newValue === raw) return null;
+        return {
+          x,
+          y,
+          oldValue: raw,
+          newValue,
+          ...(hasPrecisionLoss ? { hasPrecisionLoss: true } : {}),
+          status: 'pending',
+        };
+      }
+      if (formatted === raw && !iso3) return null;
+      return {
+        x,
+        y,
+        oldValue: raw,
+        newValue: formatted,
+        iso3: iso3 || undefined,
+        ...(hasPrecisionLoss ? { hasPrecisionLoss: true } : {}),
+        status: 'pending',
+      };
+    };
+
+    this.forEachCell(dataframe, (raw, x, y) => {
+      const ext = extractCurrencyDetailed(raw, Boolean(explicitCommaDecimal));
+      let normalized: string;
+      let kind: NumberEvidenceKind;
+      if (ext.normalized !== undefined && ext.kind !== undefined) {
+        normalized = ext.normalized;
+        kind = ext.kind;
+      } else {
+        const parsed = parseNumberDetailed(ext.remaining, Boolean(explicitCommaDecimal));
+        if (!parsed) return;
+        normalized = parsed.normalized;
+        kind = parsed.kind;
+      }
+
+      if (kind === 'ambiguous_comma' && explicitCommaDecimal === undefined) {
+        const idx = proposals.length;
+        proposals.push({ x, y, oldValue: raw, newValue: '', status: 'pending' });
+        deferred.push({ idx, x, y, raw, remaining: ext.remaining, iso3: ext.iso3 });
+        return;
+      }
+
+      const prop = buildProposal(x, y, raw, ext.iso3, normalized);
+      if (prop) proposals.push(prop);
+    }, preserveEmpty, options?.cols, options?.range);
+
+    if (deferred.length > 0) {
+      const ctx = new NumericLocaleContext(dataframe, true, options);
+      let hasSkipped = false;
+      for (const item of deferred) {
+        const commaDecimal = ctx.resolveCommaDecimal(item.x, item.iso3);
+        const normalized = normalizeNumberString(item.remaining, { commaDecimal });
+        const prop = normalized !== null ? buildProposal(item.x, item.y, item.raw, item.iso3, normalized) : null;
+        if (prop) {
+          proposals[item.idx] = prop;
+        } else {
+          proposals[item.idx] = { x: item.x, y: item.y, oldValue: item.raw, newValue: item.raw, status: 'pending' };
+          hasSkipped = true;
+        }
+      }
+      if (hasSkipped) {
+        return proposals.filter(p => p.newValue !== p.oldValue || Boolean(p.iso3));
+      }
     }
 
     return proposals;
   }
 
   static validateCurrencySplit(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
-    const proposals: ValidationProposal[] = [];
-    this.forEachCell(dataframe, (raw, x, y) => {
-      const parsed = evaluateCurrencyCell(raw);
-      if (parsed && (parsed.formatted !== raw || parsed.iso3)) {
-        proposals.push({
-          x,
-          y,
-          oldValue: raw,
-          newValue: parsed.formatted,
-          iso3: parsed.iso3 || undefined,
-          ...(parsed.hasPrecisionLoss ? { hasPrecisionLoss: true } : {}),
-          status: 'pending',
-        });
-      }
-    }, preserveEmpty, options?.cols, options?.range);
-    return proposals;
+    return this.validateCurrencyRule(dataframe, false, options);
   }
 
   static validateCurrencyInline(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {
-    const preserveEmpty = Boolean(options?.preserveQuotedEmpty);
-    const proposals: ValidationProposal[] = [];
-    this.forEachCell(dataframe, (raw, x, y) => {
-      const parsed = evaluateCurrencyCell(raw);
-      if (!parsed) return;
-      const newValue = parsed.iso3 ? `${parsed.formatted} ${parsed.iso3}` : parsed.formatted;
-      if (newValue !== raw) {
-        proposals.push({
-          x,
-          y,
-          oldValue: raw,
-          newValue,
-          ...(parsed.hasPrecisionLoss ? { hasPrecisionLoss: true } : {}),
-          status: 'pending',
-        });
-      }
-    }, preserveEmpty, options?.cols, options?.range);
-    return proposals;
+    return this.validateCurrencyRule(dataframe, true, options);
   }
 
   static applyCurrencySplitProposals(

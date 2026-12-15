@@ -50,6 +50,7 @@ const READ_RESET_DEFAULTS = Object.freeze({
   _showIndexedToast: false,
   _dialectModified: false,
   _parseDialectDirty: false,
+  _parsedDelimiter: null,
   _hasHeaderModified: false,
   _headerEvaluated: false,
   _eolSeen: false,
@@ -148,6 +149,10 @@ export class CsvHandle {
 
   get detectedSeparator() {
     return this.dialect?.delimiter || ',';
+  }
+
+  get sourceDelimiter() {
+    return this._parsedDelimiter || this.getEditableDialect().delimiter;
   }
 
   get progressStatusText() {
@@ -369,7 +374,9 @@ export class CsvHandle {
     if (prev) {
       const preserveChanged = prev.preserveQuotedEmpty !== preserveQuotedEmpty;
       if (prev.delimiter !== delimiter || prev.escapeMode !== escapeMode || preserveChanged) {
-        if (preserveChanged) dom.macroPane?.syncWithSheet?.();
+        if (preserveChanged || (prev.delimiter !== delimiter && !this._parsedDelimiter)) {
+          dom.macroPane?.syncWithSheet?.();
+        }
         getSheet()?.refresh?.();
       }
     }
@@ -395,9 +402,11 @@ export class CsvHandle {
         kept.fixedWidth !== undefined
       )
     );
+    const parsedDelimiter = normalizeDelimiter(data.sep || defaults.delimiter);
+    this._parsedDelimiter = parsedDelimiter;
     this._applyDialect({
       encoding: data.encoding || defaults.encoding,
-      delimiter: data.sep || defaults.delimiter,
+      delimiter: parsedDelimiter,
       escapeMode: kept?.escapeMode ?? this.dialect?.escapeMode ?? defaults.escapeMode,
       preserveQuotedEmpty: kept?.preserveQuotedEmpty ?? this.dialect?.preserveQuotedEmpty ?? defaults.preserveQuotedEmpty,
       hasHeader,
@@ -1608,6 +1617,7 @@ export class CsvHandle {
         this._resetPartialLoadState();
         this._cleanRemoteQueryParam();
         this._parseDialectDirty = false;
+        this._parsedDelimiter = normalizeDelimiter(appliedDialect.delimiter);
         this._applyDialect(appliedDialect, false);
         this.file = await targetHandle.getFile();
         if ((this.file?.size ? this.file.size / 1_000_000 : 0) > Number(settings.editMaxFileSize)) {
@@ -1639,7 +1649,10 @@ export class CsvHandle {
     const finishDownload = (outBlob, appliedDialect) => {
       const outName = filename || this.file?.name || this._suggestedFileName || 'export.csv';
       downloadBlob(outBlob, outName, doc);
-      if (markSaved) this._parseDialectDirty = false;
+      if (markSaved) {
+        this._parseDialectDirty = false;
+        if (appliedDialect) this._parsedDelimiter = normalizeDelimiter(appliedDialect.delimiter);
+      }
       if (appliedDialect) this._applyDialect(appliedDialect, false);
       if (markSaved) {
         sheet.df.isSaved = true;
@@ -1802,6 +1815,7 @@ export class CsvHandle {
     });
     if (this.doc) this.doc.title = this._suggestedFileName;
     const baseDialect = dialect ? { ...CsvHandle.getDefaultDialect(), ...dialect } : CsvHandle.getDefaultDialect();
+    this._parsedDelimiter = dialect?.delimiter ? normalizeDelimiter(dialect.delimiter) : null;
     this._applyDialect({ ...baseDialect, hasHeader: Boolean(hasHeader) }, Boolean(dialect));
     const df = new Dataframe(rows, { hasHeader: Boolean(hasHeader) });
     sheet.loadDataframe(df, { viewOnly: false, readOnly: false, isLoading: false });

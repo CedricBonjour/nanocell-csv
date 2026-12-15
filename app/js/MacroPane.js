@@ -4,7 +4,7 @@
  * macro editor, and three-tier validation preview.
  */
 
-import { getSheet, isPreserveQuotedEmpty, settings } from './state.js';
+import { getSheet, isPreserveQuotedEmpty, getSourceDelimiter, settings } from './state.js';
 import { formatShortcut } from './platform.js';
 import { defineEl, escapeHtml, clamp } from './utils.js';
 import './Glyph.js';
@@ -28,6 +28,20 @@ import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.ts';
 
 const ITEM_HEIGHT = 44;
 
+const RULE_EMPTY_MESSAGES = {
+  duplicate_rows: 'No duplicate rows left.',
+  empty_rows_cols: 'No empty rows or columns left.',
+  comment_rows_hash: 'No comment rows left.',
+  comment_rows_slash: 'No comment rows left.',
+};
+
+const RULE_SCOPE_LABELS = {
+  duplicate_rows: 'duplicate rows',
+  empty_rows_cols: 'empty rows & columns',
+  comment_rows_hash: 'comment rows',
+  comment_rows_slash: 'comment rows',
+};
+
 function promptPrecisionLoss(summary, onConfirm, onCancel) {
   const { count, sample } = summary;
   const msg = count === 1 && sample
@@ -50,6 +64,7 @@ function getValidationOptions(extra) {
     commaReplacement: settings.commaReplacement,
     booleanFormat: settings.booleanFormat,
     preserveQuotedEmpty: isPreserveQuotedEmpty(),
+    delimiter: getSourceDelimiter(),
   };
   return extra ? { ...base, ...extra } : base;
 }
@@ -507,14 +522,8 @@ export class MacroPane extends SideDrawerPane {
       this.emptyMessage = "Both 'dd-mm-YYYY' and 'mm-dd-YYYY' formats coexist in the file.";
     } else if (reason === 'ambiguous') {
       this.emptyMessage = 'Cannot determine date format with certainty: no date has a digit over 12.';
-    } else if (ruleId === 'duplicate_rows') {
-      this.emptyMessage = 'No duplicate rows left.';
-    } else if (ruleId === 'empty_rows_cols') {
-      this.emptyMessage = 'No empty rows or columns left.';
-    } else if (ruleId === 'comment_rows_hash' || ruleId === 'comment_rows_slash') {
-      this.emptyMessage = 'No comment rows left.';
     } else {
-      this.emptyMessage = 'No transformations left.';
+      this.emptyMessage = RULE_EMPTY_MESSAGES[ruleId] || 'No transformations left.';
     }
 
     this.currentRule = rule;
@@ -653,13 +662,7 @@ export class MacroPane extends SideDrawerPane {
       ? (this.currentRule ? formatRuleLabel(this.currentRule, getValidationOptions()) : 'Macros')
       : `Col ${colIndex + 1}: ${this.getColHeader(colIndex)}`;
     const scopeLabel = colIndex === null
-      ? (this.currentRule?.id === 'duplicate_rows'
-        ? 'duplicate rows'
-        : (this.currentRule?.id === 'empty_rows_cols'
-          ? 'empty rows & columns'
-          : (this.currentRule?.id === 'comment_rows_hash' || this.currentRule?.id === 'comment_rows_slash'
-            ? 'comment rows'
-            : 'corrections across sheet')))
+      ? (RULE_SCOPE_LABELS[this.currentRule?.id] || 'corrections across sheet')
       : `corrections in Col ${colIndex + 1}`;
     this.setView('detail', title, { scopeLabel });
     this.renderDetail();
@@ -771,10 +774,10 @@ export class MacroPane extends SideDrawerPane {
       if (item.isRowDeletion) {
         const hasDup = item.dupOfY !== undefined;
         const originRow = (item.dupOfY ?? 0) + 1;
-        const deletionLabel = item.deleteLabel || 'empty row';
+        const deletionLabel = escapeHtml(item.newValue || 'empty row');
         const tag = hasDup
           ? `<span class="validation-iso-tag dup-origin-link" title="Go to Row ${originRow}">dup of row ${originRow}</span>`
-          : `<span class="validation-iso-tag">${escapeHtml(deletionLabel)}</span>`;
+          : `<span class="validation-iso-tag">${deletionLabel}</span>`;
         html += renderCard(i, selected, `<span class="diff-old">Row ${item.y + 1}</span>${tag}`, 'bin', hasDup ? 'Remove duplicate row' : `Remove ${deletionLabel}`, 'Keep row');
       } else if (item.isColDeletion) {
         html += renderCard(i, selected, `<span class="diff-old">Col ${item.x + 1}</span><span class="validation-iso-tag">empty column</span>`, 'bin', 'Remove empty column', 'Keep column');

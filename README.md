@@ -4,19 +4,20 @@
   <img src="public/logo.svg" alt="NanoCell CSV Logo" width="76" height="76" />
 </a>
 
-# NanoCell CSV
+# NanoCell 
+CSV File Editor 
+
+100% Plain-Text Accuracy and Fast File Preview, Built For Large Datasets & Import / Export Database Workflows
+
+[![Launch Editor — Live Browser Demo](https://img.shields.io/badge/Launch_Editor-Live_Browser_Demo-48a741?style=for-the-badge&logo=googlechrome&logoColor=white&labelColor=1e293b)](https://www.nanocell-csv.com/app/?sample=base-sample.csv)
 
 
+[![Release](https://img.shields.io/github/v/release/CedricBonjour/nanocell-csv?style=flat-square&label=&labelColor=1e293b&color=2e6b46&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIuNTg2IDIuNTg2QTIgMiAwIDAgMCAxMS4xNzIgMkg0YTIgMiAwIDAgMC0yIDJ2Ny4xNzJhMiAyIDAgMCAwIC41ODYgMS40MTRsOC43MDQgOC43MDRhMi40MjYgMi40MjYgMCAwIDAgMy40MiAwbDYuNTgtNi41OGEyLjQyNiAyLjQyNiAwIDAgMCAwLTMuNDJ6Ii8%2BPGNpcmNsZSBjeD0iNy41IiBjeT0iNy41IiByPSIuNSIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==)](https://github.com/CedricBonjour/nanocell-csv/releases/latest)
+[![License: PolyForm Strict](https://img.shields.io/badge/-PolyForm_Strict-475569?style=flat-square&labelColor=1e293b&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIuMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJtMTYgMTYgMy04IDMgOGMtLjg3LjY1LTEuOTIgMS0zIDFzLTIuMTMtLjM1LTMtMVoiLz48cGF0aCBkPSJtMiAxNiAzLTggMyA4Yy0uODcuNjUtMS45MiAxLTMgMXMtMi4xMy0uMzUtMy0xWiIvPjxwYXRoIGQ9Ik03IDIxaDEwIi8%2BPHBhdGggZD0iTTEyIDN2MTgiLz48cGF0aCBkPSJNMyA3aDJjMiAwIDUtMSA3LTIgMiAxIDUgMiA3IDJoMiIvPjwvc3ZnPg==)](#license--terms)
+[![Desktop PWA](https://img.shields.io/badge/-Desktop_PWA-475569?style=flat-square&labelColor=1e293b&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMjEgMTV2NGEyIDIgMCAwIDEtMiAySDVhMiAyIDAgMCAxLTItMnYtNCIvPjxwb2x5bGluZSBwb2ludHM9IjcgMTAgMTIgMTUgMTcgMTAiLz48bGluZSB4MT0iMTIiIHgyPSIxMiIgeTE9IjE1IiB5Mj0iMyIvPjwvc3ZnPg==)](#install)
+[![Offline: No Signup • No Telemetry](https://img.shields.io/badge/-No_Signup_%E2%80%A2_No_Telemetry-475569?style=flat-square&labelColor=1e293b&logo=data:image%2Fsvg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMTIgMjBoLjAxIi8%2BPHBhdGggZD0iTTguNSAxNi40MjlhNSA1IDAgMCAxIDcgMCIvPjxwYXRoIGQ9Ik01IDEyLjg1OWExMCAxMCAwIDAgMSA1LjE3LTIuNjkiLz48cGF0aCBkPSJNMTkgMTIuODU5YTEwIDEwIDAgMCAwLTIuMDA3LTEuNTIzIi8%2BPHBhdGggZD0iTTIgOC44MmExNSAxNSAwIDAgMSA0LjE3Ny0yLjY0MyIvPjxwYXRoIGQ9Ik0yMiA4LjgyYTE1IDE1IDAgMCAwLTExLjI4OC0zLjc2NCIvPjxwYXRoIGQ9Im0yIDIgMjAgMjAiLz48L3N2Zz4=)](#best-at)
+[![GitHub Stars](https://img.shields.io/github/stars/CedricBonjour/nanocell-csv?style=flat-square&logo=github&logoColor=white&label=%E2%98%85&labelColor=1e293b&color=d97706)](https://github.com/CedricBonjour/nanocell-csv/stargazers)
 
-**CSV File Editor • 100% Plain-Text Accuracy • Fast File Preview**
-
-[![Launch Live Editor](https://img.shields.io/badge/Launch_Live_Editor-nanocell--csv.com-48a741?style=for-the-badge&logo=googlechrome&logoColor=white)](https://www.nanocell-csv.com/app/)
-[![Try with Sample CSV](https://img.shields.io/badge/Try_Sample_CSV-Interactive_Demo-2563eb?style=for-the-badge)](https://www.nanocell-csv.com/app/?sample=base-sample.csv)
-
-
-[![No Signup • Offline • No Telemetry](https://img.shields.io/badge/Privacy-No_Signup_%E2%80%A2_Offline_%E2%80%A2_No_Telemetry-10b981?style=flat-square)](https://www.nanocell-csv.com)
-[![RFC 4180 Compliant](https://img.shields.io/badge/Spec-Strict_RFC_4180-6366f1?style=flat-square)](https://www.nanocell-csv.com)
-[![Desktop PWA](https://img.shields.io/badge/Install-PWA-0ea5e9?style=flat-square)](https://www.nanocell-csv.com/app/)
 
 <p>
   <a href="https://apps.microsoft.com/detail/9NCS78MC780R">

@@ -3,6 +3,7 @@ import {
   PWA_INSTALLED_KEY,
   detectEnvironment,
   getNewIssueUrl,
+  getAppShare,
   createPwaManager
 } from '../app/js/platform.js';
 
@@ -252,6 +253,38 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
     const decoded = decodeURIComponent(url.split('body=')[1]);
     assert.ok(decoded.includes('v1.2.3-test'));
     assert.ok(decoded.includes('Chrome 125.0.0.0 (ChromeOS)'));
+  });
+
+  await test('App share links prefill the NanoCell tagline and homepage', () => {
+    const { data, links, inboxes } = getAppShare();
+    assert.strictEqual(data.url, 'https://www.nanocell-csv.com/');
+    assert.strictEqual(data.title, 'NanoCell CSV');
+    assert.match(data.text, /NanoCell/);
+    const message = `${data.text} ${data.url}`;
+    assert.strictEqual(new URL(links.LinkedIn).searchParams.get('text'), message);
+    assert.strictEqual(new URL(links.WhatsApp).searchParams.get('text'), message);
+    for (const [href, field] of [[links.X, 'text'], [links.Reddit, 'title']]) {
+      const params = new URL(href).searchParams;
+      assert.strictEqual(params.get(field), data.text);
+      assert.strictEqual(params.get('url'), data.url);
+    }
+    const mastodon = new URL(links.Mastodon);
+    assert.strictEqual(mastodon.origin, 'https://share.joinmastodon.org');
+    assert.strictEqual(new URLSearchParams(mastodon.hash.slice(1)).get('text'), message);
+    const bluesky = new URL(links.Bluesky);
+    assert.strictEqual(bluesky.origin + bluesky.pathname, 'https://bsky.app/intent/compose');
+    assert.strictEqual(bluesky.searchParams.get('text'), message);
+    const facebook = new URL(links.Facebook);
+    assert.strictEqual(facebook.origin + facebook.pathname, 'https://www.facebook.com/sharer/sharer.php');
+    assert.strictEqual(facebook.searchParams.get('u'), data.url);
+    assert.deepStrictEqual(inboxes, {
+      Instagram: 'https://www.instagram.com/direct/inbox/',
+      TikTok: 'https://www.tiktok.com/messages',
+    });
+    const mail = new URL(links.Email);
+    assert.strictEqual(mail.protocol, 'mailto:');
+    assert.strictEqual(mail.searchParams.get('subject'), data.title);
+    assert.strictEqual(mail.searchParams.get('body'), message);
   });
 
   await test('PWA State: Initial synchronous states across environments', () => {

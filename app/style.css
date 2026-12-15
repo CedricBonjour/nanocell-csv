@@ -2513,6 +2513,7 @@ ui-tabs[disabled] {
 /* 13. About Pane (<ui-about>) & Print Media */
 ui-about {
   display: flex;
+  width: 100%;
   flex-direction: column;
   height: 100vh;
   height: 100dvh;
@@ -2595,6 +2596,42 @@ ui-about {
 
 .about-footer-glyphs a {
   display: inline-flex;
+}
+
+#about-share {
+  --glyph-size: 36px;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  width: min(280px, 95vw);
+  max-height: calc(100dvh - 130px);
+  overflow: auto;
+}
+
+#about-share > a {
+  display: flex;
+}
+
+#about-share output a {
+  color: var(--active);
+  text-decoration: underline;
+}
+
+#about-share output a:focus-visible {
+  outline: 1px solid;
+}
+
+#about-share output {
+  width: 100%;
+  text-align: center;
+}
+
+#about-share output:empty {
+  display: none;
 }
 
 .about-reset-checklist {

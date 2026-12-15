@@ -251,6 +251,26 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     ]);
   });
 
+  test('JSON Export: preserves all columns when generated header names collide with existing headers', () => {
+    const serializer = new CsvSerializer();
+
+    const suffixedCollision = serializer.serializeJson([
+      ['a', 'a', 'a_2'],
+      ['1', '2', '3']
+    ], { hasHeader: true, pretty: false });
+    assert.deepStrictEqual(JSON.parse(suffixedCollision), [
+      { a: '1', a_2: '2', a_2_2: '3' }
+    ]);
+
+    const generatedCollision = serializer.serializeJson([
+      ['', 'col_1'],
+      ['first', 'second']
+    ], { hasHeader: true, pretty: false });
+    assert.deepStrictEqual(JSON.parse(generatedCollision), [
+      { col_1: 'first', col_1_2: 'second' }
+    ]);
+  });
+
   // =========================================================================
   // 10. Format Serialization: Markdown & TSV Export
   // =========================================================================

@@ -114,7 +114,7 @@ const RULE_TRANSFORMS: Readonly<Record<string, (val: string, options?: Validatio
   clean_empty: (val, opts) => cleanEmptyCell(val, Boolean(opts?.preserveQuotedEmpty)),
   trim_whitespace: val => cleanWhitespace(val),
   strip_accents: val => stripAccents(val),
-  line_returns: val => (!isNumeric(val) && val.includes('\n')) ? val.replaceAll('\n', '|') : val,
+  line_returns: val => (!isNumeric(val) && /[\r\n]/.test(val)) ? val.replace(/\r\n|[\r\n]/g, '|') : val,
   double_quotes: val => (!isNumeric(val) && val.includes('"')) ? val.replaceAll('"', "'") : val,
   text_commas: (val, opts) => replaceTextCommas(val, opts?.commaReplacement || '-'),
   lowercase: val => (!isNumeric(val) && !isIsoDate(val) && !isUrl(val)) ? val.toLowerCase() : val,

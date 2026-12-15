@@ -5,6 +5,7 @@ import {
   getNewIssueUrl,
   createPwaManager
 } from '../app/js/platform.js';
+import { buildCommandCatalog } from '../app/core/catalog.ts';
 
 function createMockEnvContext(options: {
   standalone?: boolean;
@@ -115,6 +116,27 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
   }
 
   console.log('\n--- Running Environment & PWA State Manager Test Suite ---');
+
+  await test('Command catalog has no duplicate keyboard shortcuts', () => {
+    const catalog = buildCommandCatalog();
+    const seen = new Map<string, string>();
+
+    for (const [id, cmd] of Object.entries(catalog)) {
+      if (!cmd.key) continue;
+      const signature = [cmd.key.toUpperCase(), Boolean(cmd.ctrl), Boolean(cmd.shift), Boolean(cmd.alt)].join('+');
+      const existing = seen.get(signature);
+      assert.strictEqual(existing, undefined, `Shortcut ${signature} is shared by ${existing} and ${id}`);
+      seen.set(signature, id);
+    }
+
+    assert.ok(seen.size > 0, 'Expected the catalog to define keyboard shortcuts');
+    assert.strictEqual(catalog.about.key, undefined, 'About must not claim a keyboard shortcut');
+    assert.deepStrictEqual(
+      [catalog.validateHeaders.key, catalog.validateHeaders.ctrl, catalog.validateHeaders.shift, catalog.validateHeaders.alt],
+      ['H', true, true, undefined],
+      'Ctrl+Shift+H must stay bound to Headers & SQL Compliance'
+    );
+  });
 
   await test('Detects Windows 10/11 + Chrome and capabilities accurately', () => {
     const res = detectEnvironment({

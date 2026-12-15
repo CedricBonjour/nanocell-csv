@@ -169,6 +169,25 @@ export function getNewIssueUrl(appVersion, customEnv = env) {
   return `${GITHUB_REPO_URL}/issues/new?body=${encodeURIComponent(body)}`;
 }
 
+export function getAppShare() {
+  const data = {
+    title: 'NanoCell CSV',
+    text: 'Edit large CSV files offline with NanoCell.',
+    url: 'https://www.nanocell-csv.com/',
+  };
+  const url = encodeURIComponent(data.url);
+  const text = encodeURIComponent(data.text);
+  const message = `${text}%20${url}`;
+  const links = {
+    LinkedIn: `https://www.linkedin.com/feed/?shareActive=true&text=${message}`,
+    X: `https://twitter.com/intent/tweet?text=${text}&url=${url}`,
+    Reddit: `https://www.reddit.com/submit?url=${url}&title=${text}`,
+    WhatsApp: `https://wa.me/?text=${message}`,
+    Email: `mailto:?subject=${encodeURIComponent(data.title)}&body=${message}`,
+  };
+  return { data, links };
+}
+
 export function createPwaManager(options = {}) {
   const win = options.window !== undefined ? options.window : (globalThis.window ?? null);
   const nav = options.navigator !== undefined ? options.navigator : (globalThis.navigator ?? null);

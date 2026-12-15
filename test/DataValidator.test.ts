@@ -18,6 +18,7 @@ import {
   parseCurrencyNumber,
   summarizePrecisionLoss
 } from '../app/core/DataValidator.ts';
+import { buildCommandCatalog } from '../app/core/catalog.ts';
 
 export function runDataValidatorTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -1191,6 +1192,48 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       [[0, 1, 'Yes'], [0, 2, 'No'], [0, 3, 'Yes'], [0, 4, 'No']]
     );
     assert.strictEqual(boolRule.label, 'Format Booleans (true/false)');
+  });
+
+  test('comment_rows_hash and comment_rows_slash remove only matching first-cell comment rows with preview, macro, and undo support', () => {
+    const initial = [
+      ['name', 'url'],
+      ['# metadata', 'x'],
+      ['   // note', 'y'],
+      ['alice', 'https://example.com/#frag'],
+      ['bob', '#N/A'],
+      ['https://example.com', 'z'],
+      ['#N/A', 'missing'],
+    ];
+    const df = new Dataframe(initial.map(r => [...r]), { hasHeader: true });
+
+    const hashRule = VALIDATION_RULES.find(r => r.id === 'comment_rows_hash');
+    const slashRule = VALIDATION_RULES.find(r => r.id === 'comment_rows_slash');
+    assert.strictEqual(hashRule?.skipColumns, true);
+    assert.strictEqual(slashRule?.skipColumns, true);
+    const commandCatalog = buildCommandCatalog();
+    assert.ok(commandCatalog.validateCommentRowsHash, 'Hash rule must appear in Command Palette');
+    assert.ok(commandCatalog.validateCommentRowsSlash, 'Slash rule must appear in Command Palette');
+
+    const hashProps = DataValidator.runRule(df, 'comment_rows_hash').proposals;
+    assert.deepStrictEqual(hashProps.map(p => [p.y, p.isRowDeletion, p.deleteLabel]), [
+      [1, true, 'comment row (#)'],
+      [6, true, 'comment row (#)'],
+    ]);
+    const slashProps = DataValidator.runRule(df, 'comment_rows_slash').proposals;
+    assert.deepStrictEqual(slashProps.map(p => [p.y, p.isRowDeletion, p.deleteLabel]), [
+      [2, true, 'comment row (//)'],
+    ]);
+
+    const macroResult = DataValidator.executeMacro(df, ['comment_rows_hash', 'comment_rows_slash']);
+    assert.strictEqual(macroResult.totalChanges, 3);
+    assert.deepStrictEqual(df.data, [
+      ['name', 'url'],
+      ['alice', 'https://example.com/#frag'],
+      ['bob', '#N/A'],
+      ['https://example.com', 'z'],
+    ]);
+    df.undo();
+    assert.deepStrictEqual(df.data, initial, 'Undo must restore removed comment rows');
   });
 
   return { passed, failed };

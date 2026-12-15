@@ -51,6 +51,7 @@ export interface ValidationProposal {
   readonly hasPrecisionLoss?: boolean;
   readonly isRowDeletion?: boolean;
   readonly isColDeletion?: boolean;
+  readonly deleteLabel?: string;
   dupOfY?: number;
   status?: 'pending' | 'accepted' | 'rejected';
 }
@@ -649,6 +650,8 @@ export class DataValidator {
     if (ruleId === 'booleans') return { proposals: this.validateBooleans(dataframe, options) };
     if (ruleId === 'duplicate_rows') return { proposals: this.validateDuplicateRows(dataframe, options) };
     if (ruleId === 'empty_rows_cols') return { proposals: this.validateEmptyRowsCols(dataframe, options) };
+    if (ruleId === 'comment_rows_hash') return { proposals: this.validateCommentRows(dataframe, '#') };
+    if (ruleId === 'comment_rows_slash') return { proposals: this.validateCommentRows(dataframe, '//') };
     const rule = VALIDATION_RULE_MAP.get(ruleId);
     return { proposals: rule?.transform ? this.scanCells(dataframe, rule.transform, options) : [] };
   }
@@ -663,7 +666,7 @@ export class DataValidator {
     if (dataframe.lock || !itemsList?.length) return;
     if (ruleId === 'currency_split') {
       this.applyCurrencySplitProposals(dataframe, itemsList, allItems, currencySplitColMap);
-    } else if (ruleId === 'duplicate_rows' || ruleId === 'empty_rows_cols') {
+    } else if (ruleId === 'duplicate_rows' || ruleId === 'empty_rows_cols' || ruleId === 'comment_rows_hash' || ruleId === 'comment_rows_slash') {
       this.applyDeletionProposals(dataframe, itemsList, allItems);
     } else {
       dataframe.applyChanges(itemsList.map(({ x, y, oldValue, newValue }) => ({ x, y, oldValue, newValue })));
@@ -929,6 +932,31 @@ export class DataValidator {
         );
       }
     });
+  }
+
+  static validateCommentRows(dataframe: Dataframe, prefix: '#' | '//'): ValidationProposal[] {
+    const rows = dataframe.data;
+    const height = Math.min(dataframe.height, rows.length);
+    const startY = dataframe.hasHeader ? 1 : 0;
+    const label = `comment row (${prefix})`;
+    const proposals: ValidationProposal[] = [];
+
+    for (let y = startY; y < height; y++) {
+      const first = rows[y]?.[0];
+      if (first == null) continue;
+      if (!String(first).trimStart().startsWith(prefix)) continue;
+      proposals.push({
+        x: 0,
+        y,
+        oldValue: `Row ${y + 1}`,
+        newValue: label,
+        isRowDeletion: true,
+        deleteLabel: label,
+        status: 'pending',
+      });
+    }
+
+    return proposals;
   }
 
   static validateCurrencySplit(dataframe: Dataframe, options?: ValidationOptions): ValidationProposal[] {

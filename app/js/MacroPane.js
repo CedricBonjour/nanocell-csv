@@ -511,6 +511,8 @@ export class MacroPane extends SideDrawerPane {
       this.emptyMessage = 'No duplicate rows left.';
     } else if (ruleId === 'empty_rows_cols') {
       this.emptyMessage = 'No empty rows or columns left.';
+    } else if (ruleId === 'comment_rows_hash' || ruleId === 'comment_rows_slash') {
+      this.emptyMessage = 'No comment rows left.';
     } else {
       this.emptyMessage = 'No transformations left.';
     }
@@ -653,7 +655,11 @@ export class MacroPane extends SideDrawerPane {
     const scopeLabel = colIndex === null
       ? (this.currentRule?.id === 'duplicate_rows'
         ? 'duplicate rows'
-        : (this.currentRule?.id === 'empty_rows_cols' ? 'empty rows & columns' : 'corrections across sheet'))
+        : (this.currentRule?.id === 'empty_rows_cols'
+          ? 'empty rows & columns'
+          : (this.currentRule?.id === 'comment_rows_hash' || this.currentRule?.id === 'comment_rows_slash'
+            ? 'comment rows'
+            : 'corrections across sheet')))
       : `corrections in Col ${colIndex + 1}`;
     this.setView('detail', title, { scopeLabel });
     this.renderDetail();
@@ -765,10 +771,11 @@ export class MacroPane extends SideDrawerPane {
       if (item.isRowDeletion) {
         const hasDup = item.dupOfY !== undefined;
         const originRow = (item.dupOfY ?? 0) + 1;
+        const deletionLabel = item.deleteLabel || 'empty row';
         const tag = hasDup
           ? `<span class="validation-iso-tag dup-origin-link" title="Go to Row ${originRow}">dup of row ${originRow}</span>`
-          : `<span class="validation-iso-tag">empty row</span>`;
-        html += renderCard(i, selected, `<span class="diff-old">Row ${item.y + 1}</span>${tag}`, 'bin', hasDup ? 'Remove duplicate row' : 'Remove empty row', 'Keep row');
+          : `<span class="validation-iso-tag">${escapeHtml(deletionLabel)}</span>`;
+        html += renderCard(i, selected, `<span class="diff-old">Row ${item.y + 1}</span>${tag}`, 'bin', hasDup ? 'Remove duplicate row' : `Remove ${deletionLabel}`, 'Keep row');
       } else if (item.isColDeletion) {
         html += renderCard(i, selected, `<span class="diff-old">Col ${item.x + 1}</span><span class="validation-iso-tag">empty column</span>`, 'bin', 'Remove empty column', 'Keep column');
       } else {

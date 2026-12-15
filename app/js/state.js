@@ -27,6 +27,10 @@ export function setCsvHandle(handle) { activeCsvHandle = handle; }
 export function isPreserveQuotedEmpty() {
   return Boolean(activeCsvHandle?.getEditableDialect?.()?.preserveQuotedEmpty ?? settings.preserveQuotedEmpty);
 }
+export function getSourceDelimiter() {
+  const raw = activeCsvHandle?.sourceDelimiter ?? settings.delimiter ?? ',';
+  return raw === 'TAB' ? '\t' : raw;
+}
 
 /**
  * Registry of boot-time DOM singletons (panes, palette, footer, scrollers...).
@@ -212,7 +216,10 @@ Setting.list = [
   { title: 'CSV File Defaults' },
   { subhead: 'Read & Write' },
   { key: 'encoding', defaultValue: 'utf-8', name: 'Default encoding', list: [...ENCODING_OPTIONS], onChange: refreshFileInfo },
-  { key: 'delimiter', defaultValue: ',', name: 'Default delimiter', list: [...DELIMITER_OPTIONS], onChange: refreshSheetAndFileInfo },
+  { key: 'delimiter', defaultValue: ',', name: 'Default delimiter', list: [...DELIMITER_OPTIONS], onChange: () => {
+    if (!activeCsvHandle?._parsedDelimiter) dom.macroPane?.syncWithSheet?.();
+    refreshSheetAndFileInfo();
+  } },
   { key: 'escapeMode', defaultValue: 'rfc', name: 'Escape character standard', list: [...ESCAPE_MODE_OPTIONS], onChange: refreshSheetAndFileInfo },
   { key: 'preserveQuotedEmpty', defaultValue: false, name: 'Preserve quoted empty strings ("")', onChange: () => {
     dom.macroPane?.syncWithSheet?.();

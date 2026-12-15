@@ -1,7 +1,7 @@
 @import './tokens.css';
 
 @font-face {
-  font-family: "inconsolata";
+  font-family: "Inconsolata";
   src: url("../app/fonts/Inconsolata-Regular.woff2") format("woff2");
   font-weight: normal;
   font-style: normal;
@@ -9,7 +9,7 @@
 }
 
 @font-face {
-  font-family: "inconsolata";
+  font-family: "Inconsolata";
   src: url("../app/fonts/Inconsolata-Bold.woff2") format("woff2");
   font-weight: bold;
   font-style: normal;
@@ -637,7 +637,7 @@ header {
   margin: 36px 0;
   border-collapse: separate;
   border-spacing: 1px;
-  font-family: "inconsolata", var(--font-mono);
+  font-family: "Inconsolata", var(--font-mono);
   font-size: 13px;
   line-height: 1;
   background: #434c5e;

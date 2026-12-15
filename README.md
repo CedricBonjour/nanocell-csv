@@ -47,7 +47,9 @@ Open [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/) in Chrome, Edge,
 - **macOS** & **Linux**: Work in progress for executables and packaging for stores.
 
 ## The Killer Feature
-After install, **double-click a 5 GB+ file to preview it instantly** using regular-interval sampling of the data (header, evenly spaced slices, and footer) without loading it into RAM. Need to inspect every row? Click **Load Full File** to **stream the entire file on demand straight from disk** in Read-Only mode—no row limit, no freeze.
+After install, **double-click a 5 GB+ file to preview it instantly** using regular-interval sampling of the data (header, evenly spaced slices, and footer) without loading it into RAM. 
+
+Need to inspect every row? Click **Load Full File** to **stream the entire file on demand straight from disk** in Read-Only mode—no row limit, no freeze.
 
 ## Best At
 - **Verbatim Text Accuracy:** Every cell is handled as raw text. Leading zeros, `+` signs, dates, SKUs, and 64-bit IDs are never auto-converted, rounded, or silently rewritten.
@@ -70,12 +72,12 @@ After install, **double-click a 5 GB+ file to preview it instantly** using regul
 
 <div align="center">
   <img src="public/screenshot/nanocell-filter-validation-screenshot.webp" alt="Column Filtering and RFC 4180 Data Validation in NanoCell CSV" width="100%" />
-  <p><em>Filtering, RFC 4180 validation &amp; one-click cleanup macros</em></p>
+  <p><em>One-click cleanup macros</em></p>
 </div>
 
 <div align="center">
   <img src="public/screenshot/nanocell-fuzzy-command-screenshot.webp" alt="Fuzzy Command Palette in NanoCell CSV" width="100%" />
-  <p><em>Keyboard-first fuzzy command palette</em></p>
+  <p><em>Keyboard-first Navigation</em></p>
 </div>
 
 

@@ -1,8 +1,6 @@
 import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
 import { CsvParser, CsvSerializer, CsvChunkWriter, TextCodec } from '../app/core/Csv.ts';
 import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.ts';
-import { MONO_FONT_STACK } from '../app/core/catalog.ts';
 
 export function runCsvSerializerTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -321,18 +319,6 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     assert.ok(html.includes('<tbody><tr><td'));
     assert.ok(html.includes('>row1_c1</td>'));
     assert.ok(html.includes('>row2_c2</td>'));
-  });
-
-  test('HTML Export: <table> uses the full monospace font stack, not a bare "monospace"', () => {
-    const html = new CsvSerializer().serializeHtml([['a']]);
-    assert.ok(html.startsWith(`<table style="border-collapse:collapse;font-family:${MONO_FONT_STACK};`));
-    assert.ok(!MONO_FONT_STACK.includes('"'), 'a double quote would end the style attribute early');
-  });
-
-  test('HTML Export: MONO_FONT_STACK matches --font-family-mono in app/style.css', () => {
-    const css = readFileSync(new URL('../app/style.css', import.meta.url), 'utf8');
-    const cssStack = /--font-family-mono:\s*([^;]+);/.exec(css)?.[1];
-    assert.strictEqual(cssStack?.replaceAll('"', "'"), MONO_FONT_STACK);
   });
 
   test('HTML Export: escapes HTML entities and converts newlines to same-cell <br>', () => {

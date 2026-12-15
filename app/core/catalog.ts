@@ -18,11 +18,11 @@ export const THEME_BG1: Readonly<Record<string, string>> = {
 export const THEMES = Object.keys(THEME_BG1) as readonly string[];
 
 /**
- * Monospace font stack, the same list as `--font-family-mono` in app/style.css
- * (a test keeps the two in sync). Single quotes so it fits inside a
- * double-quoted inline `style` attribute, e.g. in Copy as HTML.
+ * Monospace font stack matching `--font-family-mono` in app/style.css.
+ * Uses single quotes so it fits safely inside a double-quoted inline `style`
+ * attribute (e.g. Copy as HTML).
  */
-export const MONO_FONT_STACK = "'inconsolata', 'SF Mono', Consolas, 'DejaVu Sans Mono', 'Roboto Mono', 'Courier New', Courier, monospace";
+export const MONO_FONT_STACK = "'Inconsolata', 'SF Mono', Consolas, 'DejaVu Sans Mono', 'Roboto Mono', 'Courier New', Courier, monospace";
 
 export const ENCODING_OPTIONS: readonly { readonly value: string; readonly label: string }[] = [
   { value: 'utf-8', label: 'UTF-8' },

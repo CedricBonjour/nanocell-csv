@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert';
 import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.ts';
+import { CsvSerializer } from '../app/core/Csv.ts';
 import {
   BOOLEAN_FORMATS,
   DataValidator,
@@ -473,6 +474,29 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(df.get(0, 3), '1250.00');
     assert.strictEqual(df.get(1, 3), 'CHF');
     assert.ok(elapsedMs < 500, `Expected < 500ms for 100k rows, took ${Math.round(elapsedMs)}ms`);
+  });
+
+  test('line_returns replaces LF, CRLF, CR, and mixed line breaks and passes the save guard', () => {
+    const df = new Dataframe([
+      ['lf', 'crlf', 'cr', 'mixed', 'number'],
+      ['First line\nSecond line', 'First line\r\nSecond line', 'First line\rSecond line', 'a\r\nb\rc\nd', '123.45']
+    ]);
+
+    const proposals = DataValidator.runRule(df, 'line_returns').proposals;
+    assert.deepStrictEqual(proposals.map(p => p.newValue), [
+      'First line|Second line',
+      'First line|Second line',
+      'First line|Second line',
+      'a|b|c|d'
+    ]);
+    assert.ok(proposals.every(p => p.x !== 4), 'Numeric cells must be left untouched');
+
+    DataValidator.applyProposals(df, 'line_returns', proposals, proposals);
+    const serialized = new CsvSerializer({ allowNewlinesOnSave: false }).serialize(df.data);
+    assert.strictEqual(
+      serialized,
+      'lf,crlf,cr,mixed,number\r\nFirst line|Second line,First line|Second line,First line|Second line,a|b|c|d,123.45'
+    );
   });
 
   test('preserveQuotedEmpty mode: Skips QUOTED_EMPTY_CELL across validation rules and macros only when preserveQuotedEmpty is true', () => {

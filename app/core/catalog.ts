@@ -241,7 +241,7 @@ export interface CommandMeta {
 }
 
 const BASE_COMMAND_DEFS: Record<string, CommandMeta> = {
-  about: { label: 'About', key: 'H', ctrl: true, shift: true, description: 'About' },
+  about: { label: 'About', description: 'About' },
   installApp: { label: 'Install Desktop App', description: 'Install NanoCell as standalone desktop app' },
   new: { label: 'New Sheet', key: 'N', ctrl: true, description: 'New sheet' },
   deleteRow: { label: 'Delete Row', key: 'BACKSPACE', ctrl: true, description: 'Delete Row' },

@@ -270,6 +270,7 @@ export class ContextMenu extends HTMLElement {
     this._commands = {};
     this.inline = false;
     this.booleanFormat = 'true/false';
+    this.commaReplacement = '-';
     this.headerEl = document.createElement('div');
     this.headerEl.className = 'cmenu-header';
     this.backGlyph = new Glyph('arrow_left', {
@@ -481,7 +482,7 @@ export class ContextMenu extends HTMLElement {
     this.formatScope = formatScope ?? (this.targetCols.length > 0 ? { cols: [...this.targetCols] } : null);
     this._rootHeaderText = header;
     if (booleanFormat !== undefined) this.booleanFormat = booleanFormat;
-    this.commaReplacement = commaReplacement;
+    if (commaReplacement !== undefined) this.commaReplacement = commaReplacement;
     if (actionIcons) {
       for (const [actionId, iconName] of Object.entries(actionIcons)) {
         const entry = this.actionMap.get(actionId);

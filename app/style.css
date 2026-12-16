@@ -2594,26 +2594,35 @@ ui-about {
   gap: 8px;
 }
 
-.about-footer-glyphs a {
+.about-footer-glyphs a,
+#about-share > a {
   display: inline-flex;
+  border: none;
 }
 
 #about-share {
-  --glyph-size: 36px;
   position: absolute;
   bottom: calc(100% + 8px);
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px;
-  width: min(280px, 95vw);
+  gap: 8px;
+  padding: 8px 10px;
+  width: min(216px, 95vw);
   max-height: calc(100dvh - 130px);
   overflow: auto;
 }
 
-#about-share > a {
-  display: flex;
+#about-share output {
+  width: 100%;
+  font-size: 12px;
+  color: var(--txt-soft);
+  text-align: center;
+}
+
+#about-share output:empty {
+  display: none;
 }
 
 #about-share output a {
@@ -2622,16 +2631,7 @@ ui-about {
 }
 
 #about-share output a:focus-visible {
-  outline: 1px solid;
-}
-
-#about-share output {
-  width: 100%;
-  text-align: center;
-}
-
-#about-share output:empty {
-  display: none;
+  outline: 1px solid var(--active);
 }
 
 .about-reset-checklist {

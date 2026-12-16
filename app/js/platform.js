@@ -169,30 +169,30 @@ export function getNewIssueUrl(appVersion, customEnv = env) {
   return `${GITHUB_REPO_URL}/issues/new?body=${encodeURIComponent(body)}`;
 }
 
+export const APP_URL = 'https://www.nanocell-csv.com/';
+
 export function getAppShare() {
   const data = {
     title: 'NanoCell CSV',
     text: 'Edit large CSV files offline with NanoCell.',
-    url: 'https://www.nanocell-csv.com/',
+    url: APP_URL,
   };
   const url = encodeURIComponent(data.url);
   const text = encodeURIComponent(data.text);
   const message = `${text}%20${url}`;
-  const links = {
-    LinkedIn: `https://www.linkedin.com/feed/?shareActive=true&text=${message}`,
-    X: `https://twitter.com/intent/tweet?text=${text}&url=${url}`,
-    Reddit: `https://www.reddit.com/submit?url=${url}&title=${text}`,
-    WhatsApp: `https://wa.me/?text=${message}`,
-    Mastodon: `https://share.joinmastodon.org/#text=${message}`,
-    Bluesky: `https://bsky.app/intent/compose?text=${message}`,
-    Facebook: `https://www.facebook.com/sharer/sharer.php?u=${url}`,
-    Email: `mailto:?subject=${encodeURIComponent(data.title)}&body=${message}`,
-  };
-  const inboxes = {
-    Instagram: 'https://www.instagram.com/direct/inbox/',
-    TikTok: 'https://www.tiktok.com/messages',
-  };
-  return { data, links, inboxes };
+  const targets = [
+    { label: 'LinkedIn', icon: 'logo_linkedin', href: `https://www.linkedin.com/feed/?shareActive=true&text=${message}` },
+    { label: 'X', icon: 'logo_x', href: `https://twitter.com/intent/tweet?text=${text}&url=${url}` },
+    { label: 'Reddit', icon: 'logo_reddit', href: `https://www.reddit.com/submit?url=${url}&title=${text}` },
+    { label: 'WhatsApp', icon: 'logo_whatsapp', href: `https://wa.me/?text=${message}` },
+    { label: 'Mastodon', icon: 'logo_mastodon', href: `https://share.joinmastodon.org/#text=${message}` },
+    { label: 'Bluesky', icon: 'logo_bluesky', href: `https://bsky.app/intent/compose?text=${message}` },
+    { label: 'Facebook', icon: 'logo_facebook', href: `https://www.facebook.com/sharer/sharer.php?u=${url}` },
+    { label: 'Email', icon: 'email', href: `mailto:?subject=${encodeURIComponent(data.title)}&body=${message}` },
+    { label: 'Instagram', icon: 'logo_instagram', href: 'https://www.instagram.com/direct/inbox/', copyFirst: true },
+    { label: 'TikTok', icon: 'logo_tiktok', href: 'https://www.tiktok.com/messages', copyFirst: true },
+  ];
+  return { data, targets };
 }
 
 export function createPwaManager(options = {}) {

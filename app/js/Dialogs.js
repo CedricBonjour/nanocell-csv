@@ -6,7 +6,7 @@
 
 import { dom, getSheet, getCsvHandle, isPreserveQuotedEmpty, Setting, settings } from './state.js';
 import { pwa, GITHUB_REPO_URL, getNewIssueUrl, getAppShare, env } from './platform.js';
-import { ModalCoordinator, defineEl, bindOverlayKeys, getFocusableElements, emitChange, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
+import { ModalCoordinator, defineEl, bindOverlayKeys, getFocusableElements, emitChange, formatThousands, formatCompactBytes, getTodayIsoDate, clamp, isImeComposing, insertAtCursor, escapeHtml, copyToClipboard, normalizeRemoteCsvUrl, buildNanoCellLink } from './utils.js';
 import { QUOTED_EMPTY_CELL, displayCellValue } from '../core/Dataframe.ts';
 import { isUrl } from '../core/catalog.ts';
 import { Glyph, createCheckboxRow } from './Glyph.js';
@@ -368,7 +368,15 @@ export class AboutDialog extends HTMLElement {
   }
 
   renderMain() {
-    const { data, links, inboxes } = getAppShare();
+    const { data, targets } = getAppShare();
+    const shareTargetsHtml = targets.map((t, idx) => (
+      t.copyFirst
+        ? `<ui-glyph icon="${t.icon}" data-action="copy-target" data-target-idx="${idx}" title="Copy for ${escapeHtml(t.label)}"></ui-glyph>`
+        : `<a href="${escapeHtml(t.href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(t.label)}" aria-label="${escapeHtml(t.label)}">
+             <ui-glyph icon="${t.icon}" role="presentation" tabindex="-1"></ui-glyph>
+           </a>`
+    )).join('');
+
     this.innerHTML = `
       <div class="about-brand" role="img" aria-label="NanoCell CSV Editor">
         <img src="/logo.svg" alt="" aria-hidden="true" />
@@ -382,29 +390,22 @@ export class AboutDialog extends HTMLElement {
       <div class="about-footer">
         <div class="about-footer-glyphs">
           <ui-glyph icon="copy" class="about-copy-btn" title="Copy version"></ui-glyph>
-          <ui-glyph icon="share" title="Share NanoCell" aria-expanded="false" aria-controls="about-share"></ui-glyph>
+          <ui-glyph icon="share" class="about-share-btn" title="Share NanoCell" aria-expanded="false" aria-controls="about-share"></ui-glyph>
           <a href="${GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer" title="GitHub Repository">
-            <ui-glyph icon="github-logo" title="GitHub Repository" tabindex="-1"></ui-glyph>
+            <ui-glyph icon="logo_github" role="presentation" tabindex="-1"></ui-glyph>
           </a>
           <a href="${getNewIssueUrl(this.version)}" target="_blank" rel="noopener noreferrer" title="Bug Report">
-            <ui-glyph icon="bug" title="Bug Report" tabindex="-1"></ui-glyph>
+            <ui-glyph icon="bug" role="presentation" tabindex="-1"></ui-glyph>
           </a>
           <ui-glyph icon="reload_file" class="about-reset-btn" title="Clear cache & reload latest version"></ui-glyph>
         </div>
         <div id="about-share" class="floating-panel" role="group" aria-label="Share NanoCell" hidden>
           <output></output>
-          <ui-glyph icon="link" title="Copy Link"></ui-glyph>
-          ${env.supportsWebShare ? '<ui-glyph icon="share" title="Share via device"></ui-glyph>' : ''}
-          ${Object.entries(links).map(([label, href]) =>
-            `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">
-              <ui-glyph icon="${label.toLowerCase()}" role="presentation" tabindex="-1"></ui-glyph>
-            </a>`
-          ).join('')}
-          ${Object.keys(inboxes).map(label =>
-            `<ui-glyph icon="${label.toLowerCase()}" title="Copy for ${label}"></ui-glyph>`
-          ).join('')}
+          <ui-glyph icon="link" data-action="copy-link" title="Copy Link"></ui-glyph>
+          ${env.supportsWebShare ? '<ui-glyph icon="share" data-action="web-share" title="Share via device"></ui-glyph>' : ''}
+          ${shareTargetsHtml}
         </div>
-        <ui-button href="${data.url}" target="_blank">www.nanocell-csv.com</ui-button>
+        <ui-button href="${escapeHtml(data.url)}" target="_blank">www.nanocell-csv.com</ui-button>
       </div>
     `;
 
@@ -416,19 +417,22 @@ export class AboutDialog extends HTMLElement {
       };
     }
 
-    const shareBtn = this.querySelector('[aria-controls="about-share"]');
+    const shareBtn = this.querySelector('.about-share-btn');
     const panel = this.querySelector('#about-share');
-    const copyLink = panel.querySelector('[icon="link"]');
+    const copyLinkBtn = panel.querySelector('[data-action="copy-link"]');
     const status = panel.querySelector('output');
     const setOpen = (open) => {
       panel.hidden = !open;
+      shareBtn.active = open;
       shareBtn.setAttribute('aria-expanded', String(open));
       status.textContent = '';
-      if (open) copyLink.focus();
+      if (open) copyLinkBtn.focus();
     };
     shareBtn.onclick = () => setOpen(panel.hidden);
     this.onclick = (event) => {
-      if (!panel.hidden && !shareBtn.contains(event.target) && !panel.contains(event.target)) setOpen(false);
+      if (panel.isConnected && !panel.hidden && !shareBtn.contains(event.target) && !panel.contains(event.target)) {
+        setOpen(false);
+      }
     };
     bindOverlayKeys(panel, {
       getFocusables: () => getFocusableElements(panel),
@@ -438,31 +442,37 @@ export class AboutDialog extends HTMLElement {
         shareBtn.focus();
       },
     });
-    const copy = async (label) => {
-      const text = label ? `${data.text} ${data.url}` : data.url;
-      const copied = await copyWithFeedback(text, '', { warnOnFail: false });
-      if (!copied) {
+    const copyShare = async (btn, target = null) => {
+      const text = target ? `${data.text} ${data.url}` : data.url;
+      if (!(await copyToClipboard(text))) {
         status.textContent = 'Clipboard copy blocked';
-      } else if (label) {
-        status.innerHTML = `Copied. Paste in <a href="${inboxes[label]}" target="_blank" rel="noopener noreferrer">${label}</a>.`;
+        return;
+      }
+      btn?.flash('on', 1200);
+      if (target) {
+        status.innerHTML = `Copied. Paste in <a href="${escapeHtml(target.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(target.label)}</a>.`;
       } else {
         status.textContent = 'Link copied';
       }
     };
-    copyLink.onclick = () => copy();
-    for (const label of Object.keys(inboxes)) {
-      panel.querySelector(`[icon="${label.toLowerCase()}"]`).onclick = () => copy(label);
-    }
-    if (env.supportsWebShare) {
-      panel.querySelector('[icon="share"]').onclick = async () => {
+    panel.addEventListener('click', async (event) => {
+      const btn = event.target.closest('ui-glyph[data-action]');
+      if (!btn) return;
+      const { action, targetIdx } = btn.dataset;
+      if (action === 'copy-link') {
+        await copyShare(btn);
+      } else if (action === 'copy-target') {
+        const target = targets[Number(targetIdx)];
+        if (target) await copyShare(btn, target);
+      } else if (action === 'web-share') {
         status.textContent = '';
         try {
           await navigator.share(data);
         } catch (err) {
-          if (err.name !== 'AbortError') status.textContent = 'Sharing failed. Try Copy Link.';
+          if (err?.name !== 'AbortError') status.textContent = 'Sharing failed. Try Copy Link.';
         }
-      };
-    }
+      }
+    });
 
     const resetBtn = this.querySelector('.about-reset-btn');
     if (resetBtn) {

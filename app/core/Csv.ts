@@ -1061,10 +1061,7 @@ export class CsvSerializer {
       const base = displayCellValue(h).trim() || `col_${colIdx + 1}`;
       let key = base;
       let suffix = 2;
-      while (usedHeaders.has(key)) {
-        key = `${base}_${suffix}`;
-        suffix++;
-      }
+      while (usedHeaders.has(key)) key = `${base}_${suffix++}`;
       usedHeaders.add(key);
       return key;
     });

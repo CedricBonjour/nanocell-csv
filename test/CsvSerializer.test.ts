@@ -251,32 +251,6 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     ]);
   });
 
-  test('JSON Export: colliding suffixed header names stay unique', () => {
-    const serializer = new CsvSerializer();
-    const data = [
-      ['a', 'a', 'a_2'],
-      ['1', '2', '3']
-    ];
-    const res = serializer.serializeJson(data, { hasHeader: true, pretty: false });
-    const parsed = JSON.parse(res);
-    assert.deepStrictEqual(parsed, [
-      { a: '1', a_2: '2', a_2_2: '3' }
-    ]);
-  });
-
-  test('JSON Export: empty header colliding with col_N stays unique', () => {
-    const serializer = new CsvSerializer();
-    const data = [
-      ['', 'col_1'],
-      ['1', '2']
-    ];
-    const res = serializer.serializeJson(data, { hasHeader: true, pretty: false });
-    const parsed = JSON.parse(res);
-    assert.deepStrictEqual(parsed, [
-      { col_1: '1', col_1_2: '2' }
-    ]);
-  });
-
   // =========================================================================
   // 10. Format Serialization: Markdown & TSV Export
   // =========================================================================

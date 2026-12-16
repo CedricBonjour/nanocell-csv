@@ -4,7 +4,7 @@
  * (Currency Column validation, extractCurrency, parseCurrencyNumber, headers, dates, and cell rules).
  */
 import assert from 'node:assert';
-import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.js';
+import { Dataframe, QUOTED_EMPTY_CELL, roundNumericString } from '../app/core/Dataframe.ts';
 import {
   BOOLEAN_FORMATS,
   DataValidator,
@@ -17,7 +17,7 @@ import {
   normalizeNumberString,
   parseCurrencyNumber,
   summarizePrecisionLoss
-} from '../app/core/DataValidator.js';
+} from '../app/core/DataValidator.ts';
 
 export function runDataValidatorTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -379,10 +379,10 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     const dfCoexist = new Dataframe([['25/06/2025'], ['06/25/2025']]);
     assert.strictEqual(DataValidator.validateDates(dfCoexist).reason, 'coexistence');
 
-    const dfRules = new Dataframe([['  hello   \u00A0 world  ', '3,14', 'a\nb', 'say "hi"', 'a,b', 'UPPER', 'café naïve ß', 'john doe']]);
+    const dfRules = new Dataframe([['  hello   \u00A0 world  ', '3,14', 'a\r\nb\rc\nd', 'say "hi"', 'a,b', 'UPPER', 'café naïve ß', 'john doe']]);
     assert.strictEqual(DataValidator.runRule(dfRules, 'trim_whitespace').proposals[0].newValue, 'hello world');
     assert.strictEqual(DataValidator.runRule(dfRules, 'numbers').proposals[0].newValue, '3.14');
-    assert.strictEqual(DataValidator.runRule(dfRules, 'line_returns').proposals[0].newValue, 'a|b');
+    assert.strictEqual(DataValidator.runRule(dfRules, 'line_returns').proposals[0].newValue, 'a|b|c|d');
     assert.strictEqual(DataValidator.runRule(dfRules, 'double_quotes').proposals[0].newValue, "say 'hi'");
     assert.strictEqual(DataValidator.runRule(dfRules, 'text_commas').proposals[1].newValue, 'a-b');
     assert.strictEqual(DataValidator.runRule(dfRules, 'lowercase').proposals[0].newValue, 'upper');
@@ -609,11 +609,10 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(preservedEmpty.length, 0);
   });
 
-  test('DEFAULT_MACROS excludes sql_ready and financial_clean macros and includes empty_rows_cols in clean_import', () => {
+  test('DEFAULT_MACROS keeps only clean_import without duplicate_rows and includes empty_rows_cols', () => {
     const ids = DEFAULT_MACROS.map(m => m.id);
-    assert.deepStrictEqual(ids, ['clean_import', 'strict_csv']);
-    assert.strictEqual(ids.includes('financial_clean'), false);
-    assert.strictEqual(ids.includes('sql_ready'), false);
+    assert.deepStrictEqual(ids, ['clean_import']);
+    assert.strictEqual(DEFAULT_MACROS[0].steps.includes('duplicate_rows'), false);
     assert.strictEqual(DEFAULT_MACROS[0].steps.includes('empty_rows_cols'), true);
   });
 
@@ -712,6 +711,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     DataValidator.executeMacro(dfMacro, DEFAULT_MACROS[0].steps);
     assert.deepStrictEqual(dfMacro.data, [
       ['name', 'unused'],
+      ['Alice', ''],
       ['Alice', ''],
     ]);
     // If header is also empty in an unused column, clean_import trims that column too
@@ -906,6 +906,7 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
         [3, '0,125', '0.125'],
         [4, '\u22121 234,56', '-1234.56'],
         [5, '-0', '0'],
+        [7, ' 42 ', '42'],
       ]
     );
 
@@ -1190,6 +1191,709 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
       [[0, 1, 'Yes'], [0, 2, 'No'], [0, 3, 'Yes'], [0, 4, 'No']]
     );
     assert.strictEqual(boolRule.label, 'Format Booleans (true/false)');
+  });
+
+  test('Standalone normalizeNumberString / parseCurrencyNumber / extractCurrency with explicit commaDecimal option', () => {
+    // Default (commaDecimal omitted / false) treats ^[1-9]\d{0,2},\d{3}$ as US thousands
+    const defaultCases: [string, string][] = [
+      ['1,000', '1000'],
+      ['1,234', '1234'],
+      ['12,345', '12345'],
+      ['999,567', '999567'],
+      ['-1,234', '-1234'],
+      ['(1,234)', '-1234'],
+      ['1,234-', '-1234'],
+      ['\u22121,234', '-1234'],
+      ['+1,234', '1234'],
+      ['  1,234  ', '1234'],
+    ];
+    for (const [input, expected] of defaultCases) {
+      assert.strictEqual(normalizeNumberString(input), expected, `default normalizeNumberString("${input}")`);
+      assert.strictEqual(normalizeNumberString(input, { commaDecimal: false }), expected, `commaDecimal:false("${input}")`);
+    }
+
+    // Explicit { commaDecimal: true } treats ^[1-9]\d{0,2},\d{3}$ as European 3-decimal comma
+    const euCases: [string, string][] = [
+      ['1,000', '1.000'],
+      ['1,234', '1.234'],
+      ['12,345', '12.345'],
+      ['999,567', '999.567'],
+      ['-1,234', '-1.234'],
+      ['(1,234)', '-1.234'],
+      ['1,234-', '-1.234'],
+      ['\u22121,234', '-1.234'],
+      ['+1,234', '1.234'],
+      ['  1,234  ', '1.234'],
+      // Unambiguous formats remain unaffected even with commaDecimal: true
+      ['0,875', '0.875'],
+      ['1250,875', '1250.875'],
+      ['1.234,567', '1234.567'],
+      ['1,234,567', '1234567'],
+      ['1,234.56', '1234.56'],
+      ['12,34,567', '1234567'],
+      ['1,234.-', '1234.00'],
+      ['1.234', '1.234'],
+      ['1.000', '1.000'],
+    ];
+    for (const [input, expected] of euCases) {
+      assert.strictEqual(normalizeNumberString(input, { commaDecimal: true }), expected, `commaDecimal:true("${input}")`);
+    }
+
+    assert.strictEqual(parseCurrencyNumber('1,234'), '1234.00');
+    assert.strictEqual(parseCurrencyNumber('1,234', { commaDecimal: true }), '1.23');
+    assert.strictEqual(parseCurrencyNumber('999,567', { commaDecimal: true }), '999.57');
+
+    const extDefault = extractCurrency('1,234 €');
+    assert.strictEqual(extDefault.iso3, 'EUR');
+    assert.strictEqual(extDefault.normalized, '1234');
+    const extEu = extractCurrency('1,234 €', { commaDecimal: true });
+    assert.strictEqual(extEu.iso3, 'EUR');
+    assert.strictEqual(extEu.normalized, '1.234');
+  });
+
+  test('European 3-decimal numbers (0,875 / 1,234 / 999,567 / 1250,875) across all 4 numeric rules and delimiters', () => {
+    const baseRows = [
+      ['weight_kg'],
+      ['0,875'],
+      ['1,234'],
+      ['999,567'],
+      ['1250,875'],
+    ];
+
+    // Works under every delimiter (';', ',', '\t', '|', and omitted) because column evidence resolves EU decimal comma
+    for (const delimiter of [';', ',', '\t', '|', undefined]) {
+      const df = new Dataframe(baseRows.map(r => [...r]), { hasHeader: true });
+      const opts = delimiter !== undefined ? { delimiter } : undefined;
+      const props = DataValidator.runRule(df, 'numbers', opts).proposals;
+      assert.deepStrictEqual(
+        props.map(p => [p.y, p.oldValue, p.newValue]),
+        [
+          [1, '0,875', '0.875'],
+          [2, '1,234', '1.234'],
+          [3, '999,567', '999.567'],
+          [4, '1250,875', '1250.875'],
+        ],
+        `numbers rule failed for delimiter=${JSON.stringify(delimiter)}`
+      );
+      DataValidator.applyProposals(df, 'numbers', props, props);
+      // Strictly idempotent on second pass (even under ';' delimiter: canonical dot 1.234 is never altered)
+      assert.strictEqual(
+        DataValidator.runRule(df, 'numbers', opts).proposals.length,
+        0,
+        `numbers rule must be idempotent for delimiter=${JSON.stringify(delimiter)}`
+      );
+    }
+
+    // Format Integers rounds 1,234 -> 1 and 999,567 -> 1000 (not 1234 / 999567!)
+    for (const delimiter of [';', ',']) {
+      const dfInt = new Dataframe(baseRows.map(r => [...r]), { hasHeader: true });
+      const intProps = DataValidator.runRule(dfInt, 'integers', { delimiter }).proposals;
+      assert.deepStrictEqual(
+        intProps.map(p => [p.y, p.oldValue, p.newValue]),
+        [
+          [1, '0,875', '1'],
+          [2, '1,234', '1'],
+          [3, '999,567', '1000'],
+          [4, '1250,875', '1251'],
+        ],
+        `integers rule failed for delimiter=${delimiter}`
+      );
+    }
+
+    // Format & Split Currency + Format Currency (No Split) treat 1,234 € as 1.234 -> 1.23 EUR WITH precision-loss flag
+    const currRows = [
+      ['unit_price'],
+      ['0,875 €'],
+      ['1,234 €'],
+      ['999,567 €'],
+      ['1250,875 €'],
+    ];
+    for (const delimiter of [';', ',']) {
+      const dfSplit = new Dataframe(currRows.map(r => [...r]), { hasHeader: true });
+      const splitProps = DataValidator.runRule(dfSplit, 'currency_split', { delimiter }).proposals;
+      assert.deepStrictEqual(
+        splitProps.map(p => [p.y, p.newValue, p.iso3, Boolean(p.hasPrecisionLoss)]),
+        [
+          [1, '0.88', 'EUR', true],
+          [2, '1.23', 'EUR', true],
+          [3, '999.57', 'EUR', true],
+          [4, '1250.88', 'EUR', true],
+        ],
+        `currency_split failed for delimiter=${delimiter}`
+      );
+
+      const dfInline = new Dataframe(currRows.map(r => [...r]), { hasHeader: true });
+      const inlineProps = DataValidator.runRule(dfInline, 'currency_inline', { delimiter }).proposals;
+      assert.deepStrictEqual(
+        inlineProps.map(p => [p.y, p.newValue, Boolean(p.hasPrecisionLoss)]),
+        [
+          [1, '0.88 EUR', true],
+          [2, '1.23 EUR', true],
+          [3, '999.57 EUR', true],
+          [4, '1250.88 EUR', true],
+        ],
+        `currency_inline failed for delimiter=${delimiter}`
+      );
+    }
+
+    // Signs, accounting parentheses, trailing minus, unicode minus, and whitespace in an EU column
+    const dfSigned = new Dataframe([
+      ['delta'],
+      ['0,875'],
+      ['-1,234'],
+      ['(999,567)'],
+      ['12,345-'],
+      ['\u22124,500'],
+      ['+2,750'],
+      ['  3,125  '],
+      ['N/A'],
+      [''],
+      ['approx 1,234.56 kg'], // prose containing US-like text must be ignored, never poison EU evidence
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfSigned, 'numbers', { delimiter: ',' }).proposals.map(p => p.newValue),
+      ['0.875', '-1.234', '-999.567', '-12.345', '-4.500', '2.750', '3.125']
+    );
+
+    // Signed / accounting negative EU 3-decimal currencies + half-up rounding + Undo/Redo
+    const dfSignedCurr = new Dataframe([
+      ['amt'],
+      ['(0,875 €)'],
+      ['(1,234 €)'],
+      ['-999,567 €'],
+      ['12,345- €'],
+      ['\u22122,500 €'],
+    ], { hasHeader: true });
+    const signedCurrProps = DataValidator.runRule(dfSignedCurr, 'currency_inline', { delimiter: ',' }).proposals;
+    assert.deepStrictEqual(
+      signedCurrProps.map(p => [p.y, p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [
+        [1, '-0.88 EUR', true],
+        [2, '-1.23 EUR', true],
+        [3, '-999.57 EUR', true],
+        [4, '-12.35 EUR', true],
+        [5, '-2.50 EUR', true],
+      ]
+    );
+    const origSnapshot = dfSignedCurr.data.map(r => [...r]);
+    DataValidator.applyProposals(dfSignedCurr, 'currency_inline', signedCurrProps, signedCurrProps);
+    dfSignedCurr.undo();
+    assert.deepStrictEqual(dfSignedCurr.data, origSnapshot, 'Undo must restore exact original EU currency values');
+    dfSignedCurr.redo();
+    assert.strictEqual(dfSignedCurr.get(0, 2), '-1.23 EUR');
+
+    // Zero-decimal / half-up rounding in integers rule on EU 3-decimal column
+    const dfZeroInt = new Dataframe([['val'], ['0,000'], ['1,000'], ['-1,000'], ['1,500'], ['-1,500']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfZeroInt, 'integers', { delimiter: ',' }).proposals.map(p => p.newValue),
+      ['0', '1', '-1', '2', '-2']
+    );
+  });
+
+  test('Column-level evidence disambiguation across every international format variety', () => {
+    // Every unambiguous EU format in the same column forces 1,234 -> 1.234 (even with ',' delimiter!)
+    const euEvidenceSamples: [string, string][] = [
+      ['0,5', 'trailing-zero stripped 1-decimal'],
+      ['1,25', 'trailing-zero stripped 2-decimal'],
+      ['3,14159', '5-decimal comma'],
+      [',99', 'leading comma'],
+      ['00,125', 'leading-zero comma decimal'],
+      ['1.234,56', 'EU dot thousands + comma decimal'],
+      ['1.000.000', 'EU multi-dot thousands integer'],
+      ['1 234,567', 'French space thousands + comma decimal'],
+      ['1\u00A0234,50', 'NBSP thousands + comma decimal'],
+      ['1\u202F234,50', 'narrow NBSP thousands + comma decimal'],
+      ["1'234,567", 'Swiss apostrophe + comma decimal'],
+      ['100,-', 'German/Swiss comma-dash cents'],
+    ];
+    for (const [peer, label] of euEvidenceSamples) {
+      const df = new Dataframe([['val'], [peer], ['1,234'], ['999,567']], { hasHeader: true });
+      const props = DataValidator.runRule(df, 'numbers', { delimiter: ',' }).proposals;
+      assert.strictEqual(props.find(p => p.y === 2)?.newValue, '1.234', `EU peer (${label}: "${peer}") -> 1.234`);
+      assert.strictEqual(props.find(p => p.y === 3)?.newValue, '999.567', `EU peer (${label}: "${peer}") -> 999.567`);
+    }
+
+    // Partially normalized EU column (canonical 0.875 coexists with EU 1250,875 and zero comma_thousands)
+    const dfPartialEu = new Dataframe([['val'], ['0.875'], ['1,234'], ['1250,875']], { hasHeader: true });
+    const partialProps = DataValidator.runRule(dfPartialEu, 'numbers', { delimiter: ',' }).proposals;
+    assert.deepStrictEqual(
+      partialProps.map(p => [p.y, p.newValue]),
+      [[2, '1.234'], [3, '1250.875']]
+    );
+
+    // Every unambiguous US/dot-decimal format in the same column forces 1,000 -> 1000 (even under ';' delimiter!)
+    const usEvidenceSamples: [string, string][] = [
+      ['1,234.56', 'US comma thousands + dot decimal'],
+      ['1,234,567', 'US multi-comma thousands'],
+      ['12,34,567', 'Indian lakh grouping'],
+      ['12.50', 'plain 2-decimal dot'],
+      ['0.875', 'leading-zero 3-decimal dot'],
+      ['1250.875', '4-digit dot decimal'],
+      ['.5', 'leading dot decimal'],
+      ["1'234.56", 'Swiss apostrophe + dot decimal'],
+      ['1 234.50', 'space thousands + dot decimal'],
+      ['100.-', 'Swiss dot-dash cents'],
+      ['1,234.-', 'US comma thousands + dot-dash'],
+    ];
+    for (const [peer, label] of usEvidenceSamples) {
+      const df = new Dataframe([['val'], [peer], ['1,000'], ['12,345']], { hasHeader: true });
+      const props = DataValidator.runRule(df, 'numbers', { delimiter: ';' }).proposals;
+      assert.strictEqual(props.find(p => p.y === 2)?.newValue, '1000', `US peer (${label}: "${peer}") -> 1000`);
+      assert.strictEqual(props.find(p => p.y === 3)?.newValue, '12345', `US peer (${label}: "${peer}") -> 12345`);
+    }
+
+    // Single ambiguous dot (1.000 / 1.234) is neutral: does NOT falsely override ';' delimiter
+    const dfAmbigDot = new Dataframe([['val'], ['1.000'], ['1,250'], ['2,500']], { hasHeader: true });
+    const ambigDotProps = DataValidator.runRule(dfAmbigDot, 'numbers', { delimiter: ';' }).proposals;
+    assert.deepStrictEqual(
+      ambigDotProps.map(p => [p.y, p.oldValue, p.newValue]),
+      [
+        [2, '1,250', '1.250'],
+        [3, '2,500', '2.500'],
+      ]
+    );
+
+    // Explicitly mixed column (both comma_decimal AND comma_thousands) defaults ambiguous cells safely to thousands
+    for (const delimiter of [',', ';']) {
+      const dfMixed = new Dataframe([['val'], ['1,234.56'], ['0,875'], ['1,000']], { hasHeader: true });
+      const mixedProps = DataValidator.runRule(dfMixed, 'numbers', { delimiter }).proposals;
+      assert.deepStrictEqual(
+        mixedProps.map(p => [p.y, p.newValue]),
+        [[1, '1234.56'], [2, '0.875'], [3, '1000']],
+        `mixed column failed for delimiter=${delimiter}`
+      );
+    }
+  });
+
+  test('Tiered fallback: Selection (range) -> Full Column -> Multi-Col Selection -> Sheet -> Semicolon Delimiter -> US Default', () => {
+    // 1. Single-cell range selection on 1,234 falls back to full column evidence (even under ',' delimiter)
+    const dfEuCol = new Dataframe([
+      ['weight_kg'],
+      ['0,875'],
+      ['1,234'],
+      ['999,567'],
+      ['1250,875'],
+    ], { hasHeader: true });
+    const singleCellProps = DataValidator.runRule(dfEuCol, 'numbers', {
+      delimiter: ',',
+      range: { xmin: 0, xmax: 0, ymin: 2, ymax: 2 },
+    }).proposals;
+    assert.deepStrictEqual(singleCellProps.map(p => [p.y, p.newValue]), [[2, '1.234']]);
+
+    // 2. Partial ambiguous range (rows 2-3 only) falls back to full column evidence
+    const twoCellProps = DataValidator.runRule(dfEuCol, 'numbers', {
+      delimiter: ',',
+      range: { xmin: 0, xmax: 0, ymin: 2, ymax: 3 },
+    }).proposals;
+    assert.deepStrictEqual(twoCellProps.map(p => [p.y, p.newValue]), [[2, '1.234'], [3, '999.567']]);
+
+    // 3. Selection-first isolates a clean EU slice OR clean US slice inside a mixed US/EU column
+    const dfMixedCol = new Dataframe([
+      ['amount'],
+      ['1,234.56'], // row 1: US
+      ['1,000'],    // row 2: ambiguous (US slice)
+      ['500'],      // row 3: neutral
+      ['0,875'],    // row 4: EU
+      ['1,234'],    // row 5: ambiguous (EU slice)
+      ['1250,875'], // row 6: EU
+    ], { hasHeader: true });
+    const euSlice = DataValidator.runRule(dfMixedCol, 'numbers', {
+      delimiter: ',',
+      range: { xmin: 0, xmax: 0, ymin: 4, ymax: 6 },
+    }).proposals;
+    assert.deepStrictEqual(
+      euSlice.map(p => [p.y, p.newValue]),
+      [[4, '0.875'], [5, '1.234'], [6, '1250.875']],
+      'EU sub-range must not be poisoned by US rows outside selection'
+    );
+    const usSlice = DataValidator.runRule(dfMixedCol, 'numbers', {
+      delimiter: ';',
+      range: { xmin: 0, xmax: 0, ymin: 3, ymax: 1 }, // reversed drag coordinates (bottom-up selection)
+    }).proposals;
+    assert.deepStrictEqual(
+      usSlice.map(p => [p.y, p.newValue]),
+      [[1, '1234.56'], [2, '1000']],
+      'US sub-range (even with reversed coordinates) must resolve to thousands under semicolon delimiter'
+    );
+
+    // 4. Independent column inference in same sheet (EU col 0 + US col 1 simultaneously)
+    const dfTwoCols = new Dataframe([
+      ['weight_kg', 'population'],
+      ['0,875', '1,234.56'],
+      ['1,234', '1,000'],
+      ['1250,875', '12,345'],
+    ], { hasHeader: true });
+    const twoColProps = DataValidator.runRule(dfTwoCols, 'numbers', { delimiter: ',' }).proposals;
+    assert.deepStrictEqual(
+      twoColProps.map(p => [p.x, p.y, p.newValue]),
+      [
+        [0, 1, '0.875'],
+        [1, 1, '1234.56'],
+        [0, 2, '1.234'],
+        [1, 2, '1000'],
+        [0, 3, '1250.875'],
+        [1, 3, '12345'],
+      ]
+    );
+
+    // 5. All-ambiguous column (exchange rates 1,085 / 1,092 / 1,104)
+    const dfRatesOnly = new Dataframe([
+      ['eur_usd'],
+      ['1,085'],
+      ['1,092'],
+      ['1,104'],
+    ], { hasHeader: true });
+    // Tier 4: ';' delimiter -> decimal comma
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfRatesOnly, 'numbers', { delimiter: ';' }).proposals.map(p => p.newValue),
+      ['1.085', '1.092', '1.104']
+    );
+    // Tier 5: ',' delimiter with no EU evidence -> US thousands default
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfRatesOnly, 'numbers', { delimiter: ',' }).proposals.map(p => p.newValue),
+      ['1085', '1092', '1104']
+    );
+
+    // 6. Tier 3b: Sheet-wide EU evidence rescues all-ambiguous column even under ',' delimiter
+    const dfSheetEu = new Dataframe([
+      ['price', 'eur_usd'],
+      ['19,99', '1,085'],
+      ['45,50', '1,092'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfSheetEu, 'numbers', { delimiter: ',', cols: [1] }).proposals.map(p => p.newValue),
+      ['1.085', '1.092']
+    );
+
+    // Sheet-wide currency column ('19,99 €') also informs sibling pure-number column when running 'numbers'
+    const dfSheetCurrencyEu = new Dataframe([
+      ['item', 'price', 'weight_kg'],
+      ['Coffee', '19,99 €', '1,250'],
+      ['Tea', '12,50 €', '1,000'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfSheetCurrencyEu, 'numbers', { delimiter: ',' }).proposals.map(p => [p.x, p.y, p.newValue]),
+      [[2, 1, '1.250'], [2, 2, '1.000']]
+    );
+
+    // 7. Tier 3a: Multi-column selection isolates EU sibling columns despite unselected US column elsewhere in sheet
+    const dfMultiColScope = new Dataframe([
+      ['us_rev', 'eu_price', 'eu_rate'],
+      ['$1,234.56', '19,99', '1,085'],
+      ['$2,500.00', '45,50', '1,092'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfMultiColScope, 'numbers', { delimiter: ',', cols: [1, 2] }).proposals.map(p => [p.x, p.y, p.newValue]),
+      [[1, 1, '19.99'], [2, 1, '1.085'], [1, 2, '45.50'], [2, 2, '1.092']]
+    );
+
+    // 8. Sequential column-by-column formatting in a ';' file: formatting Col 0 first MUST NOT poison Col 1!
+    const dfSeq = new Dataframe([
+      ['price', 'eur_usd'],
+      ['19,99', '1,085'],
+      ['45,50', '1,092'],
+    ], { hasHeader: true });
+    const col0Props = DataValidator.runRule(dfSeq, 'numbers', { delimiter: ';', cols: [0] }).proposals;
+    DataValidator.applyProposals(dfSeq, 'numbers', col0Props, col0Props);
+    assert.deepStrictEqual(dfSeq.data, [['price', 'eur_usd'], ['19.99', '1,085'], ['45.50', '1,092']]);
+    const col1Props = DataValidator.runRule(dfSeq, 'numbers', { delimiter: ';', cols: [1] }).proposals;
+    assert.deepStrictEqual(
+      col1Props.map(p => p.newValue),
+      ['1.085', '1.092'],
+      'Already-normalized 19.99 in Col 0 must not override semicolon delimiter for Col 1'
+    );
+
+    // 9. Explicit comma_thousands in another column overrides ';' delimiter for English semicolon dumps
+    const dfEngSemicolon = new Dataframe([
+      ['revenue', 'units'],
+      ['1,234.56', '1,000'],
+      ['2,500.00', '2,500'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfEngSemicolon, 'numbers', { delimiter: ';', cols: [1] }).proposals.map(p => p.newValue),
+      ['1000', '2500']
+    );
+
+    // 10. Mixed sheet (EU col + plain dot-decimal col) under ',' delimiter is conservative (defaults ambiguous col to thousands)
+    const dfMixedSheet = new Dataframe([
+      ['eu_col', 'us_col', 'ambig'],
+      ['19,99', '12.50', '1,085'],
+      ['45,50', '34.99', '1,092'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfMixedSheet, 'numbers', { delimiter: ',', cols: [2] }).proposals.map(p => p.newValue),
+      ['1085', '1092']
+    );
+
+    // 11. Headerless tables, header text immunity, preserveQuotedEmpty, and explicit commaDecimal override
+    const dfHeaderless = new Dataframe([['0,875'], ['1,234']], { hasHeader: false });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfHeaderless, 'numbers', { delimiter: ',' }).proposals.map(p => p.newValue),
+      ['0.875', '1.234']
+    );
+
+    const dfNumericHeader = new Dataframe([['Price (1,234.56)'], ['1,085'], ['1,092']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfNumericHeader, 'numbers', { delimiter: ';' }).proposals.map(p => p.newValue),
+      ['1.085', '1.092'],
+      'Header row text must never contribute to numeric locale evidence'
+    );
+
+    const dfQuotedEmpty = new Dataframe([['weight'], ['0,875'], [QUOTED_EMPTY_CELL], ['1,234']], { hasHeader: true });
+    const qeProps = DataValidator.runRule(dfQuotedEmpty, 'numbers', { delimiter: ',', preserveQuotedEmpty: true }).proposals;
+    assert.deepStrictEqual(qeProps.map(p => [p.y, p.newValue]), [[1, '0.875'], [3, '1.234']]);
+
+    // Tier 0 explicit override beats both delimiter and column evidence
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfRatesOnly, 'numbers', { delimiter: ',', commaDecimal: true }).proposals.map(p => p.newValue),
+      ['1.085', '1.092', '1.104']
+    );
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfEuCol, 'numbers', { delimiter: ';', commaDecimal: false }).proposals.map(p => p.newValue),
+      ['0.875', '1234', '999567', '1250.875']
+    );
+  });
+
+  test('Multi-currency disambiguation, zero-decimal currencies (JPY/KRW/VND/CLP), macros, and 100k EU benchmark', () => {
+    // 1. Exact multi-currency-invoices.csv dataset under BOTH ',' and ';' delimiters: ¥185,000 must stay 185000.00 JPY!
+    const multiCurrRows = [
+      ['invoice_id', 'raw_amount'],
+      ['1', "CHF 4'500.-"],
+      ['2', '€1.234,56'],
+      ['3', '($3,200.50)'],
+      ['4', '£2,340.50'],
+      ['5', '¥185,000'],
+      ['6', '₹1,23,456.78'],
+      ['7', '(€1.420,00)'],
+      ['8', 'CA$ 4,800.00'],
+      ['9', "SFr. 2'400.-"],
+      ['10', 'kr. 12 500,00'],
+      ['11', 'R$ 3.450,00'],
+      ['12', '15 400,50 EUR'],
+    ];
+    for (const delimiter of [',', ';']) {
+      const df = new Dataframe(multiCurrRows.map(r => [...r]), { hasHeader: true });
+      const props = DataValidator.runRule(df, 'currency_split', { delimiter, cols: [1] }).proposals;
+      const jpy = props.find(p => p.y === 5)!;
+      assert.strictEqual(jpy.newValue, '185000.00', `¥185,000 must stay 185000.00 under delimiter=${delimiter}`);
+      assert.strictEqual(jpy.iso3, 'JPY');
+      assert.strictEqual(Boolean(jpy.hasPrecisionLoss), false);
+    }
+
+    // 2. Per-currency disambiguation inside a single mixed-currency column
+    const dfPerCurr = new Dataframe([
+      ['amount'],
+      ['0,875 €'],
+      ['1,234 €'],
+      ['$1,200.50'],
+      ['$1,000'],
+    ], { hasHeader: true });
+    const perCurrProps = DataValidator.runRule(dfPerCurr, 'currency_inline', { delimiter: ',' }).proposals;
+    assert.deepStrictEqual(
+      perCurrProps.map(p => [p.y, p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [
+        [1, '0.88 EUR', true],
+        [2, '1.23 EUR', true],
+        [3, '1200.50 USD', false],
+        [4, '1000.00 USD', false],
+      ]
+    );
+    // Selecting only rows 2..4 still resolves 1,234 € via full-column EUR evidence (row 1)
+    const partialCurrProps = DataValidator.runRule(dfPerCurr, 'currency_inline', {
+      delimiter: ',',
+      range: { xmin: 0, xmax: 0, ymin: 2, ymax: 4 },
+    }).proposals;
+    assert.deepStrictEqual(
+      partialCurrProps.map(p => [p.y, p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [
+        [2, '1.23 EUR', true],
+        [3, '1200.50 USD', false],
+        [4, '1000.00 USD', false],
+      ]
+    );
+
+    // 3. Multi-currency without USD decimal peers:
+    // Under ',' delimiter, EUR must NOT contaminate USD -> $1,000 stays 1000.00 USD
+    const dfNoContam = new Dataframe([['price'], ['45,50 €'], ['$1,000']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfNoContam, 'currency_inline', { delimiter: ',' }).proposals.map(p => p.newValue),
+      ['45.50 EUR', '1000.00 USD']
+    );
+    // Under ';' delimiter with all EU-formatted currencies (no comma_thousands), 1,899 USD resolves via ';' to 1.90 USD
+    const dfEuMultiSemi = new Dataframe([['price'], ['45,50 €'], ['12,30 GBP'], ['1,899 USD']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfEuMultiSemi, 'currency_inline', { delimiter: ';' }).proposals.map(p => [p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [['45.50 EUR', false], ['12.30 GBP', false], ['1.90 USD', true]]
+    );
+    // Selection-first per-currency isolation inside a mixed single-currency column
+    const dfMixedEur = new Dataframe([
+      ['price'],
+      ['1,234.56 €'], // US-style EUR
+      ['1,000 €'],
+      ['0,875 €'],    // EU-style EUR
+      ['1,234 €'],
+      ['1250,875 €'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfMixedEur, 'currency_inline', {
+        delimiter: ',',
+        range: { xmin: 0, xmax: 0, ymin: 3, ymax: 5 },
+      }).proposals.map(p => [p.y, p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [[3, '0.88 EUR', true], [4, '1.23 EUR', true], [5, '1250.88 EUR', true]]
+    );
+
+    // 4. Zero-decimal currencies (JPY, KRW, VND, CLP) never default to 3-decimal comma even in ';' files
+    const dfZeroDec = new Dataframe([
+      ['price'],
+      ['¥185,000'],
+      ['₩50,000'],
+      ['25,000 ₫'],
+      ['CLP$ 12,500'],
+    ], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfZeroDec, 'currency_inline', { delimiter: ';' }).proposals.map(p => [p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [
+        ['185000.00 JPY', false],
+        ['50000.00 KRW', false],
+        ['25000.00 VND', false],
+        ['12500.00 CLP', false],
+      ]
+    );
+    // Unless explicit per-currency comma-decimal evidence exists for that currency
+    const dfExplicitJpyDec = new Dataframe([['rate'], ['0,500 JPY'], ['1,234 JPY']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfExplicitJpyDec, 'currency_inline', { delimiter: ',' }).proposals.map(p => [p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [['0.50 JPY', true], ['1.23 JPY', true]]
+    );
+
+    // 5. Single-currency French ERP exporting USD with decimal commas + all-ambiguous EU fuel prices
+    const dfFrUsd = new Dataframe([['price'], ['0,875 USD'], ['1,234 USD'], ['1250,875 USD']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfFrUsd, 'currency_inline', { delimiter: ',' }).proposals.map(p => [p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [['0.88 USD', true], ['1.23 USD', true], ['1250.88 USD', true]]
+    );
+
+    const dfEuFuel = new Dataframe([['price_per_l'], ['1,899 €'], ['1,949 €']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfEuFuel, 'currency_inline', { delimiter: ';' }).proposals.map(p => [p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [['1.90 EUR', true], ['1.95 EUR', true]]
+    );
+
+    // 6. Bare number inside single-currency EU column inherits column comma-decimal evidence
+    const dfBareInEu = new Dataframe([['price'], ['45,50 €'], ['1,234']], { hasHeader: true });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfBareInEu, 'currency_inline', { delimiter: ',' }).proposals.map(p => [p.newValue, Boolean(p.hasPrecisionLoss)]),
+      [['45.50 EUR', false], ['1.23', true]]
+    );
+
+    // 7. executeMacro propagates delimiter & aborts atomically on precision loss for EU 3-decimal numbers/currencies
+    const initialMacro = [
+      ['item', 'weight', 'price'],
+      ['  A  ', '  1,234  ', '  1,899 €  '],
+      ['  B  ', '  2,500  ', '  1,949 €  '],
+    ];
+    const dfMacro = new Dataframe(initialMacro.map(r => [...r]), { hasHeader: true });
+    // Whole-sheet currency_split sees 3-decimal precision loss on BOTH normalized weight (1.234, 2.500) and price (1,899 €, 1,949 €)
+    const abortedAll = DataValidator.executeMacro(dfMacro, ['trim_whitespace', 'numbers', 'currency_split'], {
+      delimiter: ';',
+      abortOnPrecisionLoss: true,
+    });
+    assert.strictEqual(abortedAll.totalChanges, 0);
+    assert.strictEqual(abortedAll.precisionLoss?.count, 4);
+    assert.deepStrictEqual(abortedAll.precisionLoss?.sample, { oldValue: '1.234', newValue: '1.23' });
+    assert.deepStrictEqual(dfMacro.data, initialMacro, 'Aborted macro must roll back trim_whitespace and numbers');
+
+    // Pure trim + numbers macro formats EU 3-decimal weights without touching currency strings
+    const numMacroRes = DataValidator.executeMacro(dfMacro, ['trim_whitespace', 'numbers'], { delimiter: ';' });
+    assert.ok(numMacroRes.totalChanges > 0);
+    assert.deepStrictEqual(dfMacro.data, [
+      ['item', 'weight', 'price'],
+      ['A', '1.234', '1,899 €'],
+      ['B', '2.500', '1,949 €'],
+    ]);
+
+    // Column-scoped currency_split on price detects precision loss on the 2 EUR cells and preserves 3-decimal weight
+    const abortedPrice = DataValidator.executeMacro(dfMacro, ['currency_split'], {
+      delimiter: ';',
+      cols: [2],
+      abortOnPrecisionLoss: true,
+    });
+    assert.strictEqual(abortedPrice.totalChanges, 0);
+    assert.strictEqual(abortedPrice.precisionLoss?.count, 2);
+    assert.deepStrictEqual(abortedPrice.precisionLoss?.sample, { oldValue: '1,899 €', newValue: '1.90' });
+
+    const confirmedPrice = DataValidator.executeMacro(dfMacro, ['currency_split'], {
+      delimiter: ';',
+      cols: [2],
+    });
+    assert.strictEqual(confirmedPrice.totalChanges, 2);
+    assert.deepStrictEqual(dfMacro.data, [
+      ['item', 'weight', 'price', 'price_currency'],
+      ['A', '1.234', '1.90', 'EUR'],
+      ['B', '2.500', '1.95', 'EUR'],
+    ]);
+
+    // 8. Performance benchmark: 100,000 European 3-decimal rows (50,000 ambiguous cells) in < 500ms
+    const perfRows: string[][] = [['id', 'weight_kg']];
+    const perfSamples = ['0,875', '1,234', '999,567', '1250,875'];
+    for (let i = 0; i < 100_000; i++) {
+      perfRows.push([String(i), perfSamples[i % perfSamples.length]]);
+    }
+    const dfPerf = new Dataframe(perfRows, { hasHeader: true });
+    const t0 = performance.now();
+    const perfProps = DataValidator.runRule(dfPerf, 'numbers', { delimiter: ';' }).proposals;
+    const elapsedMs = performance.now() - t0;
+    assert.strictEqual(perfProps.length, 100_000);
+    assert.strictEqual(perfProps[0].newValue, '0.875');
+    assert.strictEqual(perfProps[1].newValue, '1.234');
+    assert.strictEqual(perfProps[2].newValue, '999.567');
+    assert.strictEqual(perfProps[3].newValue, '1250.875');
+    assert.ok(elapsedMs < 500, `Expected < 500ms for 100k EU 3-decimal rows, took ${Math.round(elapsedMs)}ms`);
+  });
+
+  test('comment_rows_hash and comment_rows_slash detect and remove matching first-cell comment rows', () => {
+    const df = new Dataframe([
+      ['name', 'url'],
+      ['# metadata', 'x'],
+      ['   // note', 'y'],
+      ['alice', 'https://example.com/#frag'],
+      ['bob', '#N/A'],
+      ['https://example.com', 'z'],
+      ['#N/A', 'excel_na'],
+      ['  #VALUE!  ', 'excel_err'],
+      ['#REF!', 'excel_ref'],
+      ['#DIV/0!', 'excel_div'],
+      ['#NAME?', 'excel_name'],
+    ], { hasHeader: true });
+
+    const hashProps = DataValidator.runRule(df, 'comment_rows_hash').proposals;
+    assert.deepStrictEqual(hashProps.map(p => [p.y, p.isRowDeletion, p.newValue]), [
+      [1, true, 'comment row (#)'],
+    ]);
+    const slashProps = DataValidator.runRule(df, 'comment_rows_slash').proposals;
+    assert.deepStrictEqual(slashProps.map(p => [p.y, p.isRowDeletion, p.newValue]), [
+      [2, true, 'comment row (//)'],
+    ]);
+
+    DataValidator.executeMacro(df, ['comment_rows_hash', 'comment_rows_slash']);
+    assert.deepStrictEqual(df.data, [
+      ['name', 'url'],
+      ['alice', 'https://example.com/#frag'],
+      ['bob', '#N/A'],
+      ['https://example.com', 'z'],
+      ['#N/A', 'excel_na'],
+      ['  #VALUE!  ', 'excel_err'],
+      ['#REF!', 'excel_ref'],
+      ['#DIV/0!', 'excel_div'],
+      ['#NAME?', 'excel_name'],
+    ]);
+
+    // All-comment headerless sheet never proposes deleting down to 0 rows
+    const dfAllComments = new Dataframe([['# a'], ['# b']], { hasHeader: false });
+    assert.deepStrictEqual(
+      DataValidator.runRule(dfAllComments, 'comment_rows_hash').proposals.map(p => p.y),
+      [1]
+    );
   });
 
   return { passed, failed };

@@ -2,7 +2,6 @@
  * @file app/js/platform.js
  * Zero-dependency browser/OS environment detection, keyboard shortcut formatting,
  * issue-link generation, and PWA install state manager.
- * Re-exported from app/js/state.js for backward compatibility.
  */
 
 export const PWA_INSTALLED_KEY = 'nanocell_pwa_installed';
@@ -162,10 +161,38 @@ export function formatShortcut(command, isMac = env.isMac) {
   return `${command.ctrl ? mod : ''}${command.alt ? alt : ''}${command.shift ? shift : ''}${keyLabel}`;
 }
 
+export const GITHUB_REPO_URL = 'https://github.com/CedricBonjour/nanocell-csv';
+
 export function getNewIssueUrl(appVersion, customEnv = env) {
   const version = appVersion || (typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'v1.0.1-dev');
   const body = `### Environment\n- **App Version:** \`${version}\`\n- **Browser / OS:** ${customEnv.browserInfo}\n- **User Agent:** \`${customEnv.userAgent}\`\n\n---\n\n### Description\n<!-- Please describe the issue or unexpected behavior below -->\n`;
-  return `https://github.com/CedricBonjour/nanocell-csv/issues/new?body=${encodeURIComponent(body)}`;
+  return `${GITHUB_REPO_URL}/issues/new?body=${encodeURIComponent(body)}`;
+}
+
+export const APP_URL = 'https://www.nanocell-csv.com/';
+
+export function getAppShare() {
+  const data = {
+    title: 'NanoCell CSV',
+    text: 'Edit large CSV files offline with NanoCell.',
+    url: APP_URL,
+  };
+  const url = encodeURIComponent(data.url);
+  const text = encodeURIComponent(data.text);
+  const message = `${text}%20${url}`;
+  const targets = [
+    { label: 'LinkedIn', icon: 'logo_linkedin', href: `https://www.linkedin.com/feed/?shareActive=true&text=${message}` },
+    { label: 'X', icon: 'logo_x', href: `https://twitter.com/intent/tweet?text=${text}&url=${url}` },
+    { label: 'Reddit', icon: 'logo_reddit', href: `https://www.reddit.com/submit?url=${url}&title=${text}` },
+    { label: 'WhatsApp', icon: 'logo_whatsapp', href: `https://wa.me/?text=${message}` },
+    { label: 'Mastodon', icon: 'logo_mastodon', href: `https://share.joinmastodon.org/#text=${message}` },
+    { label: 'Bluesky', icon: 'logo_bluesky', href: `https://bsky.app/intent/compose?text=${message}` },
+    { label: 'Facebook', icon: 'logo_facebook', href: `https://www.facebook.com/sharer/sharer.php?u=${url}` },
+    { label: 'Email', icon: 'email', href: `mailto:?subject=${encodeURIComponent(data.title)}&body=${message}` },
+    { label: 'Instagram', icon: 'logo_instagram', href: 'https://www.instagram.com/direct/inbox/', copyFirst: true },
+    { label: 'TikTok', icon: 'logo_tiktok', href: 'https://www.tiktok.com/messages', copyFirst: true },
+  ];
+  return { data, targets };
 }
 
 export function createPwaManager(options = {}) {
@@ -335,24 +362,3 @@ export function createPwaManager(options = {}) {
 }
 
 export const pwa = createPwaManager({ env });
-
-export async function cleanupLegacyServiceWorkers(win = globalThis.window, nav = globalThis.navigator) {
-  try {
-    if (typeof nav?.serviceWorker?.getRegistrations === 'function') {
-      const regs = await nav.serviceWorker.getRegistrations();
-      for (const reg of regs) {
-        const url = reg?.active?.scriptURL || reg?.waiting?.scriptURL || reg?.installing?.scriptURL || '';
-        if (url.includes('sw_pwa_admin.js')) {
-          await reg.unregister();
-        }
-      }
-    }
-  } catch {}
-  try {
-    const cacheStorage = win?.caches ?? globalThis.caches;
-    if (typeof cacheStorage?.keys === 'function') {
-      const keys = await cacheStorage.keys();
-      await Promise.all(keys.filter(k => String(k).startsWith('Beta_')).map(k => cacheStorage.delete(k)));
-    }
-  } catch {}
-}

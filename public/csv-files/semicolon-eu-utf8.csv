@@ -1,0 +1,9 @@
+id;full_name;city;department;monthly_budget;join_date
+1;René Müller;Zürich;Ingénierie;4.250,00;2026-01-15
+2;François Lefèvre;Genève;Comptabilité;3.890,50;2026-02-01
+3;Agnieszka Kowalska;Łódź;Analyse Données;5.120,75;2026-02-18
+4;Jürgen Schäfer;München;Développement;6.400,00;2026-03-04
+5;José García;Madrid;Opérations;3.450,25;2026-03-19
+6;Søren Kierk;København;Sécurité;5.750,00;2026-04-02
+7;Céline Bérard;Lausanne;Café & Événements;1.980,90;2026-04-14
+8;Łukasz Nowak;Kraków;Qualité;4.610,00;2026-05-06

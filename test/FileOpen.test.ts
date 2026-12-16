@@ -1,7 +1,16 @@
 import assert from 'node:assert';
-import { loadCsv, loadCsvViewOnly, abortCsvRead } from '../app/js/csvWorker.js';
-import { getSheet, setSheet } from '../app/js/state.js';
-import { Dataframe, QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
+import {
+  loadCsv,
+  loadCsvViewOnly,
+  loadRemoteCsv,
+  indexLocalCsv,
+  fetchIndexedBlock,
+  abortCsvRead,
+  createWriteWorkerHandler,
+} from '../app/js/csvWorker.js';
+import { CsvParser, TextCodec } from '../app/core/Csv.ts';
+import { getSheet, setSheet, setCsvHandle, isPreserveQuotedEmpty, getSourceDelimiter } from '../app/js/state.js';
+import { Dataframe, QUOTED_EMPTY_CELL, PREVIEW_GAP_CELL } from '../app/core/Dataframe.ts';
 
 if (typeof globalThis.HTMLElement === 'undefined') {
   (globalThis as any).HTMLElement = class {
@@ -24,6 +33,7 @@ if (typeof globalThis.HTMLElement === 'undefined') {
     getAttribute() { return null; }
     hasAttribute() { return false; }
     removeAttribute() {}
+    toggleAttribute(_name: string, force?: boolean) { return Boolean(force); }
     addEventListener() {}
     removeEventListener() {}
     remove() {
@@ -117,6 +127,8 @@ function createWorkerAdapter() {
     }
   };
 
+  const handleWrite = createWriteWorkerHandler(postToClient);
+
   const worker = {
     postedCommands,
     emitMessage(msg: any) {
@@ -137,8 +149,14 @@ function createWorkerAdapter() {
         } else {
           loadCsv(data, postToClient);
         }
+      } else if (cmd === 'index_local') {
+        indexLocalCsv(data, postToClient);
+      } else if (cmd === 'fetch_block') {
+        fetchIndexedBlock(data, postToClient);
       } else if (cmd === 'abort') {
         abortCsvRead();
+      } else if (cmd === 'write_init' || cmd === 'write_chunk' || cmd === 'write_abort') {
+        queueMicrotask(() => handleWrite(payload));
       }
     }
   };
@@ -152,6 +170,7 @@ function createWorkerAdapter() {
 function createMockTestHarness(options: {
   opener?: any;
   withLaunchQueue?: boolean;
+  workerWrites?: boolean;
 } = {}) {
   Setting.init();
   Setting.resetDefault();
@@ -290,8 +309,10 @@ function createMockTestHarness(options: {
   const csvHandle = new CsvHandle({
     window: mockWindow,
     document: mockDocument,
-    worker
+    worker,
+    workerWrites: options.workerWrites,
   });
+  setCsvHandle(csvHandle);
 
   return {
     csvHandle,
@@ -1016,12 +1037,12 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     // Chunk 1: 2 rows (header + row 1)
     assert.deepStrictEqual(data[0], ['ID', 'Région', 'Statut']);
     assert.deepStrictEqual(data[1], ['1', 'Zürich_1', 'Vérifié_1']);
-    // Chunk 2: starts with '! [...] !' banner row followed by 2 sampled middle rows
-    assert.deepStrictEqual(data[2], ['! [...] !', '! [...] !', '! [...] !']);
+    // Chunk 2: starts with preview gap row followed by 2 sampled middle rows
+    assert.deepStrictEqual(data[2], [PREVIEW_GAP_CELL, PREVIEW_GAP_CELL, PREVIEW_GAP_CELL]);
     assert.strictEqual(data[3].length, 3);
     assert.ok(data[3][1].startsWith('Zürich_'));
-    // Chunk 3: starts with '! [...] !' banner row followed by last 2 rows (29 and 30)
-    assert.deepStrictEqual(data[5], ['! [...] !', '! [...] !', '! [...] !']);
+    // Chunk 3: starts with preview gap row followed by last 2 rows (29 and 30)
+    assert.deepStrictEqual(data[5], [PREVIEW_GAP_CELL, PREVIEW_GAP_CELL, PREVIEW_GAP_CELL]);
     assert.deepStrictEqual(data[6], ['29', 'Zürich_29', 'Vérifié_29']);
     assert.deepStrictEqual(data[7], ['30', 'Zürich_30', 'Vérifié_30']);
 
@@ -1032,7 +1053,7 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     await csvHandle.saveAs();
   });
 
-  await test('preserveQuotedEmpty E2E: Round-trips unquoted empty vs "" on open and save, preserves "" under trim=true, and does not silent reload on setting toggle', async () => {
+  await test('preserveQuotedEmpty & escapeMode E2E: Per-file File Info dialect seeds from defaults, updates live without silent reload, persists across reparse, and honors forceDefaultSave', async () => {
     const { csvHandle } = createMockTestHarness();
     settings.preserveQuotedEmpty = true;
     settings.trim = true;
@@ -1043,6 +1064,7 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     await waitForReadComplete(csvHandle);
 
     // 1. Verify parsed Dataframe distinguishes '' vs QUOTED_EMPTY_CELL and trim=true did not strip column 2 ('""')
+    assert.strictEqual(isPreserveQuotedEmpty(), true);
     assert.deepStrictEqual(getSheet().df.data, [
       ['id', 'nullable_col', 'empty_str_col'],
       ['1', '', QUOTED_EMPTY_CELL],
@@ -1057,19 +1079,39 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     assert.strictEqual(written, 'id,nullable_col,empty_str_col\r\n1,,""\r\n2,"",');
     assert.strictEqual(written.includes('\0'), false, 'Saved file must never contain raw \\0 byte');
 
-    // 3. Toggling preserveQuotedEmpty in Settings refreshes sheet without triggering a silent reload
+    // 3. Changing global CSV File Defaults does not overwrite the open file's per-file dialect unless forceDefaultSave is enabled
+    settings.preserveQuotedEmpty = false;
+    assert.strictEqual(isPreserveQuotedEmpty(), true, 'Open file retains its per-file preserveQuotedEmpty setting');
+
+    // Toggling preserveQuotedEmpty per-file via updateDialect refreshes sheet without triggering a silent reload
     const callsBeforeToggle = handle.getCallCount();
     const refreshesBeforeToggle = getSheet().refreshCount;
-    settings.preserveQuotedEmpty = false;
+    csvHandle.updateDialect({ preserveQuotedEmpty: false });
 
-    assert.strictEqual(handle.getCallCount(), callsBeforeToggle, 'Toggling preserveQuotedEmpty must not silent-reload file from disk');
-    assert.ok(getSheet().refreshCount > refreshesBeforeToggle, 'Toggling preserveQuotedEmpty should refresh the sheet view');
+    assert.strictEqual(isPreserveQuotedEmpty(), false);
+    assert.strictEqual(handle.getCallCount(), callsBeforeToggle, 'Toggling per-file preserveQuotedEmpty must not silent-reload file from disk');
+    assert.ok(getSheet().refreshCount > refreshesBeforeToggle, 'Toggling per-file preserveQuotedEmpty should refresh the sheet view');
 
-    // Saving while preserveQuotedEmpty=false outputs unquoted empty for existing QUOTED_EMPTY_CELL
+    // Saving while per-file preserveQuotedEmpty=false outputs unquoted empty for existing QUOTED_EMPTY_CELL
     getSheet().df.isSaved = false;
     await csvHandle.save();
     assert.strictEqual(handle.getWrittenContent(), 'id,nullable_col,empty_str_col\r\n1,,\r\n2,,');
     assert.strictEqual(handle.getWrittenContent().includes('\0'), false);
+
+    // 4. Re-parse with per-file escapeMode='backslash' and preserveQuotedEmpty=true propagates both to csvWorker and persists
+    handle.setContent('id,quote_col,empty_col\r\n1,"He said \\"Hi\\"",\r\n2,plain,""\r\n');
+    csvHandle.updateDialect({ escapeMode: 'backslash', preserveQuotedEmpty: true });
+    assert.strictEqual(csvHandle._parseDialectDirty, true);
+    await csvHandle.reparse({}, true);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(csvHandle._parseDialectDirty, false);
+    assert.strictEqual(csvHandle.getEditableDialect().escapeMode, 'backslash');
+    assert.strictEqual(csvHandle.getEditableDialect().preserveQuotedEmpty, true);
+    assert.deepStrictEqual(getSheet().df.data, [
+      ['id', 'quote_col', 'empty_col'],
+      ['1', 'He said "Hi"', ''],
+      ['2', 'plain', QUOTED_EMPTY_CELL]
+    ]);
   });
 
   await test('Web Share Target & Native OS Share: consumeSharedFile loads cached shared CSV and shareFile invokes navigator.share', async () => {
@@ -1209,24 +1251,24 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     assert.strictEqual(sheet.df.get(1, 1), 'committed_json');
   });
 
-  await test('Failed saveAs() preserves previous handle, file, and title across strictSave, createWritable, and write failures', async () => {
+  await test('Failed saveAs() preserves previous handle, file, and title across allowNewlinesOnSave, createWritable, and write failures', async () => {
     const { csvHandle, mockWindow, mockDocument } = createMockTestHarness();
     const origHandle = createMockFileHandle('a,b\n1,2', 'orig.csv');
     await csvHandle.launchFile(origHandle);
     await waitForReadComplete(csvHandle);
 
-    // 1. strictSave failure during saveAs()
-    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, 'has,comma');
-    csvHandle.updateDialect({ isStrict: true });
-    const strictTarget = createMockFileHandle('', 'strict_fail.csv');
+    // 1. allowNewlinesOnSave=false failure during saveAs()
+    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, 'has\nnewline');
+    csvHandle.updateDialect({ allowNewlinesOnSave: false });
+    const strictTarget = createMockFileHandle('', 'newline_fail.csv');
     mockWindow.showSaveFilePicker = async () => strictTarget;
     await csvHandle.saveAs();
-    assert.strictEqual(csvHandle.handle, origHandle, 'strictSave failure must keep original handle');
+    assert.strictEqual(csvHandle.handle, origHandle, 'allowNewlinesOnSave failure must keep original handle');
     assert.strictEqual(mockDocument.title, 'orig.csv');
     assert.strictEqual(strictTarget.getWrittenContent(), null);
 
-    // Restore valid cell & non-strict dialect
-    csvHandle.updateDialect({ isStrict: false });
+    // Restore valid cell & newline-allowing dialect
+    csvHandle.updateDialect({ allowNewlinesOnSave: true });
     getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, '2');
 
     // 2. createWritable() rejection during saveAs()
@@ -1339,6 +1381,590 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
       assert.strictEqual(sheet.df.undoStack.length, 0, 'Open-time trim leaves clean undoStack');
     } finally {
       settings.trim = prevTrim;
+    }
+  });
+
+  await test('Worker-mode chunked save (CsvHandle + createWriteWorkerHandler): Multi-chunk (>2000 rows) Windows-1252 fallback restarts cleanly as UTF-8, and chunk-2 newline guard aborts without corrupting disk', async () => {
+    const { csvHandle } = createMockTestHarness({ workerWrites: true });
+
+    const encoder = new TextEncoder();
+    const toBytes = (part: string | Uint8Array): Uint8Array =>
+      typeof part === 'string' ? encoder.encode(part) : part;
+
+    let abortCount = 0;
+    let lastCommittedBytes: Uint8Array | null = null;
+    const initialRows = ['id,val'];
+    for (let i = 1; i <= 2004; i++) initialRows.push(`${i},café_${i}`);
+    const initialWin1252 = TextCodec.encode(initialRows.join('\n'), 'windows-1252', false).bytes;
+    lastCommittedBytes = initialWin1252;
+
+    const binaryHandle: any = {
+      kind: 'file',
+      name: 'chunked_win1252.csv',
+      async getFile() {
+        const blob = new Blob([lastCommittedBytes! as BlobPart], { type: 'text/csv' }) as any;
+        blob.name = 'chunked_win1252.csv';
+        blob.lastModified = Date.now();
+        return blob as File;
+      },
+      async createWritable() {
+        const chunks: Uint8Array[] = [];
+        return {
+          async write(data: string | Uint8Array) {
+            chunks.push(toBytes(data));
+          },
+          async close() {
+            const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const c of chunks) {
+              merged.set(c, off);
+              off += c.byteLength;
+            }
+            lastCommittedBytes = merged;
+          },
+          async abort() {
+            abortCount++;
+            chunks.length = 0;
+          }
+        };
+      }
+    };
+
+    await csvHandle.launchFile(binaryHandle);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(csvHandle.dialect.encoding, 'windows-1252');
+    const sheet = getSheet();
+    assert.strictEqual(sheet.df.height, 2005);
+
+    // 1. Insert emoji in row 2003 (Chunk 2, after first 2000-row chunk) -> must abort legacy stream & rewrite cleanly as UTF-8
+    sheet.df.editRange({ xmin: 1, xmax: 1, ymin: 2003, ymax: 2003 }, '🚀_chunk2');
+    await csvHandle.save();
+
+    assert.strictEqual(abortCount, 1, 'Chunk-2 encoding fallback must abort partial Windows-1252 stream');
+    assert.strictEqual(csvHandle.dialect.encoding, 'utf-8', 'Applied dialect should reflect UTF-8 fallback');
+    assert.strictEqual(csvHandle.dialect.hasBom, false);
+    const savedText = new TextDecoder('utf-8', { fatal: true }).decode(lastCommittedBytes!);
+    const savedLines = savedText.split('\n');
+    assert.strictEqual(savedLines.length, 2005);
+    assert.strictEqual(savedLines[1], '1,café_1', 'Chunk-1 accented row must be re-encoded as valid UTF-8 (no mojibake)');
+    assert.strictEqual(savedLines[2003], '2003,🚀_chunk2', 'Chunk-2 emoji row must be preserved');
+
+    // 2. Insert newline in row 2003 (Chunk 2) with allowNewlinesOnSave=false -> must abort partial stream & keep previous bytes intact
+    const bytesBeforeGuard = new Uint8Array(lastCommittedBytes!);
+    sheet.df.editRange({ xmin: 1, xmax: 1, ymin: 2003, ymax: 2003 }, 'lineA\nlineB');
+    csvHandle.updateDialect({ allowNewlinesOnSave: false });
+    await csvHandle.save();
+
+    assert.strictEqual(abortCount, 2, 'Chunk-2 newline guard error must abort partial stream');
+    assert.deepStrictEqual(lastCommittedBytes, bytesBeforeGuard, 'On-disk bytes must remain completely unmodified on aborted save');
+  });
+
+  await test('Indexed large-file reader (indexLocalCsv + fetchIndexedBlock): Preserves escapeMode=backslash, embedded newlines, and preserveQuotedEmpty=true across block boundaries', async () => {
+    const csv = [
+      'id,path,note,empty_col',
+      '1,"Dir \\"A\\"\nLine2","",',
+      '2,"C:\\\\Temp\\\\",plain,""',
+      '3,a\\,b,"say \\"hi\\"",',
+      '4,"multi\nline\nrow4","",""',
+      '5,ok,"trail\\\\",',
+      '6,"end\\"quote",val,""',
+      '7,x,y,z',
+      '8,"final\nrow8","",',
+      '9,last,row,""'
+    ].join('\n');
+
+    const expected = new CsvParser({
+      delimiter: ',',
+      escapeMode: 'backslash',
+      preserveQuotedEmpty: true,
+    }).parse(csv);
+    assert.strictEqual(expected.length, 10);
+
+    const file = createTestFile(csv, 'indexed_backslash.csv');
+    const msgs: any[] = [];
+    await indexLocalCsv(
+      {
+        file,
+        readId: 77,
+        stride: 4,
+        escapeMode: 'backslash',
+        preserveQuotedEmpty: true,
+      },
+      (m: any) => msgs.push(m)
+    );
+
+    const ready = msgs.find((m) => m.cmd === 'index_ready');
+    const complete = msgs.find((m) => m.cmd === 'index_complete');
+    assert.ok(ready, 'index_ready must be emitted');
+    assert.ok(complete, 'index_complete must be emitted');
+    assert.strictEqual(complete.totalRows, 10, 'Indexed scanner must count exact rows despite embedded newlines and \\"');
+    assert.strictEqual(complete.indexedBlocks, 3);
+    assert.deepStrictEqual(ready.firstBlockRows, expected.slice(0, 4));
+
+    const blockMsgs: any[] = [];
+    await fetchIndexedBlock({ readId: 77, blockIndex: 1 }, (m: any) => blockMsgs.push(m));
+    await fetchIndexedBlock({ readId: 77, blockIndex: 2 }, (m: any) => blockMsgs.push(m));
+    assert.deepStrictEqual(blockMsgs[0].rows, expected.slice(4, 8), 'Block 1 must match full CsvParser including QUOTED_EMPTY_CELL');
+    assert.deepStrictEqual(blockMsgs[1].rows, expected.slice(8, 10), 'Block 2 must match full CsvParser');
+  });
+
+  await test('Remote HTTP Range sampled preview (loadRemoteCsv): Concurrent slices keep UTF-8 BOM and encoding intact even when a jumped slice has an invalid byte', async () => {
+    const encoder = new TextEncoder();
+    const rowLine = '12345,café_value,Zürich_city,9876543210\n';
+    const header = 'id,label,city,code\n';
+    const bodyText = header + rowLine.repeat(4000); // ~160 KB
+    const bodyBytes = encoder.encode(bodyText);
+    const fullBytes = new Uint8Array(3 + bodyBytes.byteLength);
+    fullBytes.set([0xef, 0xbb, 0xbf], 0);
+    fullBytes.set(bodyBytes, 3);
+    // Inject a single corrupt non-UTF-8 byte in the middle of the file (inside a jumped range slice)
+    const midCorruptPos = Math.floor(fullBytes.byteLength / 2);
+    fullBytes[midCorruptPos] = 0xff;
+
+    const mockFetch = async (_url: string, init: any = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'HEAD') {
+        return {
+          ok: true,
+          status: 200,
+          url: 'https://example.test/bom.csv',
+          headers: new Headers({
+            'content-length': String(fullBytes.byteLength),
+            'accept-ranges': 'bytes',
+            'content-encoding': 'identity',
+            'content-type': 'text/csv; charset=utf-8',
+          }),
+        };
+      }
+      const rangeHeader = init.headers?.Range || init.headers?.range || '';
+      const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      if (!m) throw new Error(`Unexpected non-range request: ${rangeHeader}`);
+      const start = Number(m[1]);
+      const end = Math.min(fullBytes.byteLength - 1, Number(m[2]));
+      const slice = fullBytes.slice(start, end + 1);
+      return {
+        ok: true,
+        status: 206,
+        url: 'https://example.test/bom.csv',
+        headers: new Headers({
+          'content-range': `bytes ${start}-${end}/${fullBytes.byteLength}`,
+          'content-encoding': 'identity',
+          'content-type': 'text/csv; charset=utf-8',
+        }),
+        async arrayBuffer() {
+          return slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
+        },
+      };
+    };
+
+    const chunks: any[] = [];
+    await loadRemoteCsv(
+      {
+        url: 'https://example.test/bom.csv',
+        readId: 88,
+        editMaxFileSize: 0.05, // 50 KB -> forces Tier A HTTP Range sampling
+        previewChunks: 4,
+        previewRows: 5,
+      },
+      (msg: any) => {
+        if (msg.cmd === 'chunk_loaded') chunks.push(msg);
+      },
+      mockFetch as any
+    );
+
+    assert.strictEqual(chunks.length, 4, 'Should emit all 4 sampled range chunks');
+    for (const msg of chunks) {
+      assert.strictEqual(msg.encoding, 'utf-8', `Chunk ${msg.chunkId} must keep encoding=utf-8`);
+      assert.strictEqual(msg.hasBom, true, `Chunk ${msg.chunkId} must keep hasBom=true`);
+    }
+    assert.deepStrictEqual(chunks[0].chunk[0], ['id', 'label', 'city', 'code']);
+    assert.deepStrictEqual(chunks[0].chunk[1], ['12345', 'café_value', 'Zürich_city', '9876543210']);
+  });
+
+  await test('save() clears _parseDialectDirty after converting on disk, and shareFile("csv") handles allowNewlinesOnSave=false without unhandled rejection', async () => {
+    const { csvHandle } = createMockTestHarness();
+    const handle = createMockFileHandle('a,b\n1,2', 'convert.csv');
+    await csvHandle.launchFile(handle);
+    await waitForReadComplete(csvHandle);
+
+    csvHandle.updateDialect({ delimiter: ';' });
+    assert.strictEqual(csvHandle._parseDialectDirty, true, 'Changing delimiter marks _parseDialectDirty');
+
+    await csvHandle.save();
+    assert.strictEqual(csvHandle._parseDialectDirty, false, 'Saving converted file must clear _parseDialectDirty');
+    assert.strictEqual(handle.getWrittenContent(), 'a;b\n1;2');
+
+    // Guarded shareFile('csv') must catch allowNewlinesOnSave error and resolve false cleanly
+    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, 'multi\nline');
+    csvHandle.updateDialect({ allowNewlinesOnSave: false });
+    const shared = await csvHandle.shareFile('csv');
+    assert.strictEqual(shared, false, 'shareFile("csv") must return false instead of throwing on newline guard');
+  });
+
+  await test('Indexed large-file reader (indexLocalCsv + fetchIndexedBlock): Multi-byte Shift_JIS (0x5C trail byte in 表), GB18030, UTF-16LE, and UTF-16BE scan checkpoints accurately across block boundaries', async () => {
+    const cases: Array<{
+      name: string;
+      encoding: string;
+      hasBom: boolean;
+      escapeMode: 'rfc' | 'backslash';
+      csv: string;
+    }> = [
+      {
+        // Shift_JIS '表' encodes to 0x95 0x5C (trail byte 0x5C == ASCII backslash!).
+        // In escapeMode='backslash', a naive byte scanner would mistake 0x5C before '"' for '\"' and corrupt every subsequent block.
+        name: 'shift_jis',
+        encoding: 'shift_jis',
+        hasBom: false,
+        escapeMode: 'backslash',
+        csv: [
+          '名前,説明,都市',
+          '"表","1行目\n2行目",東京',
+          '"能","C:\\\\Temp",大阪',
+          '"表示",普通,京都',
+          '"表","終端\\"引用",札幌',
+          '田中,"表,区切り",福岡',
+          '佐藤,通常,名古屋',
+        ].join('\r\n'),
+      },
+      {
+        // GB18030 with 2-byte CJK (including '丄' = 0x81 0x5C trail backslash) + multiline quoted field
+        name: 'gb18030',
+        encoding: 'gb18030',
+        hasBom: false,
+        escapeMode: 'backslash',
+        csv: [
+          '姓名,备注,城市',
+          '"丄","第一行\n第二行",北京',
+          '李四,"包含\\"引号\\"",上海',
+          '王五,普通,深圳',
+          '赵六,"多行\n记录",广州',
+          '孙七,结束,成都',
+        ].join('\n'),
+      },
+      {
+        name: 'utf-16le',
+        encoding: 'utf-16le',
+        hasBom: true,
+        escapeMode: 'rfc',
+        csv: [
+          'id,city,note',
+          '1,Zürich,"line1\r\nline2"',
+          '2,Genève,"say ""hi"""',
+          '3,東京,plain',
+          '4,Москва,"a\r\nb"',
+          '5,Paris,done',
+        ].join('\r\n'),
+      },
+      {
+        name: 'utf-16be',
+        encoding: 'utf-16be',
+        hasBom: true,
+        escapeMode: 'rfc',
+        csv: [
+          'id,city,note',
+          '1,Zürich,"line1\r\nline2"',
+          '2,Genève,"say ""hi"""',
+          '3,東京,plain',
+          '4,Москва,"a\r\nb"',
+          '5,Paris,done',
+        ].join('\r\n'),
+      },
+    ];
+
+    let readSeq = 90;
+    for (const c of cases) {
+      const encoded = TextCodec.encode(c.csv, c.encoding, c.hasBom);
+      assert.strictEqual(encoded.fallbackUsed, false, `${c.name} test fixture must encode cleanly`);
+      if (c.encoding === 'shift_jis') {
+        // Confirm our fixture truly exercises the 0x95 0x5C ('表') + 0x22 ('"') sequence
+        let foundTrailBackslashBeforeQuote = false;
+        for (let i = 0; i + 2 < encoded.bytes.length; i++) {
+          if (encoded.bytes[i] === 0x95 && encoded.bytes[i + 1] === 0x5c && encoded.bytes[i + 2] === 0x22) {
+            foundTrailBackslashBeforeQuote = true;
+            break;
+          }
+        }
+        assert.strictEqual(foundTrailBackslashBeforeQuote, true, 'Shift_JIS fixture must include 0x95 0x5C 0x22');
+      }
+
+      const expected = new CsvParser({ delimiter: ',', escapeMode: c.escapeMode, encoding: c.encoding }).parse(c.csv);
+      const blob = new Blob([encoded.bytes as BlobPart], { type: 'text/csv' }) as any;
+      blob.name = `${c.name}.csv`;
+      blob.lastModified = Date.now();
+
+      const readId = readSeq++;
+      const msgs: any[] = [];
+      await indexLocalCsv(
+        { file: blob, readId, stride: 3, escapeMode: c.escapeMode },
+        (m: any) => msgs.push(m)
+      );
+
+      const ready = msgs.find((m) => m.cmd === 'index_ready');
+      const complete = msgs.find((m) => m.cmd === 'index_complete');
+      assert.ok(ready && complete, `${c.name}: index_ready and index_complete must fire`);
+      assert.strictEqual(complete.encoding, c.encoding, `${c.name}: detected encoding mismatch`);
+      assert.strictEqual(complete.totalRows, expected.length, `${c.name}: indexed row count mismatch`);
+      assert.deepStrictEqual(ready.firstBlockRows, expected.slice(0, 3), `${c.name}: block 0 mismatch`);
+
+      const blockMsgs: any[] = [];
+      await fetchIndexedBlock({ readId, blockIndex: 1 }, (m: any) => blockMsgs.push(m));
+      assert.deepStrictEqual(blockMsgs[0]?.rows, expected.slice(3, 6), `${c.name}: block 1 mismatch`);
+      if (expected.length > 6) {
+        await fetchIndexedBlock({ readId, blockIndex: 2 }, (m: any) => blockMsgs.push(m));
+        assert.deepStrictEqual(blockMsgs[1]?.rows, expected.slice(6), `${c.name}: block 2 mismatch`);
+      }
+    }
+  });
+
+  await test('Remote HTTP Range sampled preview (loadRemoteCsv): BOM-less UTF-8 concurrent slices stay isolated when a jumped slice hits a corrupt byte', async () => {
+    const encoder = new TextEncoder();
+    const rowLine = '12345,café_value,Zürich_city,9876543210\n';
+    const fullBytes = encoder.encode('id,label,city,code\n' + rowLine.repeat(4000));
+    // No BOM! Inject a stray corrupt byte in the middle range slice (chunk 2/3)
+    fullBytes[Math.floor(fullBytes.byteLength / 2)] = 0xff;
+
+    const mockFetch = async (_url: string, init: any = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'HEAD') {
+        return {
+          ok: true,
+          status: 200,
+          url: 'https://example.test/nobom.csv',
+          headers: new Headers({
+            'content-length': String(fullBytes.byteLength),
+            'accept-ranges': 'bytes',
+            'content-encoding': 'identity',
+            'content-type': 'text/csv',
+          }),
+        };
+      }
+      const m = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.Range || init.headers?.range || '');
+      if (!m) throw new Error('Expected Range header');
+      const start = Number(m[1]);
+      const end = Math.min(fullBytes.byteLength - 1, Number(m[2]));
+      const slice = fullBytes.slice(start, end + 1);
+      return {
+        ok: true,
+        status: 206,
+        url: 'https://example.test/nobom.csv',
+        headers: new Headers({
+          'content-range': `bytes ${start}-${end}/${fullBytes.byteLength}`,
+          'content-encoding': 'identity',
+          'content-type': 'text/csv',
+        }),
+        async arrayBuffer() {
+          return slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
+        },
+      };
+    };
+
+    const chunks: any[] = [];
+    await loadRemoteCsv(
+      {
+        url: 'https://example.test/nobom.csv',
+        readId: 89,
+        editMaxFileSize: 0.05,
+        previewChunks: 4,
+        previewRows: 5,
+      },
+      (msg: any) => {
+        if (msg.cmd === 'chunk_loaded') chunks.push(msg);
+      },
+      mockFetch as any
+    );
+
+    assert.strictEqual(chunks.length, 4);
+    for (const msg of chunks) {
+      assert.strictEqual(msg.encoding, 'utf-8', `BOM-less chunk ${msg.chunkId} must not flip to windows-1252`);
+      assert.strictEqual(msg.hasBom, false);
+    }
+    // Verify the final chunk (after the corrupt mid-file slice) still decoded valid UTF-8 cleanly
+    const lastDataRow = chunks[3].chunk[chunks[3].chunk.length - 1];
+    assert.deepStrictEqual(lastDataRow, ['12345', 'café_value', 'Zürich_city', '9876543210']);
+  });
+
+  await test('Worker-mode exportDownload() (_writeToBlobParts) resets legacy chunks on chunk-2 fallback, manages _parseDialectDirty, and _exportAs("csv") catches allowNewlinesOnSave=false', async () => {
+    const { csvHandle } = createMockTestHarness({ workerWrites: true });
+
+    const rows = ['id,val'];
+    for (let i = 1; i <= 2004; i++) rows.push(`${i},café_${i}`);
+    const win1252Bytes = TextCodec.encode(rows.join('\n'), 'windows-1252', false).bytes;
+    const blobFile = new Blob([win1252Bytes as BlobPart], { type: 'text/csv' }) as any;
+    blobFile.name = 'dl_fallback.csv';
+    blobFile.lastModified = Date.now();
+
+    await csvHandle.loadFile(blobFile, null, true);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(csvHandle.dialect.encoding, 'windows-1252');
+
+    const sheet = getSheet();
+    sheet.df.editRange({ xmin: 1, xmax: 1, ymin: 2003, ymax: 2003 }, '🚀_dl');
+    csvHandle.updateDialect({ delimiter: ';' });
+    assert.strictEqual(csvHandle._parseDialectDirty, true);
+
+    const capturedBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    (URL as any).createObjectURL = (b: Blob) => {
+      capturedBlobs.push(b);
+      return 'blob:mock-test';
+    };
+    (URL as any).revokeObjectURL = () => {};
+
+    try {
+      await csvHandle.exportDownload();
+      assert.strictEqual(capturedBlobs.length, 1, 'exportDownload must emit exactly one final Blob');
+      assert.strictEqual(csvHandle._parseDialectDirty, false, 'exportDownload(markSaved=true) must clear _parseDialectDirty');
+      assert.strictEqual(csvHandle.dialect.encoding, 'utf-8');
+
+      const outBytes = new Uint8Array(await capturedBlobs[0].arrayBuffer());
+      const outText = new TextDecoder('utf-8', { fatal: true }).decode(outBytes);
+      const outLines = outText.split('\n');
+      assert.strictEqual(outLines.length, 2005, 'resetSink must discard chunk-1 Windows-1252 bytes before UTF-8 restart');
+      assert.strictEqual(outLines[1], '1;café_1');
+      assert.strictEqual(outLines[2003], '2003;🚀_dl');
+
+      // Non-saving export (markSaved=false) must NOT clear _parseDialectDirty
+      csvHandle.updateDialect({ delimiter: '|' });
+      assert.strictEqual(csvHandle._parseDialectDirty, true);
+      csvHandle.exportDownload(new Blob(['copy']), 'copy.csv', { markSaved: false });
+      assert.strictEqual(csvHandle._parseDialectDirty, true, 'exportDownload(markSaved=false) must preserve _parseDialectDirty');
+
+      // _exportAs('csv') must catch allowNewlinesOnSave=false cleanly and return false
+      sheet.df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, 'has\nnewline');
+      csvHandle.updateDialect({ allowNewlinesOnSave: false });
+      assert.strictEqual(csvHandle._exportAs('csv'), false, '_exportAs("csv") must catch newline guard error and return false');
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  await test('Dialect override forwarding parity: reparse(), loadFullFile(), _loadLocalInFullEditMode(), and onReadError() all preserve encoding, delimiter, escapeMode, and preserveQuotedEmpty', async () => {
+    const { mockWindow, mockDocument } = createMockTestHarness();
+    const posted: Array<{ cmd: string; data: any }> = [];
+    const spyWorker = {
+      addEventListener() {},
+      removeEventListener() {},
+      postMessage(payload: { cmd: string; data: any }) {
+        posted.push(payload);
+      },
+    };
+    const csvHandle = new CsvHandle({ window: mockWindow, document: mockDocument, worker: spyWorker });
+    const localFile = createTestFile('a;b\n1;""\n', 'parity.csv');
+
+    const applyOverrides = () => {
+      csvHandle.file = localFile;
+      csvHandle.isReadComplete = true;
+      csvHandle.isSaving = false;
+      csvHandle.updateDialect({
+        encoding: 'windows-1252',
+        delimiter: ';',
+        escapeMode: 'backslash',
+        preserveQuotedEmpty: true,
+      });
+      posted.length = 0;
+    };
+
+    const assertDialectForwarded = (label: string, expectedCmd: string) => {
+      const cmd = posted.find((c) => c.cmd === expectedCmd);
+      assert.ok(cmd, `${label}: expected worker cmd "${expectedCmd}"`);
+      assert.strictEqual(cmd.data.encodingOverride, 'windows-1252', `${label}: missing encodingOverride`);
+      assert.strictEqual(cmd.data.delimiterOverride, ';', `${label}: missing delimiterOverride`);
+      assert.strictEqual(cmd.data.escapeMode, 'backslash', `${label}: missing escapeMode`);
+      assert.strictEqual(cmd.data.preserveQuotedEmpty, true, `${label}: missing preserveQuotedEmpty`);
+    };
+
+    // 1. reparse()
+    applyOverrides();
+    await csvHandle.reparse({}, true);
+    assertDialectForwarded('reparse()', 'read');
+
+    // 2. loadFullFile() (Tier 1 viewOnly -> Tier 2 indexed)
+    applyOverrides();
+    csvHandle.viewOnly = true;
+    await csvHandle.loadFullFile();
+    assertDialectForwarded('loadFullFile()', 'index_local');
+
+    // 3. _loadLocalInFullEditMode() (Tier 2 indexed -> Tier 3 full edit)
+    applyOverrides();
+    csvHandle.viewOnly = false;
+    csvHandle.isIndexedMode = true;
+    await csvHandle._loadLocalInFullEditMode();
+    assertDialectForwarded('_loadLocalInFullEditMode()', 'read');
+
+    // 4. onReadError() resuming interrupted indexed local read
+    applyOverrides();
+    csvHandle.isIndexedMode = true;
+    csvHandle.isReadComplete = false;
+    csvHandle.readId = 10;
+    (csvHandle as any)._pendingRemote = { readId: 11, url: 'https://example.test/fail.csv', updateLocation: false };
+    csvHandle.onReadError({ readId: 11, url: 'https://example.test/fail.csv', code: 'cors_or_network', message: 'Failed' });
+    assertDialectForwarded('onReadError()', 'index_local');
+  });
+
+  await test('sourceDelimiter lifecycle: preserves parsed ";" delimiter when Save delimiter changes, updates on save/reparse, and falls back to editable dialect on unsaved sheets', async () => {
+    const { mockWindow, mockDocument } = createMockTestHarness();
+    const prevHandle = null;
+    const mockSheet: any = {
+      df: new Dataframe([['eur_usd'], ['1,085'], ['1,092']], { hasHeader: true }),
+      hasHeader: true,
+      isEditing: false,
+      refresh() {},
+      setHasHeader(v: boolean) { this.hasHeader = v; this.df.hasHeader = v; },
+      loadDataframe(df: Dataframe) { this.df = df; this.hasHeader = df.hasHeader; },
+    };
+    const prevSheet = getSheet();
+    setSheet(mockSheet);
+    const csvHandle = new CsvHandle({ window: mockWindow, document: mockDocument, worker: null, workerWrites: false });
+    setCsvHandle(csvHandle);
+    try {
+      // 1. Fresh unsaved sheet follows editable dialect (defaults to ',') and updates live when changed to ';'
+      assert.strictEqual(csvHandle.sourceDelimiter, ',');
+      assert.strictEqual(getSourceDelimiter(), ',');
+      csvHandle.updateDialect({ delimiter: ';' });
+      assert.strictEqual(csvHandle.sourceDelimiter, ';');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      // 2. Hydrating a parsed ';' file pins _parsedDelimiter to ';' even if Save delimiter is switched to ',' before formatting
+      csvHandle.file = createTestFile('eur_usd\n1,085\n1,092\n', 'eu.csv');
+      csvHandle._hydrateDialectFromWorker({ sep: ';', encoding: 'utf-8', eol: '\n', hasBom: false }, [['eur_usd'], ['1,085']]);
+      assert.strictEqual(csvHandle.detectedSeparator, ';');
+      assert.strictEqual(csvHandle.sourceDelimiter, ';');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      csvHandle.updateDialect({ delimiter: ',' });
+      assert.strictEqual(csvHandle.detectedSeparator, ',', 'Editable save delimiter switched to comma');
+      assert.strictEqual(csvHandle.sourceDelimiter, ';', 'sourceDelimiter must retain parsed ";" until re-parsed or saved');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      // 3. Re-hydrating after reparse with ',' updates sourceDelimiter to ','
+      csvHandle._hydrateDialectFromWorker({ sep: ',', encoding: 'utf-8', eol: '\n', hasBom: false }, [['eur_usd'], ['1,085']]);
+      assert.strictEqual(csvHandle.sourceDelimiter, ',');
+      assert.strictEqual(getSourceDelimiter(), ',');
+
+      // 4. loadExtractedData with ';' dialect preserves sourceDelimiter === ';'
+      (csvHandle as any).loadExtractedData({
+        rows: [['eur_usd'], ['1,085']],
+        hasHeader: true,
+        dialect: { delimiter: ';' },
+        title: 'extracted.csv',
+      });
+      assert.strictEqual(csvHandle.sourceDelimiter, ';');
+      assert.strictEqual(getSourceDelimiter(), ';');
+
+      // 5. Saving to disk with ',' dialect updates sourceDelimiter to ','
+      const mockFileHandle = createMockFileHandle('eur_usd\n1,085\n', 'converted.csv');
+      csvHandle.handle = mockFileHandle;
+      csvHandle.updateDialect({ delimiter: ',' });
+      assert.strictEqual(csvHandle.sourceDelimiter, ';', 'Before saving, sourceDelimiter stays ";"');
+      await csvHandle.save();
+      assert.strictEqual(csvHandle.sourceDelimiter, ',', 'After saving as ",", sourceDelimiter updates to ","');
+      assert.strictEqual(getSourceDelimiter(), ',');
+    } finally {
+      setCsvHandle(prevHandle);
+      setSheet(prevSheet);
     }
   });
 

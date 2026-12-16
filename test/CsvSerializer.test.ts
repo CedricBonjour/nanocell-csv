@@ -1,6 +1,6 @@
 import assert from 'node:assert';
-import { CsvSerializer, TextCodec } from '../app/core/Csv.js';
-import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.js';
+import { CsvParser, CsvSerializer, CsvChunkWriter, TextCodec } from '../app/core/Csv.ts';
+import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.ts';
 
 export function runCsvSerializerTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -123,16 +123,19 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
   });
 
   // =========================================================================
-  // 6. Dialect Settings: escapeChar (\\ vs "")
+  // 6. Dialect Settings: escapeMode ('backslash' vs 'rfc')
   // =========================================================================
-  test('Dialect Setting: escapeChar \\ escapes quotes as \\" and backslashes as \\\\', () => {
-    const serializer = new CsvSerializer({ escapeChar: '\\' });
+  test('Dialect Setting: escapeMode backslash escapes quotes as \\" and backslashes as \\\\', () => {
+    const serializer = new CsvSerializer({ escapeMode: 'backslash' });
     const data = [
       ['He said "Hello"', 'normal'],
       ['C:\\Users\\admin', 'path']
     ];
     const res = serializer.serialize(data);
     assert.strictEqual(res, '"He said \\"Hello\\"",normal\r\nC:\\\\Users\\\\admin,path');
+
+    const rfcRes = new CsvSerializer({ escapeMode: 'rfc' }).serialize(data);
+    assert.strictEqual(rfcRes, '"He said ""Hello""",normal\r\nC:\\Users\\admin,path');
   });
 
   // =========================================================================
@@ -169,7 +172,7 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
   });
 
   // =========================================================================
-  // 8. Dialect Settings: fixedWidth and isStrict
+  // 8. Dialect Settings: fixedWidth and allowNewlinesOnSave
   // =========================================================================
   test('Dialect Setting: fixedWidth pads fields with leading spaces', () => {
     const serializer = new CsvSerializer({ fixedWidth: 5 });
@@ -181,15 +184,26 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     assert.strictEqual(res, '    1,   22\r\n  333, 4444');
   });
 
-  test('Dialect Setting: isStrict throws error if special chars require quoting', () => {
-    const serializer = new CsvSerializer({ isStrict: true });
-    assert.throws(() => {
-      serializer.serialize([['comma,here']]);
-    }, /Strict csv format not respected/);
+  test('Dialect Setting: allowNewlinesOnSave=false allows commas/quotes but throws exact (Row X, Col Y) on LF or CR', () => {
+    const serializer = new CsvSerializer({ allowNewlinesOnSave: false });
+    assert.strictEqual(
+      serializer.serialize([['comma,here', 'quote"here']]),
+      '"comma,here","quote""here"'
+    );
 
     assert.throws(() => {
-      serializer.serialize([['quote"here']]);
-    }, /Strict csv format not respected/);
+      serializer.serialize([
+        ['id', 'notes'],
+        ['1', 'clean'],
+        ['2', 'multi\nline']
+      ]);
+    }, /Line return in value is not authorized on save \(Row 3, Col 2\): save aborted/);
+
+    assert.throws(() => {
+      serializer.serialize([
+        ['cr\rhere', 'ok']
+      ]);
+    }, /Line return in value is not authorized on save \(Row 1, Col 1\): save aborted/);
   });
 
   // =========================================================================
@@ -346,11 +360,12 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     assert.strictEqual(csv.includes('\0'), false, 'Output must never contain raw \\0 byte');
   });
 
-  test('preserveQuotedEmpty=true with isStrict=true: Throws strict CSV error on QUOTED_EMPTY_CELL', () => {
-    const strictSerializer = new CsvSerializer({ preserveQuotedEmpty: true, isStrict: true });
+  test('preserveQuotedEmpty=true with allowNewlinesOnSave=false: Permits QUOTED_EMPTY_CELL "" while still rejecting embedded newlines', () => {
+    const guardedSerializer = new CsvSerializer({ preserveQuotedEmpty: true, allowNewlinesOnSave: false });
+    assert.strictEqual(guardedSerializer.serialize([['1', QUOTED_EMPTY_CELL]]), '1,""');
     assert.throws(
-      () => strictSerializer.serialize([['1', QUOTED_EMPTY_CELL]]),
-      /Strict csv format not respected: save aborted/
+      () => guardedSerializer.serialize([['1', QUOTED_EMPTY_CELL], ['2', 'bad\nline']]),
+      /Line return in value is not authorized on save \(Row 2, Col 2\): save aborted/
     );
   });
 
@@ -405,6 +420,115 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     const b2 = res.bytes;
     assert.strictEqual(b1, b2, 'Lazy .bytes getter should cache Uint8Array instance');
     assert.deepStrictEqual(Array.from(b1.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+  });
+
+  // =========================================================================
+  // 12. Backslash Round-Trip, Multi-Encoding Binary Round-Trip, & CsvChunkWriter
+  // =========================================================================
+  test('Backslash Escape Mode: Lossless serialize + parse round-trip on trailing backslashes, quotes, paths, commas, newlines, and QUOTED_EMPTY_CELL', () => {
+    const matrix = [
+      ['Dir "C:\\Temp\\"', 'C:\\new\\tab', 'a,b\\c', '\\', QUOTED_EMPTY_CELL, ''],
+      ['line1\nline2', '""quoted""', 'end\\', 'plain', '', QUOTED_EMPTY_CELL]
+    ];
+    const dialect = { escapeMode: 'backslash' as const, preserveQuotedEmpty: true };
+    const serialized = new CsvSerializer(dialect).serialize(matrix);
+    assert.strictEqual(serialized.includes('\0'), false, 'Output must never leak raw \\0');
+    const parsed = new CsvParser(dialect).parse(serialized);
+    assert.deepStrictEqual(parsed, matrix);
+  });
+
+  test('TextCodec + CsvSerializer + CsvParser: Lossless binary encode/decode round-trip across all supported encodings', () => {
+    const cases: Array<{ encoding: string; hasBom: boolean; matrix: string[][] }> = [
+      { encoding: 'utf-8', hasBom: false, matrix: [['Nom', 'Note'], ['François', 'Zürich, "🚀"\nLine 2']] },
+      { encoding: 'utf-8', hasBom: true, matrix: [['Nom', 'Note'], ['René', '€100, Москва']] },
+      { encoding: 'utf-16le', hasBom: true, matrix: [['Col1', 'Col2'], ['Genève', '日本語, "test"']] },
+      { encoding: 'utf-16le', hasBom: false, matrix: [['Col1', 'Col2'], ['Alice', 'Zürich']] },
+      { encoding: 'utf-16be', hasBom: true, matrix: [['Col1', 'Col2'], ['Genève', '日本語, "test"']] },
+      { encoding: 'utf-16be', hasBom: false, matrix: [['Col1', 'Col2'], ['Alice', 'Zürich']] },
+      { encoding: 'windows-1252', hasBom: false, matrix: [['Nom', 'Prix'], ['François', '€50, "don’t"']] },
+      { encoding: 'iso-8859-15', hasBom: false, matrix: [['Nom', 'Prix'], ['François', '€50, cœur']] },
+      { encoding: 'windows-1251', hasBom: false, matrix: [['Имя', 'Город'], ['Алексей', 'Москва, "центр"']] },
+      { encoding: 'shift_jis', hasBom: false, matrix: [['名前', '都市'], ['田中太郎', '東京都, "区"']] },
+      { encoding: 'gb18030', hasBom: false, matrix: [['姓名', '城市'], ['张三', '北京, "海淀"']] },
+    ];
+
+    for (const c of cases) {
+      const csvText = new CsvSerializer({ delimiter: ',' }).serialize(c.matrix);
+      const encoded = TextCodec.encode(csvText, c.encoding, c.hasBom);
+      assert.strictEqual(encoded.fallbackUsed, false, `${c.encoding} should encode without fallback`);
+      assert.strictEqual(encoded.hasBom, c.hasBom, `${c.encoding} hasBom mismatch`);
+
+      const dec = TextCodec.createDecoder({ encoding: c.encoding });
+      const decodedText = dec.decode(encoded.bytes, true);
+      assert.strictEqual(dec.hasBom, c.hasBom, `${c.encoding} decoded hasBom mismatch`);
+      const parsed = new CsvParser({ delimiter: ',', encoding: c.encoding }).parse(decodedText);
+      assert.deepStrictEqual(parsed, c.matrix, `${c.encoding} round-trip corrupted cells`);
+    }
+  });
+
+  test('CsvChunkWriter: Multi-chunk join preserves exact lineTerminator and global 1-based Row/Col on allowNewlinesOnSave=false', () => {
+    const writer = new CsvChunkWriter({ lineTerminator: '\n', allowNewlinesOnSave: false }, { preferBinaryUtf8: false });
+    const c1 = writer.encodeChunk([['a', 'b'], ['1', '2']], { isFirst: true, isLast: false });
+    assert.strictEqual(c1.payload, 'a,b\n1,2');
+    assert.strictEqual(c1.needsRestart, false);
+
+    assert.throws(
+      () => writer.encodeChunk([['3', '4'], ['5', 'bad\nval']], { isFirst: false, isLast: true }),
+      /Line return in value is not authorized on save \(Row 4, Col 2\): save aborted/
+    );
+
+    // Calling with isFirst=true resets global rowOffset back to 0
+    const resetChunk = writer.encodeChunk([['h1', 'h2'], ['ok', 'v']], { isFirst: true, isLast: false });
+    assert.strictEqual(resetChunk.payload, 'h1,h2\nok,v');
+    const c2 = writer.encodeChunk([['x', 'y']], { isFirst: false, isLast: true });
+    assert.strictEqual(c2.payload, '\nx,y');
+  });
+
+  test('CsvChunkWriter: Unrepresentable char on chunk 1 falls back in-place; on chunk 2 requests clean restart (preventing mixed-encoding corruption)', () => {
+    // 1. Chunk 1 fallback (no restart needed)
+    const w1 = new CsvChunkWriter({ encoding: 'windows-1252' }, { preferBinaryUtf8: true });
+    const r1 = w1.encodeChunk([['id', 'v'], ['1', '🚀']], { isFirst: true, isLast: true });
+    assert.strictEqual(r1.fallbackUsed, true);
+    assert.strictEqual(r1.needsRestart, false);
+    assert.strictEqual(r1.appliedEncoding, 'utf-8');
+    assert.strictEqual(r1.appliedHasBom, false);
+    assert.strictEqual(r1.unrepresentableSample, '🚀');
+    assert.strictEqual(new TextDecoder('utf-8').decode(r1.payload as Uint8Array), 'id,v\r\n1,🚀');
+
+    // 2. Chunk 2 fallback (MUST trigger needsRestart=true so caller aborts partial legacy bytes)
+    const w2 = new CsvChunkWriter({ encoding: 'windows-1252' }, { preferBinaryUtf8: true });
+    const p1 = w2.encodeChunk([['id', 'v'], ['1', 'café']], { isFirst: true, isLast: false });
+    assert.strictEqual(p1.needsRestart, false);
+    assert.strictEqual(p1.appliedEncoding, 'windows-1252');
+
+    const p2 = w2.encodeChunk([['2', '日本語']], { isFirst: false, isLast: true });
+    assert.strictEqual(p2.needsRestart, true);
+    assert.strictEqual(p2.fallbackUsed, true);
+    assert.strictEqual(p2.appliedEncoding, 'utf-8');
+    assert.strictEqual(p2.unrepresentableSample, '日');
+  });
+
+  test('CsvChunkWriter: Emits BOM strictly on chunk 1 only across utf-8, utf-16le, and utf-16be multi-chunk writes', () => {
+    for (const encoding of ['utf-8', 'utf-16le', 'utf-16be']) {
+      const writer = new CsvChunkWriter({ encoding, hasBom: true, lineTerminator: '\n' }, { preferBinaryUtf8: true });
+      const parts = [
+        writer.encodeChunk([['a', 'b']], { isFirst: true, isLast: false }).payload as Uint8Array,
+        writer.encodeChunk([['1', 'é']], { isFirst: false, isLast: false }).payload as Uint8Array,
+        writer.encodeChunk([['2', 'z']], { isFirst: false, isLast: true }).payload as Uint8Array,
+      ];
+      const totalLen = parts.reduce((sum, p) => sum + p.byteLength, 0);
+      const merged = new Uint8Array(totalLen);
+      let off = 0;
+      for (const p of parts) {
+        merged.set(p, off);
+        off += p.byteLength;
+      }
+      const decoded = new TextDecoder(encoding, { ignoreBOM: true }).decode(merged);
+      assert.strictEqual(decoded.charCodeAt(0), 0xFEFF, `${encoding} must begin with BOM`);
+      const body = decoded.slice(1);
+      assert.strictEqual(body.includes('\uFEFF'), false, `${encoding} must not emit duplicate BOM on later chunks`);
+      assert.strictEqual(body, 'a,b\n1,é\n2,z');
+    }
   });
 
   return { passed, failed };

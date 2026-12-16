@@ -1,53 +1,23 @@
-@font-face {
-  font-family: "DM Mono";
-  src: url("../app/fonts/DMMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
+@import './tokens.css';
 
 @font-face {
-  font-family: "DM Mono";
-  src: url("../app/fonts/DMMono-Medium.ttf") format("truetype");
-  font-weight: 500;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "inconsolata";
-  src: url("../app/fonts/Inconsolata-Regular.ttf") format("truetype");
+  font-family: "Inconsolata";
+  src: url("../app/fonts/Inconsolata-Regular.woff2") format("woff2");
   font-weight: normal;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
-  font-family: "inconsolata";
-  src: url("../app/fonts/Inconsolata-Bold.ttf") format("truetype");
+  font-family: "Inconsolata";
+  src: url("../app/fonts/Inconsolata-Bold.woff2") format("woff2");
   font-weight: bold;
   font-style: normal;
   font-display: swap;
 }
 
 :root {
-  --green: #3d9a37;
-  --green-bright: #48a741;
-  --green-dark: #166534;
-  --green-soft: #f0fdf4;
-  --green-border: #bbf7d0;
   --grey: #f7f7f7;
-  --slate-900: #0f172a;
-  --slate-800: #1e293b;
-  --slate-700: #334155;
-  --slate-600: #475569;
-  --slate-500: #64748b;
-  --slate-400: #94a3b8;
-  --slate-200: #e2e8f0;
-  --slate-100: #f1f5f9;
-  --slate-50: #f8fafc;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   --max-w: 1160px;
 }
 
@@ -667,7 +637,7 @@ header {
   margin: 36px 0;
   border-collapse: separate;
   border-spacing: 1px;
-  font-family: "inconsolata", var(--font-mono);
+  font-family: "Inconsolata", var(--font-mono);
   font-size: 13px;
   line-height: 1;
   background: #434c5e;
@@ -783,6 +753,7 @@ header {
   text-align: left;
 }
 
+nc-live-remote-links,
 nc-live-validation-pane,
 nc-live-command-palette,
 nc-live-context-menu,
@@ -978,11 +949,15 @@ section:nth-of-type(odd) {
   font-weight: 600;
   font-size: 0.96rem;
   color: var(--slate-800);
+  transition: color 0.15s ease;
 }
 
-.faq-item:hover .faq-question,
 .faq-item.open .faq-question {
   color: var(--slate-900);
+}
+
+.faq-item:hover .faq-question {
+  color: var(--green-dark);
 }
 
 .faq-body {
@@ -1128,6 +1103,50 @@ section:nth-of-type(odd) {
   color: var(--green-dark);
 }
 
+/* ================= FAQ GUIDES LIST ================= */
+.faq-guides {
+  max-width: 760px;
+  margin: 2rem auto 0;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--slate-200);
+  text-align: left;
+}
+
+.faq-guides-title {
+  display: block;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--slate-800);
+  margin-bottom: 0.75rem;
+}
+
+.faq-guides-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--slate-500);
+}
+
+.faq-guides-list a {
+  color: var(--slate-700);
+}
+
+.faq-guides-list a:hover {
+  color: var(--green-dark);
+}
+
+.faq-guides-all {
+  display: inline-block;
+  margin-top: 0.85rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--green-dark);
+}
+
 .site-footer {
   background: #ffffff;
   border-top: 1px solid var(--slate-200);
@@ -1238,6 +1257,14 @@ section:nth-of-type(odd) {
 
   .window-meta {
     display: none;
+  }
+
+  #hero-app-preview {
+    min-height: 386px;
+  }
+
+  .hero-fallback-table {
+    margin-top: 0;
   }
 
   .eyebrow-pill {

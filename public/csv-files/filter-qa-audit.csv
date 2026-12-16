@@ -1,0 +1,15 @@
+order_id,sku,customer_email,order_date,amount,status,region
+ORD-1001,SKU-0042-PRO,alice@acme.io,2026-01-12,249.50,paid,EU
+ORD-1002,SKU-0109-ENT,bob@northwind.com,2026-02-30,1200.00,paid,US
+ORD-1003,SKU-0042-LITE,carol@example.org,04/05/2026,89.00,pending,EU
+ORD-1004,ERR-9910-TEST,bad-email-format,2026-03-18,TBD,failed,APAC
+ORD-1005,SKU-0205-PRO,dave@studio.ch,2026-03-22,499.00,paid,EU
+ORD-1006,SKU-0311-ENT,eve@fintech.co.uk,2026-04-01,N/A,review,EU
+ORD-1007,SKU-0042-PRO,frank@cloud.dev,2026-04-15,-120.00,refunded,US
+ORD-1008,SKU-0400-STD,grace@retail.fr,2026-04-28,,paid,EU
+ORD-1009,ERR-9912-TEST,heidi@alpine.ch,2026-05-03,310.25,paid,EU
+ORD-1010,SKU-0518-PRO,ivan@metrics.ai,2026-05-19,1850.00,paid,US
+ORD-1011,SKU-0602-LITE,judy@design.de,2026-13-01,75.00,pending,EU
+ORD-1012,SKU-0710-ENT,kevin@ops.io,2026-06-11,4200.00,paid,US
+ORD-1013,SKU-0888-PRO,laura@biotech.ch,,640.50,pending,EU
+ORD-1014,SKU-0901-STD,mallory@sec.org,2026-06-29,invalid,failed,APAC

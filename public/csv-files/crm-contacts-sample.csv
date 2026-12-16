@@ -1,0 +1,7 @@
+Email,First Name,Last Name,Phone Number,Postal Code,Signup Date,Marketing Opt-In,Lead Source
+rené.müller@acme.ch,René,Müller,+41 79 123 45 67,08001,03/04/2026,Yes,Webinar
+claire.moreau@beta.fr,Claire,Moreau,+33 6 12 34 56 78,07501,2026-04-12,1,Inbound
+jonas.weber@gamma.de,Jonas,Weber,+49 170 1234567,01067,18/04/2026,No,Outbound
+rené.müller@acme.ch,René,Müller,+41 79 123 45 67,08001,03/04/2026,Yes,Webinar
+sarah.connor@delta.us,Sarah,Connor,+1 617 555 0143,02138,2026-05-01,TRUE,Referral
+kenji.sato@epsilon.jp,Kenji,Sato,+81 90 1234 5678,00100,05/19/2026,false,Partner

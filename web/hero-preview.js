@@ -1,14 +1,13 @@
 import appStyleCss from '../app/style.css?inline';
-import { formatCellHtml } from '../app/js/utils.js';
+import { formatCellHtml, applyShadowStyles } from '../app/js/utils.js';
 import { Glyph } from '../app/js/Glyph.js';
 import { formatShortcut, env } from '../app/js/platform.js';
 import {
   THEMES,
   ACTION_BAR_SECTIONS,
-  ACTION_BAR_ALWAYS_VISIBLE_MID,
   buildCommandCatalog,
   classifyCell,
-} from '../app/core/catalog.js';
+} from '../app/core/catalog.ts';
 
 const SAMPLE_APP_URL = '/app/?sample=base-sample.csv';
 const START_ROW = 17; // 1-based CSV row (Charles)
@@ -16,15 +15,12 @@ const FRAME_THEME_TOKENS = ['bg1', 'bg2', 'border', 'txt', 'txt-soft', 'red', 'y
 const COMMAND_CATALOG = buildCommandCatalog({ isMobile: env.isMobile });
 
 const COL_WIDTHS = [42, 108, 148, 124, 86, 118, 178, 94, 134];
-const TABLE_MIN_WIDTH = COL_WIDTHS.reduce((sum, w) => sum + w, 0);
+const TABLE_MIN_WIDTH = COL_WIDTHS.reduce((sum, w) => sum + w, 0) + COL_WIDTHS.length + 1;
 
 const PREVIEW_OVERRIDE_CSS = `
 :host {
   display: block;
   width: 100%;
-  --font-family-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
-  --font-family-mono: "inconsolata", "Courier New", Courier, monospace;
-  --glyph-size: 24px;
 }
 
 .preview-shell {
@@ -66,15 +62,17 @@ const PREVIEW_OVERRIDE_CSS = `
 }
 
 .preview-shell .sheet {
+  width: max(100%, ${TABLE_MIN_WIDTH}px);
   height: auto;
   flex: none;
   touch-action: pan-x pan-y;
 }
 
 .preview-shell .sheet table {
-  width: max(100%, ${TABLE_MIN_WIDTH}px);
+  width: 100%;
   height: auto;
   flex: none;
+  background-color: var(--border);
 }
 
 .preview-shell .sheet th {
@@ -94,7 +92,7 @@ const PREVIEW_OVERRIDE_CSS = `
   cursor: pointer;
 }
 
-.preview-shell footer {
+.preview-shell .footer-status {
   height: 36px;
   min-height: 36px;
   padding: 0 8px;
@@ -153,6 +151,12 @@ const PREVIEW_OVERRIDE_CSS = `
   color: var(--active);
   font-weight: 600;
 }
+
+@media (max-width: 640px) {
+  .preview-shell header {
+    display: none;
+  }
+}
 `;
 
 function openSampleApp() {
@@ -169,9 +173,7 @@ function buildHeader() {
       const cmd = COMMAND_CATALOG[itemId];
       const shortcut = formatShortcut(cmd);
       const label = cmd?.label || cmd?.description || itemId;
-      const isMidOnly = cls === 'header-center' && !ACTION_BAR_ALWAYS_VISIBLE_MID.has(itemId);
       sectionEl.appendChild(new Glyph(cmd?.icon || itemId, {
-        cls: isMidOnly ? 'header-mid' : '',
         title: shortcut ? `${label} (${shortcut})` : label,
       }));
     }
@@ -315,7 +317,10 @@ function buildFooter(totalCols, totalRows, onThemeChange) {
     title: 'editing file',
   });
 
-  footer.append(left, center, right, lock);
+  const statusRow = document.createElement('div');
+  statusRow.className = 'footer-status';
+  statusRow.append(left, center, right, lock);
+  footer.append(statusRow);
   return { footer, left };
 }
 
@@ -335,17 +340,19 @@ export function mountHeroPreview(hostEl, frameEl) {
   const { headers, slice, totalRows } = readFallbackTable(hostEl);
   const shadow = hostEl.shadowRoot || hostEl.attachShadow({ mode: 'open' });
 
-  const appStyle = document.createElement('style');
-  appStyle.textContent = appStyleCss;
-
-  const overrideStyle = document.createElement('style');
-  overrideStyle.textContent = PREVIEW_OVERRIDE_CSS;
-
   const shell = document.createElement('div');
   shell.className = 'preview-shell';
   shell.setAttribute('data-theme', 'nord');
 
-  shadow.replaceChildren(appStyle, overrideStyle, shell);
+  if (applyShadowStyles(shadow, [appStyleCss, PREVIEW_OVERRIDE_CSS])) {
+    shadow.replaceChildren(shell);
+  } else {
+    const appStyle = document.createElement('style');
+    appStyle.textContent = appStyleCss;
+    const overrideStyle = document.createElement('style');
+    overrideStyle.textContent = PREVIEW_OVERRIDE_CSS;
+    shadow.replaceChildren(appStyle, overrideStyle, shell);
+  }
   syncFrameTheme(frameEl, shell, 'nord');
 
   const header = buildHeader();

@@ -1,5 +1,6 @@
-import { Dataframe } from '../core/Dataframe.js';
-import { dom, getSheet, setSheet, setCsvHandle, Setting, env, cleanupLegacyServiceWorkers } from './state.js';
+import { Dataframe } from '../core/Dataframe.ts';
+import { dom, getSheet, setSheet, setCsvHandle, Setting } from './state.js';
+import { env } from './platform.js';
 import { AppLayout } from './AppLayout.js';
 import { commands, buildKeys } from './Commands.js';
 import './Sheet.js';
@@ -7,12 +8,15 @@ import { CsvHandle } from './CsvHandle.js';
 import { Notification, showBrowserCompatibilityNotice } from './Notification.js';
 import './Dialogs.js';
 import './SheetOverlays.js';
-import './ValidationPane.js';
+import './MacroPane.js';
+import './FileInfoPane.js';
+import './FilterPane.js';
+import './RecentFilesPane.js';
 import { registerSW } from 'virtual:pwa-register';
 
 const hasUnsavedChanges = () => {
   const sheet = getSheet();
-  return Boolean(sheet && (sheet.isEditing || !sheet.df.isSaved));
+  return Boolean(sheet && (sheet.isEditing || sheet.isSaving || !sheet.df.isSaved));
 };
 
 window.addEventListener('beforeunload', (event) => {
@@ -61,14 +65,9 @@ function promptServiceWorkerUpdate() {
   }).show();
 }
 
-cleanupLegacyServiceWorkers();
-
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh: promptServiceWorkerUpdate,
-  onOfflineReady() {
-    console.log('App ready to work offline');
-  },
   onRegisteredSW(_swUrl, registration) {
     if (registration) {
       setInterval(() => registration.update(), 60 * 60 * 1000);

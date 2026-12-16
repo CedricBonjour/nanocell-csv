@@ -1,10 +1,11 @@
 /**
  * @file app/js/Control.js
  * Centralized interactive form controls:
- * - <ui-bool> (BoolInput): Accessible switch toggle
- * - <ui-list> (ListInput): Option stepper with dropdown picker
- * - <ui-num>  (NumInput):  Numeric stepper (linear or pow2, supports size="sm")
- * - <ui-input> (BadgeInput): Text input with optional inline right-aligned status/count badge
+ * - <ui-button> (UiButton):   Action button (optional icon, variants, sizes, submit/href)
+ * - <ui-list>   (ListInput):  Option stepper with dropdown picker
+ * - <ui-num>    (NumInput):   Numeric stepper (linear or pow2, supports size="sm")
+ * - <ui-input>  (BadgeInput): Text input with optional inline right-aligned status/count badge
+ * - <ui-tabs>   (TabInput):   Segmented tablist switcher
  */
 
 import { defineEl, getNextPow2, getPrevPow2, formatThousands, emitChange, clamp } from './utils.js';
@@ -23,39 +24,10 @@ function closeActiveListDropdown() {
   window.removeEventListener('resize', onResizeOrBlur);
   window.removeEventListener('blur', onResizeOrBlur);
   el.remove();
-  owner?.classList.remove('dropdown-open');
   owner?.setAttribute('aria-expanded', 'false');
 }
 
-export class BoolInput extends HTMLElement {
-  constructor(initialValue = false) {
-    super();
-    this._value = Boolean(initialValue);
-    this.setAttribute('tabindex', '0');
-    this.setAttribute('role', 'switch');
-    this.innerHTML = '<div class="toggle-track"><div class="toggle-thumb"></div></div>';
-    this.render();
-
-    this.addEventListener('click', (e) => {
-      if (this.disabled) { e.preventDefault(); e.stopPropagation(); return; }
-      this.focus();
-      this.setValueInternal(!this._value, true);
-    });
-    this.addEventListener('keydown', (e) => {
-      if (this.disabled) return;
-      const k = e.key.toUpperCase();
-      if (k === ' ' || k === 'ENTER' || k === 'ARROWLEFT' || k === 'ARROWRIGHT') {
-        e.preventDefault();
-        this.setValueInternal(!this._value, true);
-      }
-    });
-  }
-
-  render() {
-    this.setAttribute('aria-checked', String(this._value));
-    this.classList.toggle('checked', this._value);
-  }
-
+class FormControl extends HTMLElement {
   get disabled() { return this.hasAttribute('disabled'); }
   set disabled(val) {
     const isDisabled = Boolean(val);
@@ -68,25 +40,183 @@ export class BoolInput extends HTMLElement {
       this.setAttribute('tabindex', '0');
     }
   }
+}
 
-  get value() { return this._value; }
-  set value(val) { this.setValueInternal(val, false); }
+export class UiButton extends FormControl {
+  static get observedAttributes() {
+    return ['icon', 'disabled', 'href', 'target'];
+  }
 
-  setValueInternal(val, isUserAction = false) {
-    this._value = Boolean(val);
-    this.render();
-    emitChange(this, isUserAction);
+  constructor(label = '', options = {}) {
+    super();
+    this._iconEl = null;
+    this._linkEl = null;
+
+    this.addEventListener('click', (e) => {
+      if (this.disabled) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (this.type === 'submit' && !this._linkEl) {
+        const form = this.closest('form');
+        if (form) {
+          if (typeof form.requestSubmit === 'function') form.requestSubmit();
+          else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+      }
+    });
+
+    this.addEventListener('keydown', (e) => {
+      if (this.disabled || this._linkEl) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.click();
+      }
+    });
+
+    if (label) this.textContent = label;
+    if (options.id) this.id = options.id;
+    if (options.cls) this.className = String(options.cls).trim();
+    if (options.icon) this.icon = options.icon;
+    if (options.variant) this.variant = options.variant;
+    if (options.size) this.size = options.size;
+    if (options.type) this.type = options.type;
+    if (options.href) this.href = options.href;
+    if (options.target) this.target = options.target;
+    if (options.title) this.title = options.title;
+    if (options.disabled) this.disabled = true;
+    if (typeof options.onClick === 'function') {
+      this.addEventListener('click', options.onClick);
+    }
+  }
+
+  connectedCallback() {
+    this._syncState();
+  }
+
+  attributeChangedCallback(_name, oldVal, newVal) {
+    if (oldVal !== newVal && this.isConnected) this._syncState();
+  }
+
+  _syncState() {
+    const href = this.getAttribute('href');
+    if (href) {
+      if (!this._linkEl) {
+        this._linkEl = document.createElement('a');
+        this._linkEl.className = 'ui-btn-link';
+        while (this.firstChild) this._linkEl.appendChild(this.firstChild);
+        this.appendChild(this._linkEl);
+      }
+      this._linkEl.href = href;
+      const target = this.getAttribute('target');
+      if (target) {
+        this._linkEl.target = target;
+        if (target === '_blank') this._linkEl.rel = 'noopener noreferrer';
+        else this._linkEl.removeAttribute('rel');
+      } else {
+        this._linkEl.removeAttribute('target');
+        this._linkEl.removeAttribute('rel');
+      }
+    } else if (this._linkEl) {
+      const link = this._linkEl;
+      this._linkEl = null;
+      while (link.firstChild) this.appendChild(link.firstChild);
+      link.remove();
+    }
+
+    const container = this._linkEl || this;
+    const iconName = this.getAttribute('icon');
+    if (iconName) {
+      if (!this._iconEl) {
+        this._iconEl = new Glyph(iconName, { variant: 'static', cls: 'ui-btn-icon' });
+      } else if (this._iconEl.icon !== iconName) {
+        this._iconEl.icon = iconName;
+      }
+      if (this._iconEl.parentNode !== container || container.firstChild !== this._iconEl) {
+        container.prepend(this._iconEl);
+      }
+    } else if (this._iconEl) {
+      this._iconEl.remove();
+      this._iconEl = null;
+    }
+
+    if (this._linkEl) {
+      this.removeAttribute('role');
+      this.removeAttribute('tabindex');
+      if (this.disabled) {
+        this.setAttribute('aria-disabled', 'true');
+        this._linkEl.setAttribute('tabindex', '-1');
+      } else {
+        this.removeAttribute('aria-disabled');
+        this._linkEl.removeAttribute('tabindex');
+      }
+    } else {
+      this.setAttribute('role', 'button');
+      if (this.disabled) {
+        this.setAttribute('aria-disabled', 'true');
+        this.removeAttribute('tabindex');
+      } else {
+        this.removeAttribute('aria-disabled');
+        if (!this.hasAttribute('tabindex')) this.setAttribute('tabindex', '0');
+      }
+    }
+  }
+
+  focus(options) {
+    if (this._linkEl) this._linkEl.focus(options);
+    else super.focus(options);
+  }
+
+  get disabled() { return this.hasAttribute('disabled'); }
+  set disabled(val) { this.toggleAttribute('disabled', Boolean(val)); }
+
+  get icon() { return this.getAttribute('icon') || ''; }
+  set icon(name) {
+    if (name) this.setAttribute('icon', name);
+    else this.removeAttribute('icon');
+  }
+
+  get variant() { return this.getAttribute('variant') || 'default'; }
+  set variant(v) {
+    if (!v || v === 'default') this.removeAttribute('variant');
+    else this.setAttribute('variant', v);
+  }
+
+  get size() { return this.getAttribute('size') || ''; }
+  set size(s) {
+    if (s) this.setAttribute('size', s);
+    else this.removeAttribute('size');
+  }
+
+  get type() { return this.getAttribute('type') || 'button'; }
+  set type(t) {
+    if (t) this.setAttribute('type', t);
+    else this.removeAttribute('type');
+  }
+
+  get href() { return this.getAttribute('href') || ''; }
+  set href(url) {
+    if (url) this.setAttribute('href', url);
+    else this.removeAttribute('href');
+  }
+
+  get target() { return this.getAttribute('target') || ''; }
+  set target(t) {
+    if (t) this.setAttribute('target', t);
+    else this.removeAttribute('target');
   }
 }
 
-class StepperInput extends HTMLElement {
+class StepperInput extends FormControl {
   initStepper(leftIcon, leftLabel, rightIcon, rightLabel, size, onPrev, onNext) {
     if (size) this.setAttribute('size', size);
     this.setAttribute('tabindex', '0');
-    this.leftBtn = new Glyph(leftIcon, { title: leftLabel, tabIndex: -1, size });
+    this.leftBtn = new Glyph(leftIcon, { title: leftLabel, tabIndex: -1 });
     this.centerEl = document.createElement('span');
     this.centerEl.className = 'truncate';
-    this.rightBtn = new Glyph(rightIcon, { title: rightLabel, tabIndex: -1, size });
+    this.rightBtn = new Glyph(rightIcon, { title: rightLabel, tabIndex: -1 });
     this.append(this.leftBtn, this.centerEl, this.rightBtn);
     this.leftBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -108,19 +238,12 @@ class StepperInput extends HTMLElement {
     });
   }
 
-  get disabled() { return this.hasAttribute('disabled'); }
+  get disabled() { return super.disabled; }
   set disabled(val) {
-    const isDisabled = Boolean(val);
-    this.toggleAttribute('disabled', isDisabled);
+    super.disabled = val;
+    const isDisabled = this.disabled;
     if (this.leftBtn) this.leftBtn.disabled = isDisabled;
     if (this.rightBtn) this.rightBtn.disabled = isDisabled;
-    if (isDisabled) {
-      this.setAttribute('aria-disabled', 'true');
-      this.removeAttribute('tabindex');
-    } else {
-      this.removeAttribute('aria-disabled');
-      this.setAttribute('tabindex', '0');
-    }
   }
 }
 
@@ -229,7 +352,6 @@ export class ListInput extends StepperInput {
       item.setAttribute('role', 'option');
       item.dataset.idx = String(idx);
       const isSelected = idx === this.selectedIndex;
-      item.classList.toggle('selected', isSelected);
       item.classList.toggle('highlighted', isSelected);
       item.setAttribute('aria-selected', String(isSelected));
 
@@ -317,7 +439,6 @@ export class ListInput extends StepperInput {
     window.addEventListener('resize', onResizeOrBlur);
     window.addEventListener('blur', onResizeOrBlur);
 
-    this.classList.add('dropdown-open');
     this.setAttribute('aria-expanded', 'true');
     optionEls[this.selectedIndex]?.scrollIntoView({ block: 'nearest' });
   }
@@ -362,9 +483,7 @@ export class ListInput extends StepperInput {
     if (this.isDropdownOpen) {
       const { optionEls } = activeListDropdown;
       optionEls.forEach((el, idx) => {
-        const isSelected = idx === this.selectedIndex;
-        el.classList.toggle('selected', isSelected);
-        el.setAttribute('aria-selected', String(isSelected));
+        el.setAttribute('aria-selected', String(idx === this.selectedIndex));
       });
       this._setDropdownHighlight(this.selectedIndex, true);
     }
@@ -415,7 +534,6 @@ export class NumInput extends StepperInput {
 class BadgeInput extends HTMLElement {
   constructor() {
     super();
-    this.classList.add('ctrl-box');
 
     this.inputEl = document.createElement('input');
     this.inputEl.type = 'text';
@@ -441,102 +559,108 @@ class BadgeInput extends HTMLElement {
 
   get badge() { return this.badgeEl.textContent; }
   set badge(text) {
-    const str = String(text ?? '');
-    this.badgeEl.textContent = str;
-    this.inputEl.classList.toggle('has-badge', str.length > 0);
+    this.badgeEl.textContent = String(text ?? '');
   }
 
   focus() { this.inputEl.focus(); }
   select() { this.inputEl.select(); }
 }
 
-export class TagInput extends HTMLElement {
-  constructor(optionsList = [], initialValue = []) {
+export class TabInput extends FormControl {
+  constructor(optionsList = [], initialValue = null) {
     super();
-    this.options = optionsList.map(opt =>
-      typeof opt === 'object' && opt !== null
-        ? { value: String(opt.value ?? opt.id ?? ''), get label() { return String(opt.label ?? opt.value ?? ''); } }
-        : { value: String(opt), label: String(opt) }
-    );
-    this._selected = new Set(Array.isArray(initialValue) ? initialValue.map(String) : []);
-    this.activeIndex = 0;
-
-    this.setAttribute('tabindex', '0');
-    this.setAttribute('role', 'listbox');
-    this.setAttribute('aria-multiselectable', 'true');
-
-    this.tagEls = this.options.map((opt, idx) => {
-      const tag = document.createElement('span');
-      tag.className = 'ui-tag';
-      tag.setAttribute('role', 'option');
-      tag.dataset.idx = String(idx);
-      tag.textContent = opt.label;
-      this.appendChild(tag);
-      return tag;
-    });
-    this.render();
+    this.setAttribute('role', 'tablist');
+    this.options = [];
+    this.tabEls = [];
+    this._value = '';
+    this.setOptions(optionsList, initialValue);
 
     this.addEventListener('click', (e) => {
-      const tag = e.target.closest('.ui-tag');
-      if (!tag) return;
+      if (this.disabled) return;
+      const btn = e.target.closest('.ui-tab');
+      if (!btn || !this.contains(btn)) return;
       e.stopPropagation();
-      this.activeIndex = parseInt(tag.dataset.idx, 10);
-      this.focus();
-      this.toggleTag(this.options[this.activeIndex].value, true);
+      this.setValueInternal(btn.dataset.value, true);
     });
 
     this.addEventListener('keydown', (e) => {
-      const len = this.options.length;
-      if (len === 0) return;
+      if (this.disabled || this.options.length === 0) return;
       const k = e.key.toUpperCase();
-      if (k === 'ARROWRIGHT' || k === 'ARROWDOWN' || k === 'ARROWLEFT' || k === 'ARROWUP') {
-        e.preventDefault();
-        e.stopPropagation();
-        const delta = (k === 'ARROWRIGHT' || k === 'ARROWDOWN') ? 1 : -1;
-        this.activeIndex = ((this.activeIndex + delta) % len + len) % len;
-        this.render();
-        this.tagEls[this.activeIndex].scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      } else if (k === 'ENTER' || k === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        const activeOpt = this.options[this.activeIndex];
-        if (activeOpt) this.toggleTag(activeOpt.value, true);
-      }
+      if (k !== 'ARROWLEFT' && k !== 'ARROWRIGHT' && k !== 'HOME' && k !== 'END') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const len = this.options.length;
+      const curIdx = Math.max(0, this.options.findIndex((o) => o.value === this._value));
+      let nextIdx = curIdx;
+      if (k === 'ARROWRIGHT') nextIdx = (curIdx + 1) % len;
+      else if (k === 'ARROWLEFT') nextIdx = (curIdx - 1 + len) % len;
+      else if (k === 'HOME') nextIdx = 0;
+      else if (k === 'END') nextIdx = len - 1;
+      this.setValueInternal(this.options[nextIdx].value, true);
+      this.tabEls[nextIdx]?.focus();
     });
   }
 
-  toggleTag(val, isUserAction = false) {
-    const key = String(val);
-    if (this._selected.has(key)) this._selected.delete(key);
-    else this._selected.add(key);
+  get disabled() { return super.disabled; }
+  set disabled(val) {
+    const isDisabled = Boolean(val);
+    this.toggleAttribute('disabled', isDisabled);
+    if (isDisabled) this.setAttribute('aria-disabled', 'true');
+    else this.removeAttribute('aria-disabled');
+    this.tabEls.forEach((btn) => { btn.disabled = isDisabled; });
+  }
+
+  setOptions(optionsList = [], initialValue = undefined) {
+    this.options = optionsList.map((opt) =>
+      typeof opt === 'object' && opt !== null
+        ? { value: String(opt.value ?? opt.id ?? ''), label: String(opt.label ?? opt.value ?? '') }
+        : { value: String(opt), label: String(opt) }
+    );
+    this.innerHTML = '';
+    const isDisabled = this.disabled;
+    this.tabEls = this.options.map((opt) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ui-tab';
+      btn.setAttribute('role', 'tab');
+      btn.dataset.value = opt.value;
+      btn.textContent = opt.label;
+      btn.disabled = isDisabled;
+      this.appendChild(btn);
+      return btn;
+    });
+    const target = initialValue !== undefined ? initialValue : this._value;
+    const match = this.options.find((o) => o.value === String(target));
+    this._value = match ? match.value : (this.options[0]?.value ?? '');
     this.render();
-    emitChange(this, isUserAction);
   }
 
   render() {
-    this.tagEls.forEach((tag, idx) => {
+    this.tabEls.forEach((btn, idx) => {
       const opt = this.options[idx];
-      const isSelected = Boolean(opt && this._selected.has(opt.value));
-      if (opt && tag.textContent !== opt.label) tag.textContent = opt.label;
-      tag.classList.toggle('selected', isSelected);
-      tag.classList.toggle('focused', idx === this.activeIndex);
-      tag.setAttribute('aria-selected', String(isSelected));
+      const isSelected = Boolean(opt && opt.value === this._value);
+      btn.setAttribute('aria-selected', String(isSelected));
+      btn.tabIndex = isSelected ? 0 : -1;
+      btn.classList.toggle('is-active', isSelected);
     });
   }
 
-  get value() {
-    return this.options.filter(o => this._selected.has(o.value)).map(o => o.value);
-  }
+  get value() { return this._value; }
+  set value(val) { this.setValueInternal(val, false); }
 
-  set value(val) {
-    this._selected = new Set(Array.isArray(val) ? val.map(String) : []);
+  setValueInternal(val, isUserAction = false) {
+    const strVal = String(val);
+    if (!this.options.some((o) => o.value === strVal)) return;
+    const changed = this._value !== strVal;
+    this._value = strVal;
     this.render();
+    if (changed) emitChange(this, isUserAction);
   }
 }
 
-defineEl('ui-bool', BoolInput);
+defineEl('ui-button', UiButton);
 defineEl('ui-list', ListInput);
 defineEl('ui-num', NumInput);
 defineEl('ui-input', BadgeInput);
-defineEl('ui-tags', TagInput);
+defineEl('ui-tabs', TabInput);
 

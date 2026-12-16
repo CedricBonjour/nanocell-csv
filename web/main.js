@@ -10,7 +10,6 @@ import {
   pwa,
   getNewIssueUrl,
   getManualInstallHint,
-  cleanupLegacyServiceWorkers,
 } from '../app/js/platform.js';
 import { registerSW } from 'virtual:pwa-register';
 
@@ -70,7 +69,6 @@ if (liveSection) {
 }
 
 // --- Service Worker & PWA Install Controls ---
-cleanupLegacyServiceWorkers();
 registerSW({ immediate: true });
 
 const installContainer = document.getElementById('install');
@@ -114,11 +112,13 @@ pwa.subscribe((state) => {
   }
 
   if (state.status === 'unsupported-mobile') {
-    if (testBrowserNav) testBrowserNav.style.display = 'none';
+    if (testBrowserNav) testBrowserNav.style.display = '';
     installButton.setAttribute('aria-disabled', 'true');
     installButton.removeAttribute('href');
     installButton.classList.add('isMobileDnld');
-    installButton.textContent = 'Download available on Desktop only';
+    installButton.textContent = env.os === 'ios'
+      ? 'Install via Safari, Chrome, Edge or Firefox'
+      : 'Install via Chrome, Edge, Brave or Firefox';
     return;
   }
 
@@ -128,10 +128,10 @@ pwa.subscribe((state) => {
     installButton.removeAttribute('href');
     installButton.classList.remove('isMobileDnld');
     installButton.textContent = env.os === 'macos'
-      ? 'Install on Chrome, Edge or Safari'
+      ? 'Install on Chrome, Edge, Brave or Safari'
       : env.os === 'windows'
-        ? 'Install on Chrome, Edge or Firefox'
-        : 'Install available on Chrome & Edge';
+        ? 'Install on Chrome, Edge, Brave or Firefox'
+        : 'Install on Chrome, Edge or Brave';
     return;
   }
 
@@ -183,49 +183,50 @@ document.querySelectorAll('a[href^="#"]').forEach((anchor) => {
   });
 });
 
-document.querySelectorAll('[data-copy-cmd]').forEach((btn) => {
-  btn.addEventListener('click', async () => {
-    const cmd = btn.getAttribute('data-copy-cmd');
-    const codeEl = btn.querySelector('code');
-    if (!cmd || !codeEl) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(cmd);
-        const orig = codeEl.dataset.origText || codeEl.textContent;
-        codeEl.dataset.origText = orig;
-        codeEl.style.minWidth = `${codeEl.offsetWidth}px`;
-        codeEl.textContent = 'Copied!';
-        btn.classList.add('is-copied');
-        clearTimeout(btn._copyTimer);
-        btn._copyTimer = setTimeout(() => {
-          codeEl.textContent = orig;
-          codeEl.style.minWidth = '';
-          btn.classList.remove('is-copied');
-        }, 1400);
-      }
-    } catch (err) {
-      console.warn('Clipboard copy failed:', err);
-    }
-  });
-});
-
-const emailEl = document.getElementById('email');
-emailEl?.addEventListener('click', async () => {
-  const toast = document.getElementById('copy_toast');
+async function writeClipboard(text, onCopied) {
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(emailEl.innerText.trim());
-      toast.style.transition = 'none';
-      toast.style.opacity = '1';
-      void toast.offsetWidth;
-      setTimeout(() => {
-        toast.style.transition = 'opacity 0.5s ease';
-        toast.style.opacity = '0';
-      }, 1400);
+      await navigator.clipboard.writeText(text);
+      onCopied();
     }
   } catch (err) {
     console.warn('Clipboard copy failed:', err);
   }
+}
+
+document.querySelectorAll('[data-copy-cmd]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const cmd = btn.getAttribute('data-copy-cmd');
+    const codeEl = btn.querySelector('code');
+    if (!cmd || !codeEl) return;
+    writeClipboard(cmd, () => {
+      const orig = codeEl.dataset.origText || codeEl.textContent;
+      codeEl.dataset.origText = orig;
+      codeEl.style.minWidth = `${codeEl.offsetWidth}px`;
+      codeEl.textContent = 'Copied!';
+      btn.classList.add('is-copied');
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        codeEl.textContent = orig;
+        codeEl.style.minWidth = '';
+        btn.classList.remove('is-copied');
+      }, 1400);
+    });
+  });
+});
+
+const emailEl = document.getElementById('email');
+emailEl?.addEventListener('click', () => {
+  const toast = document.getElementById('copy_toast');
+  writeClipboard(emailEl.innerText.trim(), () => {
+    toast.style.transition = 'none';
+    toast.style.opacity = '1';
+    void toast.offsetWidth;
+    setTimeout(() => {
+      toast.style.transition = 'opacity 0.5s ease';
+      toast.style.opacity = '0';
+    }, 1400);
+  });
 });
 
 const faqItems = Array.from(document.querySelectorAll('#faq .faq-item'));

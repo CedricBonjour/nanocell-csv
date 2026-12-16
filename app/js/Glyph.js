@@ -5,23 +5,23 @@
 
 import { defineEl } from './utils.js';
 
-const iconModules = import.meta.glob('../icons/*.svg', { eager: true, import: 'default' });
-
-const glyphMap = new Map();
-for (const [path, url] of Object.entries(iconModules)) {
-  const filename = path.replace(/^\.\.\/icons\//, '');
-  glyphMap.set(filename, url);
-  glyphMap.set(filename.replace(/\.svg$/, ''), url);
+let rawGlyphs = {};
+try {
+  rawGlyphs = import.meta.glob('../icons/*.svg', { eager: true, import: 'default' });
+} catch {
+  // Headless Node test environment without Vite glob transform
 }
 
-function getGlyphUrl(name) {
-  if (!name) return '';
-  return glyphMap.get(name) || glyphMap.get(name.replace(/\.svg$/, '')) || name;
-}
+const glyphMap = new Map(
+  Object.entries(rawGlyphs)
+    .map(([path, url]) => [path.replace(/^\.\.\/icons\/|\.svg$/g, ''), url])
+);
+
+const getGlyphUrl = (name) => (name ? glyphMap.get(name.replace(/\.svg$/, '')) || name : '');
 
 export class Glyph extends HTMLElement {
   static get observedAttributes() {
-    return ['icon', 'variant', 'title', 'disabled'];
+    return ['icon', 'variant', 'title', 'disabled', 'checked', 'active', 'toggle'];
   }
 
   constructor(iconName = '', options = {}) {
@@ -29,38 +29,31 @@ export class Glyph extends HTMLElement {
     this._flashTimer = null;
 
     if (options.id) this.id = options.id;
-    if (options.cls) {
-      for (const c of String(options.cls).split(/\s+/)) {
-        if (c) this.classList.add(c);
-      }
-    }
-    if (iconName) this.icon = iconName;
-    if (options.variant) this.variant = options.variant;
-    if (options.size) this.size = options.size;
-    if (options.title || options.label) this.label = options.title || options.label;
-    if (options.toggle) {
-      this.isToggle = true;
-      this.active = Boolean(options.active);
-    } else if (options.active != null) {
-      this.active = Boolean(options.active);
-    }
-    if (options.expanded != null) this.expanded = Boolean(options.expanded);
-    if (options.disabled != null) this.disabled = Boolean(options.disabled);
+    if (options.cls) this.className = String(options.cls).trim();
     if (options.tabIndex != null) {
       this._explicitTabIndex = String(options.tabIndex);
       this.setAttribute('tabindex', this._explicitTabIndex);
     }
+    if (iconName) this.icon = iconName;
+    if (options.checked != null) this.checked = options.checked;
+    if (options.variant) this.variant = options.variant;
+    if (options.title) this.label = options.title;
+    if (options.toggle) this.isToggle = true;
+    if (options.active != null) this.active = options.active;
     if (typeof options.onClick === 'function') this.onClick = options.onClick;
     if (typeof options.onToggle === 'function') this.onToggle = options.onToggle;
-    this._syncAccessibilityRole();
 
     this.addEventListener('click', (e) => {
-      if (this.disabled || this.variant === 'static') {
+      if (this.disabled) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      if (this.isToggle) {
+      if (this.variant === 'static') return;
+      if (this.variant === 'checkbox') {
+        this.checked = !this.checked;
+        this.onToggle?.(this.checked, e);
+      } else if (this.isToggle) {
         this.active = !this.active;
         this.onToggle?.(this.active, e);
       }
@@ -68,7 +61,7 @@ export class Glyph extends HTMLElement {
     });
 
     this.addEventListener('keydown', (e) => {
-      if (this.disabled || this.variant === 'static' || this.variant === 'status') return;
+      if (this.disabled || this.variant === 'static') return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
@@ -78,114 +71,102 @@ export class Glyph extends HTMLElement {
   }
 
   connectedCallback() {
-    const initialIcon = this.getAttribute('icon') || this._icon;
-    if (initialIcon) this._applyIcon(initialIcon);
+    this._syncA11y();
+  }
 
-    const titleAttr = this.getAttribute('title');
-    if (titleAttr && !this.getAttribute('aria-label')) {
-      this.setAttribute('aria-label', titleAttr);
+  disconnectedCallback() {
+    if (this._flashTimer) {
+      clearTimeout(this._flashTimer);
+      this._flashTimer = null;
     }
-
-    if (this.isToggle && !this.hasAttribute('aria-pressed')) {
-      this.setAttribute('aria-pressed', String(this.active));
-    }
-
-    this._syncAccessibilityRole();
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-    if (name === 'icon' && newVal) {
-      this._applyIcon(newVal);
-    } else if (name === 'variant' || name === 'disabled') {
-      this._syncAccessibilityRole();
-    } else if (name === 'title' && newVal && this.getAttribute('aria-label') !== newVal) {
-      this.setAttribute('aria-label', newVal);
+    if (name === 'icon') {
+      const url = getGlyphUrl(newVal);
+      if (url) this.style.setProperty('--glyph-url', `url("${url}")`);
+    } else if (name === 'title') {
+      if (newVal) this.setAttribute('aria-label', newVal);
+      else this.removeAttribute('aria-label');
+      if (this.variant === 'static') this._syncA11y();
+    } else if (name === 'active' || name === 'toggle') {
+      if (this.isToggle) this.setAttribute('aria-pressed', String(this.active));
+      else this.removeAttribute('aria-pressed');
+    } else {
+      this._syncA11y();
     }
   }
 
-  _syncAccessibilityRole() {
+  _syncA11y() {
     const v = this.variant;
     if (v === 'static') {
-      this.setAttribute('aria-hidden', 'true');
       this.removeAttribute('tabindex');
-    } else if (v === 'status') {
-      this.setAttribute('role', 'img');
-      this.removeAttribute('tabindex');
-    } else if (this.disabled) {
-      if (!this.hasAttribute('role')) this.setAttribute('role', 'button');
+      if (this.hasAttribute('title') || this.hasAttribute('aria-label')) {
+        this.removeAttribute('aria-hidden');
+        this.setAttribute('role', 'img');
+      } else {
+        this.setAttribute('aria-hidden', 'true');
+        this.removeAttribute('role');
+      }
+      return;
+    }
+
+    this.removeAttribute('aria-hidden');
+    if (v === 'checkbox') {
+      const isChecked = this.checked;
+      this.setAttribute('role', 'checkbox');
+      this.setAttribute('aria-checked', String(isChecked));
+      const iconName = isChecked ? 'checkbox_on' : 'checkbox_off';
+      if (this.icon !== iconName) this.icon = iconName;
+    } else if (!this.hasAttribute('role') || this.getAttribute('role') === 'img') {
+      this.setAttribute('role', 'button');
+    }
+
+    if (this.disabled) {
       this.setAttribute('aria-disabled', 'true');
       if (this.getAttribute('tabindex') === '0') this.removeAttribute('tabindex');
     } else {
       this.removeAttribute('aria-disabled');
-      if (!this.hasAttribute('role')) this.setAttribute('role', 'button');
       if (!this.hasAttribute('tabindex')) {
         this.setAttribute('tabindex', this._explicitTabIndex ?? '0');
       }
     }
   }
 
-  _applyIcon(name) {
-    this._icon = name;
-    const url = getGlyphUrl(name);
-    if (url) this.style.setProperty('--glyph-url', `url("${url}")`);
-    if (this.getAttribute('icon') !== name) this.setAttribute('icon', name);
-  }
-
-  get icon() { return this._icon || this.getAttribute('icon') || ''; }
-  set icon(name) { if (name) this._applyIcon(name); }
+  get icon() { return this.getAttribute('icon') || ''; }
+  set icon(name) { if (name) this.setAttribute('icon', name); }
 
   get variant() { return this.getAttribute('variant') || 'default'; }
   set variant(v) {
-    const val = v || 'default';
-    if (val === 'default') this.removeAttribute('variant');
-    else this.setAttribute('variant', val);
-    this._syncAccessibilityRole();
-  }
-
-  get size() { return this.getAttribute('size') || 'md'; }
-  set size(s) {
-    const val = s || 'md';
-    if (val === 'md') this.removeAttribute('size');
-    else this.setAttribute('size', val);
+    if (!v || v === 'default') this.removeAttribute('variant');
+    else this.setAttribute('variant', v);
   }
 
   get label() { return this.getAttribute('title') || this.getAttribute('aria-label') || ''; }
-  set label(text) {
-    const str = String(text ?? '');
-    this.title = str;
-    this.setAttribute('title', str);
-    this.setAttribute('aria-label', str);
-  }
+  set label(text) { this.setAttribute('title', String(text ?? '')); }
 
   get isToggle() { return this.hasAttribute('toggle'); }
   set isToggle(val) { this.toggleAttribute('toggle', Boolean(val)); }
 
-  get active() { return this.hasAttribute('active') || this.getAttribute('aria-pressed') === 'true'; }
-  set active(val) {
-    const isActive = Boolean(val);
-    this.toggleAttribute('active', isActive);
-    if (this.isToggle || this.hasAttribute('aria-pressed')) {
-      this.setAttribute('aria-pressed', String(isActive));
-    }
-  }
+  get active() { return this.hasAttribute('active'); }
+  set active(val) { this.toggleAttribute('active', Boolean(val)); }
+
+  get checked() { return this.hasAttribute('checked'); }
+  set checked(val) { this.toggleAttribute('checked', Boolean(val)); }
 
   get expanded() { return this.hasAttribute('expanded'); }
   set expanded(val) { this.toggleAttribute('expanded', Boolean(val)); }
 
   get disabled() { return this.hasAttribute('disabled'); }
-  set disabled(val) {
-    this.toggleAttribute('disabled', Boolean(val));
-    this._syncAccessibilityRole();
-  }
+  set disabled(val) { this.toggleAttribute('disabled', Boolean(val)); }
 
   flash(tempIcon, durationMs = 1500) {
     if (this._flashTimer) clearTimeout(this._flashTimer);
-    const restoreIcon = this._restoreIcon || this.icon;
-    this._restoreIcon = restoreIcon;
+    this._restoreIcon ||= this.icon;
     this.icon = tempIcon;
     this._flashTimer = setTimeout(() => {
-      this.icon = restoreIcon;
+      this.icon = this._restoreIcon;
       this._restoreIcon = null;
       this._flashTimer = null;
     }, durationMs);
@@ -193,3 +174,26 @@ export class Glyph extends HTMLElement {
 }
 
 defineEl('ui-glyph', Glyph);
+
+export function createCheckboxRow(label, {
+  checked = false,
+  title = label,
+  cls = 'ui-toast-check-row',
+  glyphCls = 'ui-toast-check-glyph',
+  labelCls = '',
+  stopPropagation = false,
+  onToggle = null,
+} = {}) {
+  const row = document.createElement('div');
+  row.className = cls;
+  const glyph = new Glyph('', { variant: 'checkbox', checked, cls: glyphCls, title, onToggle });
+  const span = document.createElement('span');
+  if (labelCls) span.className = labelCls;
+  span.textContent = label;
+  row.append(glyph, span);
+  row.addEventListener('click', (e) => {
+    if (stopPropagation) e.stopPropagation();
+    if (e.target !== glyph) glyph.click();
+  });
+  return { row, glyph };
+}

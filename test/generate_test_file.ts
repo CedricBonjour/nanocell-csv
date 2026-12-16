@@ -473,7 +473,7 @@ function parseCliArgs(): GeneratorOptions {
       options.outDir = args[++i];
     } else if (arg === '--help' || arg === '-h') {
       console.log(`
-Usage: vite-node test/generate_test_file.ts [options]
+Usage: node test/generate_test_file.ts [options]
 
 Options:
   -s, --size <mb>       Target file size in MB (default: 11)

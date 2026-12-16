@@ -19,66 +19,48 @@
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="NanoCell CSV" />
   <meta property="og:url" content="{{CANONICAL_URL}}" />
-  <meta property="og:description" content="{{DESCRIPTION}}">
+  <meta property="og:description" content="{{DESCRIPTION}}" />
   <meta property="og:image" content="{{OG_IMAGE}}" />
+  <meta property="og:image:alt" content="{{OG_ALT}}" />
   <meta property="og:locale" content="en_US" />
+  <meta property="article:published_time" content="{{DATE_PUBLISHED}}" />
+  <meta property="article:modified_time" content="{{DATE_MODIFIED}}" />
+  <meta property="article:section" content="{{CATEGORY_LABEL}}" />
 
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="{{META_TITLE}}" />
   <meta name="twitter:description" content="{{DESCRIPTION}}" />
   <meta name="twitter:image" content="{{OG_IMAGE}}" />
+  <meta name="twitter:image:alt" content="{{OG_ALT}}" />
 
   <link rel="stylesheet" type="text/css" href="{{ARTICLE_CSS_HREF}}">
 
   <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "TechArticle",
-    "headline": "{{TITLE}}",
-    "description": "{{DESCRIPTION}}",
-    "image": "{{OG_IMAGE}}",
-    "url": "{{CANONICAL_URL}}",
-    "inLanguage": "en-US",
-    "author": {
-      "@type": "Person",
-      "name": "Cedric Bonjour",
-      "url": "https://CedricBonjour.github.io/"
-    },
-    "publisher": {
-      "@type": "Organization",
-      "name": "NanoCell CSV",
-      "url": "https://www.nanocell-csv.com/"
-    },
-    "mainEntityOfPage": {
-      "@type": "WebPage",
-      "@id": "{{CANONICAL_URL}}"
-    }
-  }
+{{JSON_LD}}
   </script>
+  {{LIVE_WIDGETS_SCRIPT}}
 </head>
 <body>
   {{SECONDARY_NAV}}
 
   <main class="page-wrap">
     <article class="article-card">
+      {{BREADCRUMBS}}
       <h1>{{TITLE}}</h1>
+      {{ARTICLE_META}}
+      {{TOC}}
       <section class="article-prose">
         {{BODY}}
       </section>
+      {{FAQ_SECTION}}
     </article>
 
-    <div class="cta-banner">
-      <h2>Ready to Edit CSVs Without Fear?</h2>
-      <p>Open, validate, and clean CSV files right in your browser—100% offline, zero telemetry, and zero data corruption.</p>
-      <a class="btn btn-lg" href="/app/" target="_blank" rel="noopener">
-        Launch NanoCell CSV Editor &rarr;
-      </a>
-    </div>
+    {{CTA_BANNER}}
 
     <section class="more-articles" id="more-articles" aria-label="More Articles">
       <div class="more-articles-header">
         <span class="section-kicker">Continue Reading</span>
-        <h2>More Articles on CSV Workflows</h2>
+        <h2>Related CSV Guides</h2>
       </div>
       <div class="more-articles-grid">
         {{MORE_ARTICLES}}

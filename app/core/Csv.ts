@@ -1,21 +1,20 @@
 /**
  * @file app/core/Csv.ts
- * Streaming RFC 4180 CSV parser, delimiter auto-detector, and multi-format serializer
- * (CSV, TSV, JSON, Markdown) with selective quoting, strict mode, and fixed-width padding.
+ * Streaming RFC 4180 / Backslash CSV parser, delimiter auto-detector, and multi-format serializer
+ * (CSV, TSV, JSON, Markdown) with selective quoting, newline save guardrails, and fixed-width padding.
  * ZERO browser/DOM imports.
  */
 
-import { CellValue, normalizeCellValue, displayCellValue, detectHasHeader, QUOTED_EMPTY_CELL } from './Dataframe.js';
-import { ENCODING_OPTIONS, DELIMITER_OPTIONS, EOL_OPTIONS } from './catalog.js';
-export { ENCODING_OPTIONS, DELIMITER_OPTIONS, EOL_OPTIONS };
+import { type CellValue, normalizeCellValue, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.ts';
+import { ENCODING_OPTIONS, ESCAPE_MODE_OPTIONS, type EscapeMode, escapeHtml, MONO_FONT_STACK } from './catalog.ts';
 
 export interface CsvDialect {
   readonly delimiter: string;
   readonly quoteChar: string;
-  readonly escapeChar: string;
+  readonly escapeMode: EscapeMode;
   readonly lineTerminator: '\r\n' | '\n' | '\r';
   readonly hasHeader: boolean;
-  readonly isStrict: boolean;
+  readonly allowNewlinesOnSave?: boolean;
   readonly fixedWidth?: number;
   readonly trimUnquotedWhitespace?: boolean;
   readonly quoteAlways?: boolean;
@@ -28,10 +27,10 @@ export interface CsvDialect {
 export const DEFAULT_CSV_DIALECT: CsvDialect = {
   delimiter: ',',
   quoteChar: '"',
-  escapeChar: '"',
+  escapeMode: 'rfc',
   lineTerminator: '\r\n',
   hasHeader: false,
-  isStrict: false,
+  allowNewlinesOnSave: true,
   fixedWidth: 0,
   trimUnquotedWhitespace: false,
   quoteAlways: false,
@@ -39,6 +38,15 @@ export const DEFAULT_CSV_DIALECT: CsvDialect = {
   hasBom: false,
   preserveQuotedEmpty: false
 };
+
+export function normalizeEscapeMode(val?: string | null): EscapeMode {
+  return val === 'backslash' || val === '\\' ? 'backslash' : 'rfc';
+}
+
+export function formatEscapeModeLabel(mode?: string | null): string {
+  const norm = normalizeEscapeMode(mode);
+  return ESCAPE_MODE_OPTIONS.find(o => o.value === norm)?.label || 'RFC 4180';
+}
 
 export function normalizeDelimiter(sep?: string | null): string {
   if (!sep) return ',';
@@ -78,6 +86,7 @@ function resolveDialect(base: CsvDialect, override?: Partial<CsvDialect>): CsvDi
   return {
     ...merged,
     delimiter: normalizeDelimiter(merged.delimiter),
+    escapeMode: normalizeEscapeMode(merged.escapeMode),
     lineTerminator: normalizeLineTerminator(merged.lineTerminator),
   };
 }
@@ -183,79 +192,35 @@ export class EncodingDetector {
     let utf8Invalid = 0;
     for (let i = 0; i < len;) {
       const b0 = bytes[i];
-      if (b0 < 0x80) {
-        i++;
-        continue;
-      }
+      if (b0 < 0x80) { i++; continue; }
       highBytes++;
-      if (b0 >= 0xC2 && b0 <= 0xDF) {
-        if (i + 1 >= len) {
-          if (!isTruncatedSample) utf8Invalid++;
-          break;
-        }
-        if ((bytes[i + 1] & 0xC0) === 0x80) {
-          highBytes++;
-          i += 2;
-        } else {
-          utf8Invalid++;
-          i++;
-        }
-      } else if (b0 >= 0xE0 && b0 <= 0xEF) {
-        if (i + 2 >= len) {
-          if (!isTruncatedSample) {
-            utf8Invalid++;
-          } else if (i + 1 < len) {
-            const b1 = bytes[i + 1];
-            if ((b1 & 0xC0) !== 0x80 || (b0 === 0xE0 && b1 < 0xA0) || (b0 === 0xED && b1 > 0x9F)) {
-              utf8Invalid++;
-            }
-          }
-          break;
-        }
+      if (b0 < 0xC2 || b0 > 0xF4) { utf8Invalid++; i++; continue; }
+
+      const seqLen = b0 <= 0xDF ? 2 : b0 <= 0xEF ? 3 : 4;
+      const avail = Math.min(len, i + seqLen) - i;
+      let valid = true;
+      if (avail > 1) {
         const b1 = bytes[i + 1];
-        const b2 = bytes[i + 2];
         if (
-          (b1 & 0xC0) === 0x80 &&
-          (b2 & 0xC0) === 0x80 &&
-          !(b0 === 0xE0 && b1 < 0xA0) &&
-          !(b0 === 0xED && b1 > 0x9F)
+          (b1 & 0xC0) !== 0x80 ||
+          (b0 === 0xE0 && b1 < 0xA0) ||
+          (b0 === 0xED && b1 > 0x9F) ||
+          (b0 === 0xF0 && b1 < 0x90) ||
+          (b0 === 0xF4 && b1 > 0x8F)
         ) {
-          highBytes += 2;
-          i += 3;
-        } else {
-          utf8Invalid++;
-          i++;
+          valid = false;
         }
-      } else if (b0 >= 0xF0 && b0 <= 0xF4) {
-        if (i + 3 >= len) {
-          if (!isTruncatedSample) {
-            utf8Invalid++;
-          } else if (i + 1 < len) {
-            const b1 = bytes[i + 1];
-            if ((b1 & 0xC0) !== 0x80 || (b0 === 0xF0 && b1 < 0x90) || (b0 === 0xF4 && b1 > 0x8F)) {
-              utf8Invalid++;
-            } else if (i + 2 < len && (bytes[i + 2] & 0xC0) !== 0x80) {
-              utf8Invalid++;
-            }
-          }
-          break;
+        for (let k = 2; valid && k < avail; k++) {
+          if ((bytes[i + k] & 0xC0) !== 0x80) valid = false;
         }
-        const b1 = bytes[i + 1];
-        const b2 = bytes[i + 2];
-        const b3 = bytes[i + 3];
-        if (
-          (b1 & 0xC0) === 0x80 &&
-          (b2 & 0xC0) === 0x80 &&
-          (b3 & 0xC0) === 0x80 &&
-          !(b0 === 0xF0 && b1 < 0x90) &&
-          !(b0 === 0xF4 && b1 > 0x8F)
-        ) {
-          highBytes += 3;
-          i += 4;
-        } else {
-          utf8Invalid++;
-          i++;
-        }
+      }
+      if (avail < seqLen) {
+        if (!isTruncatedSample || !valid) utf8Invalid++;
+        break;
+      }
+      if (valid) {
+        highBytes += seqLen - 1;
+        i += seqLen;
       } else {
         utf8Invalid++;
         i++;
@@ -265,65 +230,61 @@ export class EncodingDetector {
     if (highBytes === 0 || utf8Invalid === 0) return 'utf-8';
 
     // 3. Non-UTF-8 Heuristic Classification (Shift-JIS, GB18030/GBK, Windows-1251, Windows-1252)
-    let sjisPairs = 0;
+    const scanDbcs = (
+      isLead: (b: number) => boolean,
+      trailMax: number,
+      isSingle: ((b: number) => boolean) | null,
+      onPair: (b0: number, b1: number) => void
+    ) => {
+      let pairsCount = 0;
+      let invalid = 0;
+      for (let i = 0; i < len;) {
+        const b0 = bytes[i];
+        if (b0 < 0x80 || isSingle?.(b0)) {
+          i++;
+        } else if (isLead(b0)) {
+          if (i + 1 >= len) {
+            if (!isTruncatedSample) invalid++;
+            break;
+          }
+          const b1 = bytes[i + 1];
+          if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= trailMax)) {
+            pairsCount++;
+            onPair(b0, b1);
+            i += 2;
+          } else {
+            invalid++;
+            i++;
+          }
+        } else {
+          invalid++;
+          i++;
+        }
+      }
+      return { pairs: pairsCount, invalid };
+    };
+
     let sjisLowLeadPairs = 0;
     let sjisHighTrailPairs = 0;
     let win1252SmartPunctPairs = 0;
-    let sjisInvalid = 0;
-    for (let i = 0; i < len;) {
-      const b0 = bytes[i];
-      if (b0 < 0x80) {
-        i++;
-      } else if ((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xEF)) {
-        if (i + 1 >= len) {
-          if (!isTruncatedSample) sjisInvalid++;
-          break;
-        }
-        const b1 = bytes[i + 1];
-        if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFC)) {
-          sjisPairs++;
-          if (b0 >= 0x81 && b0 <= 0x9F) sjisLowLeadPairs++;
-          if (b1 >= 0x80) sjisHighTrailPairs++;
-          if (b0 >= 0x91 && b0 <= 0x97 && b1 >= 0x40 && b1 <= 0x7E) win1252SmartPunctPairs++;
-          i += 2;
-        } else {
-          sjisInvalid++;
-          i++;
-        }
-      } else if (b0 >= 0xA1 && b0 <= 0xDF) {
-        i++;
-      } else {
-        sjisInvalid++;
-        i++;
+    const sjis = scanDbcs(
+      (b) => (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xEF),
+      0xFC,
+      (b) => b >= 0xA1 && b <= 0xDF,
+      (b0, b1) => {
+        if (b0 <= 0x9F) sjisLowLeadPairs++;
+        if (b1 >= 0x80) sjisHighTrailPairs++;
+        else if (b0 >= 0x91 && b0 <= 0x97) win1252SmartPunctPairs++;
       }
-    }
+    );
 
-    let gbkPairs = 0;
     let gb2312CorePairs = 0;
-    let gbkInvalid = 0;
-    for (let i = 0; i < len;) {
-      const b0 = bytes[i];
-      if (b0 < 0x80) {
-        i++;
-      } else if (b0 >= 0x81 && b0 <= 0xFE) {
-        if (i + 1 >= len) {
-          if (!isTruncatedSample) gbkInvalid++;
-          break;
-        }
-        const b1 = bytes[i + 1];
-        if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFE)) {
-          gbkPairs++;
-          if (b0 >= 0xA1 && b0 <= 0xD7 && b1 >= 0xA1 && b1 <= 0xFE) gb2312CorePairs++;
-          i += 2;
-        } else {
-          gbkInvalid++;
-          i++;
-        }
-      } else {
-        gbkInvalid++;
-        i++;
-      }
-    }
+    const gbk = scanDbcs(
+      (b) => b >= 0x81 && b <= 0xFE,
+      0xFE,
+      null,
+      (b0, b1) => { if (b0 >= 0xA1 && b0 <= 0xD7 && b1 >= 0xA1) gb2312CorePairs++; }
+    );
 
     const isCyrillicUpper = (b: number) => (b >= 0xC0 && b <= 0xDF) || b === 0xA8;
     const isCyrillicLower = (b: number) => (b >= 0xE0 && b <= 0xFF) || b === 0xB8;
@@ -333,10 +294,7 @@ export class EncodingDetector {
     let cyrillicLowerBytes = 0;
     let cyrillicWordRuns = 0;
     for (let i = 0; i < len;) {
-      if (!isCyrillicLetter(bytes[i])) {
-        i++;
-        continue;
-      }
+      if (!isCyrillicLetter(bytes[i])) { i++; continue; }
       let runEnd = i;
       let allLowerAfterFirst = true;
       let allUpper = isCyrillicUpper(bytes[i]);
@@ -344,33 +302,30 @@ export class EncodingDetector {
         const b = bytes[runEnd];
         cyrillicBytes++;
         if (isCyrillicLower(b)) cyrillicLowerBytes++;
-        if (runEnd > i && !isCyrillicLower(b)) allLowerAfterFirst = false;
+        else if (runEnd > i) allLowerAfterFirst = false;
         if (!isCyrillicUpper(b)) allUpper = false;
         runEnd++;
       }
-      const runLen = runEnd - i;
-      if (runLen >= 3 && (allLowerAfterFirst || allUpper)) {
-        cyrillicWordRuns++;
-      }
+      if (runEnd - i >= 3 && (allLowerAfterFirst || allUpper)) cyrillicWordRuns++;
       i = runEnd;
     }
 
     if (
-      sjisInvalid === 0 &&
+      sjis.invalid === 0 &&
       sjisLowLeadPairs > 0 &&
-      (sjisHighTrailPairs > 0 || (sjisPairs >= 2 && win1252SmartPunctPairs === 0)) &&
-      sjisPairs * 2 >= highBytes * 0.5
+      (sjisHighTrailPairs > 0 || (sjis.pairs >= 2 && win1252SmartPunctPairs === 0)) &&
+      sjis.pairs * 2 >= highBytes * 0.5
     ) {
       return 'shift_jis';
     }
     if (
       cyrillicWordRuns > 0 &&
       cyrillicBytes >= highBytes * 0.75 &&
-      (gbkInvalid > 0 || gb2312CorePairs === 0 || cyrillicLowerBytes >= cyrillicBytes * 0.5)
+      (gbk.invalid > 0 || gb2312CorePairs === 0 || cyrillicLowerBytes >= cyrillicBytes * 0.5)
     ) {
       return 'windows-1251';
     }
-    if (gbkInvalid === 0 && gb2312CorePairs > 0 && gbkPairs > 0) {
+    if (gbk.invalid === 0 && gb2312CorePairs > 0 && gbk.pairs > 0) {
       return 'gb18030';
     }
 
@@ -469,12 +424,6 @@ export class LineTerminatorDetector {
     if (crlf >= lf && crlf >= cr) return '\r\n';
     if (lf >= cr) return '\n';
     return '\r';
-  }
-}
-
-export class HeaderDetector {
-  static detect(rows: readonly (readonly CellValue[])[]): boolean {
-    return detectHasHeader(rows);
   }
 }
 
@@ -667,6 +616,7 @@ export class TextCodec {
     const fatalExplicit = Boolean(options?.fatalExplicit);
     let encoding = explicit ? String(options!.encoding).toLowerCase() : 'utf-8';
     let hasBom = false;
+    let bomDetected = false;
     let initialized = false;
     let decoder: TextDecoder | null = null;
     let utf8Tail: Uint8Array | null = null;
@@ -681,9 +631,10 @@ export class TextCodec {
         encoding = EncodingDetector.detect(bytes);
         hasBom = bomEnc !== null;
       }
+      bomDetected = hasBom;
     };
 
-    const isFatalUtf8 = () => (!explicit || fatalExplicit) && encoding === 'utf-8';
+    const isFatalUtf8 = () => (!explicit || fatalExplicit) && !bomDetected && encoding === 'utf-8';
 
     return {
       get encoding() { return encoding; },
@@ -767,7 +718,7 @@ export class CsvParser {
       trimUnquotedWhitespace: trimUnquoted = false,
       preserveQuotedEmpty = false,
     } = this.dialect;
-    const isBackslashEscape = (this.dialect.escapeChar ?? '"') === '\\';
+    const isBackslashEscape = this.dialect.escapeMode === 'backslash';
 
     let parsedRows: string[][] = [];
     let i = 0, inQuotes = false, cellWasQuoted = false, quoteClosed = false;
@@ -776,17 +727,11 @@ export class CsvParser {
 
     const flushCell = (stripCr = false) => {
       if (i > segmentStart) {
-        const tail = text.slice(segmentStart, i);
-        if (stripCr && tail.endsWith('\r')) {
-          const cleanTail = tail.slice(0, -1);
-          if (!cellWasQuoted) currentCell += cleanTail;
-          else if (!quoteClosed) currentCell += trimUnquoted ? cleanTail.replace(/[ \t]+$/, '') : cleanTail;
-          else if (!trimUnquoted) currentCell += cleanTail;
-        } else {
-          if (!cellWasQuoted) currentCell += tail;
-          else if (!quoteClosed) currentCell += trimUnquoted ? tail.replace(/[ \t]+$/, '') : tail;
-          else if (!trimUnquoted) currentCell += tail;
-        }
+        let tail = text.slice(segmentStart, i);
+        if (stripCr && tail.endsWith('\r')) tail = tail.slice(0, -1);
+        if (!cellWasQuoted) currentCell += tail;
+        else if (!quoteClosed) currentCell += trimUnquoted ? tail.replace(/[ \t]+$/, '') : tail;
+        else if (!trimUnquoted) currentCell += tail;
       } else if (stripCr && currentCell.endsWith('\r')) {
         currentCell = currentCell.slice(0, -1);
       }
@@ -1066,24 +1011,26 @@ export class CsvSerializer {
     this.dialect = resolveDialect(DEFAULT_CSV_DIALECT, dialect);
   }
 
-  serialize(matrix: readonly (readonly CellValue[])[], dialect?: Partial<CsvDialect>): string {
+  serialize(matrix: readonly (readonly CellValue[])[], dialect?: Partial<CsvDialect>, rowOffset = 0): string {
     const opts = resolveDialect(this.dialect, dialect);
     const sep = opts.delimiter;
     const quote = opts.quoteChar || '"';
     const emptyQuoted = `${quote}${quote}`;
     const fw = opts.fixedWidth ?? 0;
     const spaces = fw > 0 ? ' '.repeat(fw) : '';
-    const isStrict = opts.isStrict;
+    const disallowNewlines = opts.allowNewlinesOnSave === false;
     const lineTerm = opts.lineTerminator ?? '\r\n';
-    const isBackslash = (opts.escapeChar ?? '"') === '\\';
+    const isBackslash = opts.escapeMode === 'backslash';
 
-    return matrix.map(row => row.map(val => {
+    return matrix.map((row, r) => row.map((val, c) => {
       if (val === QUOTED_EMPTY_CELL) {
         if (!opts.preserveQuotedEmpty && !opts.quoteAlways) return fw > 0 ? spaces : '';
-        if (isStrict) throw new Error('Strict csv format not respected: save aborted');
         return fw > emptyQuoted.length ? (spaces + emptyQuoted).slice(-fw) : emptyQuoted;
       }
       let cellStr = normalizeCellValue(val);
+      if (disallowNewlines && (cellStr.includes('\n') || cellStr.includes('\r'))) {
+        throw new Error(`Line return in value is not authorized on save (Row ${rowOffset + r + 1}, Col ${c + 1}): save aborted`);
+      }
       let requiresQuote = opts.quoteAlways ?? false;
 
       if (isBackslash && cellStr.includes('\\')) cellStr = cellStr.replaceAll('\\', '\\\\');
@@ -1093,9 +1040,6 @@ export class CsvSerializer {
       }
       if (!requiresQuote && (cellStr.includes(sep) || cellStr.includes('\n') || cellStr.includes('\r'))) {
         requiresQuote = true;
-      }
-      if (requiresQuote && isStrict) {
-        throw new Error('Strict csv format not respected: save aborted');
       }
       if (requiresQuote) cellStr = `${quote}${cellStr}${quote}`;
       if (fw > cellStr.length) cellStr = (spaces + cellStr).slice(-fw);
@@ -1112,12 +1056,14 @@ export class CsvSerializer {
       return JSON.stringify(matrix.map(row => row.map(displayCellValue)), null, indent);
     }
 
-    const seenHeaders = new Map<string, number>();
+    const usedHeaders = new Set<string>();
     const headers = matrix[0].map((h, colIdx) => {
-      const key = displayCellValue(h).trim() || `col_${colIdx + 1}`;
-      const count = seenHeaders.get(key) ?? 0;
-      seenHeaders.set(key, count + 1);
-      return count > 0 ? `${key}_${count + 1}` : key;
+      const base = displayCellValue(h).trim() || `col_${colIdx + 1}`;
+      let key = base;
+      let suffix = 2;
+      while (usedHeaders.has(key)) key = `${base}_${suffix++}`;
+      usedHeaders.add(key);
+      return key;
     });
 
     const records = matrix.slice(1).map(row => {
@@ -1180,14 +1126,8 @@ export class CsvSerializer {
     const hasHeader = Boolean(options?.hasHeader && matrix.length > 1);
     const preserveEmpty = Boolean(this.dialect.preserveQuotedEmpty);
 
-    const escapeHtml = (val: CellValue): string =>
-      displayCellValue(val)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
-        .replace(/\r?\n/g, '<br style="mso-data-placement:same-cell;">');
+    const formatCell = (val: CellValue): string =>
+      escapeHtml(displayCellValue(val)).replace(/\r?\n/g, '<br style="mso-data-placement:same-cell;">');
 
     const emptyAttr = (val: CellValue) => (preserveEmpty && val === QUOTED_EMPTY_CELL) ? ' data-empty-str="1"' : '';
     const cellStyle = 'mso-number-format:\'\\@\';padding:4px 8px;border:1px solid #d0d7de;';
@@ -1197,17 +1137,125 @@ export class CsvSerializer {
     const startRow = hasHeader ? 1 : 0;
 
     if (hasHeader) {
-      const ths = matrix[0].map(c => `<th${emptyAttr(c)} style="${headStyle}">${escapeHtml(c)}</th>`).join('');
+      const ths = matrix[0].map(c => `<th${emptyAttr(c)} style="${headStyle}">${formatCell(c)}</th>`).join('');
       sections.push(`<thead><tr>${ths}</tr></thead>`);
     }
 
     const bodyRows: string[] = [];
     for (let r = startRow; r < matrix.length; r++) {
-      const tds = matrix[r].map(c => `<td${emptyAttr(c)} style="${cellStyle}">${escapeHtml(c)}</td>`).join('');
+      const tds = matrix[r].map(c => `<td${emptyAttr(c)} style="${cellStyle}">${formatCell(c)}</td>`).join('');
       bodyRows.push(`<tr>${tds}</tr>`);
     }
     sections.push(`<tbody>${bodyRows.join('')}</tbody>`);
 
-    return `<table style="border-collapse:collapse;font-family:monospace;font-size:13px;">${sections.join('')}</table>`;
+    return `<table style="border-collapse:collapse;font-family:${MONO_FONT_STACK};font-size:13px;">${sections.join('')}</table>`;
+  }
+
+  static format(
+    format: string,
+    matrix: readonly (readonly CellValue[])[],
+    options?: { pretty?: boolean; hasHeader?: boolean; preserveQuotedEmpty?: boolean; csvDialect?: Partial<CsvDialect> }
+  ): string {
+    const preserveQuotedEmpty = Boolean(options?.preserveQuotedEmpty);
+    if (format === 'csv') return new CsvSerializer({ ...options?.csvDialect, preserveQuotedEmpty }).serialize(matrix);
+    const s = new CsvSerializer(format === 'tsv' ? { delimiter: '\t', preserveQuotedEmpty } : { preserveQuotedEmpty });
+    const hasHeader = Boolean(options?.hasHeader);
+    if (format === 'json') return s.serializeJson(matrix, { pretty: options?.pretty ?? true, hasHeader });
+    if (format === 'md') return s.serializeMarkdown(matrix, { hasHeader });
+    if (format === 'html') return s.serializeHtml(matrix, { hasHeader });
+    return s.serialize(matrix);
+  }
+}
+
+export interface CsvChunkEncodeResult {
+  readonly payload: Uint8Array | string;
+  readonly isBinary: boolean;
+  readonly appliedEncoding: string;
+  readonly appliedHasBom: boolean;
+  readonly fallbackUsed: boolean;
+  readonly unrepresentableSample?: string;
+  readonly needsRestart: boolean;
+}
+
+/**
+ * Pure stateful chunked CSV serializer & encoder (zero DOM/Worker globals).
+ * Used inside the CSV Web Worker (`csvWorker.js`) and as an
+ * identical in-process fallback when Web Workers are unavailable.
+ */
+export class CsvChunkWriter {
+  private readonly dialect: CsvDialect;
+  private readonly serializer: CsvSerializer;
+  private readonly preferBinaryUtf8: boolean;
+  private activeEncoding: string;
+  private activeHasBom: boolean;
+  private fallbackUsed = false;
+  private unrepresentableSample: string | undefined;
+  private rowsEncoded = 0;
+
+  constructor(dialect?: Partial<CsvDialect>, options?: { preferBinaryUtf8?: boolean }) {
+    this.dialect = resolveDialect(DEFAULT_CSV_DIALECT, dialect);
+    this.serializer = new CsvSerializer(this.dialect);
+    this.preferBinaryUtf8 = options?.preferBinaryUtf8 !== false;
+    this.activeEncoding = String(this.dialect.encoding || 'utf-8').toLowerCase();
+    this.activeHasBom = Boolean(this.dialect.hasBom) && supportsBom(this.activeEncoding);
+  }
+
+  encodeChunk(
+    rows: readonly (readonly CellValue[])[],
+    options?: { isFirst?: boolean; isLast?: boolean }
+  ): CsvChunkEncodeResult {
+    const isFirst = Boolean(options?.isFirst);
+    if (isFirst) this.rowsEncoded = 0;
+    const lineTerm = this.dialect.lineTerminator ?? '\r\n';
+    const serialized = rows.length > 0 ? this.serializer.serialize(rows, this.dialect, this.rowsEncoded) : '';
+    const chunkText = (!isFirst && rows.length > 0) ? `${lineTerm}${serialized}` : serialized;
+    const emitBom = Boolean(isFirst && this.activeHasBom);
+    const encoded = TextCodec.encode(chunkText, this.activeEncoding, emitBom);
+
+    if (encoded.fallbackUsed) {
+      this.fallbackUsed = true;
+      if (this.unrepresentableSample === undefined) {
+        this.unrepresentableSample = encoded.unrepresentableSample;
+      }
+      if (!isFirst) {
+        return {
+          payload: new Uint8Array(0),
+          isBinary: true,
+          appliedEncoding: 'utf-8',
+          appliedHasBom: false,
+          fallbackUsed: true,
+          ...(this.unrepresentableSample !== undefined ? { unrepresentableSample: this.unrepresentableSample } : {}),
+          needsRestart: true,
+        };
+      }
+      this.activeEncoding = 'utf-8';
+      this.activeHasBom = false;
+    }
+
+    let payload: Uint8Array | string;
+    let isBinary: boolean;
+    if (encoded.textPayload !== null) {
+      if (this.preferBinaryUtf8) {
+        payload = encoded.bytes;
+        isBinary = true;
+      } else {
+        payload = encoded.textPayload;
+        isBinary = false;
+      }
+    } else {
+      payload = encoded.bytes;
+      isBinary = true;
+    }
+
+    this.rowsEncoded += rows.length;
+    return {
+      payload,
+      isBinary,
+      appliedEncoding: this.activeEncoding,
+      appliedHasBom: this.activeHasBom,
+      fallbackUsed: this.fallbackUsed,
+      ...(this.unrepresentableSample !== undefined ? { unrepresentableSample: this.unrepresentableSample } : {}),
+      needsRestart: false,
+    };
   }
 }

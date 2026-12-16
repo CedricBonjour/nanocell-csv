@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Articles &amp; CSV Guides — NanoCell CSV</title>
-  <meta name="description" content="Practical guides on editing large CSV files, preserving leading zeros and phone numbers, fixing encodings and delimiters, and preparing clean CSV data for SQL imports.">
+  <title>CSV Guides, Tutorials &amp; Playbooks — NanoCell CSV</title>
+  <meta name="description" content="Practical guides on stopping Excel CSV corruption, preserving leading zeros, fixing UTF-8 encodings and delimiters, cleaning CSVs for SQL, regex filtering, and previewing or streaming multi-GB files.">
   <meta name="author" content="Cedric Bonjour">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="theme-color" content="#ffffff">
@@ -16,35 +16,23 @@
   <link rel="shortcut icon" href="/favicon.ico" />
   <link rel="apple-touch-icon" href="/favicon-192x192.png" />
 
-  <meta property="og:title" content="Articles &amp; CSV Guides — NanoCell CSV" />
+  <meta property="og:title" content="CSV Guides, Tutorials &amp; Playbooks — NanoCell CSV" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="NanoCell CSV" />
   <meta property="og:url" content="https://www.nanocell-csv.com/articles.html" />
-  <meta property="og:description" content="Practical guides on editing large CSV files, preserving leading zeros and phone numbers, fixing encodings and delimiters, and preparing clean CSV data for SQL imports." />
+  <meta property="og:description" content="Practical guides on stopping Excel CSV corruption, preserving leading zeros, fixing UTF-8 encodings and delimiters, cleaning CSVs for SQL, regex filtering, and previewing or streaming multi-GB files." />
   <meta property="og:image" content="__APP_META_IMAGE__" />
   <meta property="og:locale" content="en_US" />
 
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Articles &amp; CSV Guides — NanoCell CSV" />
-  <meta name="twitter:description" content="Practical guides on editing large CSV files, preserving leading zeros and phone numbers, fixing encodings and delimiters, and preparing clean CSV data for SQL imports." />
+  <meta name="twitter:title" content="CSV Guides, Tutorials &amp; Playbooks — NanoCell CSV" />
+  <meta name="twitter:description" content="Practical guides on stopping Excel CSV corruption, preserving leading zeros, fixing UTF-8 encodings and delimiters, cleaning CSVs for SQL, regex filtering, and previewing or streaming multi-GB files." />
   <meta name="twitter:image" content="__APP_META_IMAGE__" />
 
   <link rel="stylesheet" type="text/css" href="/web/article-theme.css">
 
   <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "CollectionPage",
-    "name": "Articles & CSV Guides — NanoCell CSV",
-    "description": "Practical guides on editing large CSV files, preserving leading zeros and phone numbers, fixing encodings and delimiters, and preparing clean CSV data for SQL imports.",
-    "url": "https://www.nanocell-csv.com/articles.html",
-    "inLanguage": "en-US",
-    "publisher": {
-      "@type": "Organization",
-      "name": "NanoCell CSV",
-      "url": "https://www.nanocell-csv.com/"
-    }
-  }
+__ARTICLES_JSONLD__
   </script>
 </head>
 
@@ -53,27 +41,65 @@
 
   <main class="articles-index-wrap">
     <header class="articles-index-hero">
-      <span class="section-kicker">Guides &amp; Articles</span>
+      <span class="section-kicker">Guides &amp; Playbooks</span>
       <h1>CSV Workflows &amp; Data Integrity</h1>
       <p>
-        Practical guides on opening multi-gigabyte files, preventing spreadsheet corruption, fixing encodings and delimiters, and sanitizing CSVs for database imports.
+        Practical guides on stopping Excel corruption, opening multi-gigabyte files, fixing UTF-8 encodings and delimiters, filtering with regex, and preparing clean CSVs for SQL databases.
       </p>
+      __ARTICLES_FILTER_BAR__
     </header>
 
-    <section class="articles-index-grid" aria-label="All Articles">
+    <div class="articles-index-list" id="articles-list" aria-label="All Guides">
       __ARTICLE_GRID__
-    </section>
+    </div>
 
     <div class="cta-banner">
       <h2>Ready to Edit CSVs Without Fear?</h2>
       <p>Open, validate, and clean CSV files right in your browser—100% offline, zero telemetry, and zero data corruption.</p>
-      <a class="btn btn-lg" href="/app/" target="_blank" rel="noopener">
-        Launch NanoCell CSV Editor &rarr;
-      </a>
+      <div class="cta-actions">
+        <a class="btn btn-lg" href="/app/" target="_blank" rel="noopener">
+          Launch NanoCell CSV Editor &rarr;
+        </a>
+        <a class="btn btn-outline-light btn-lg" href="/app/?sample=base-sample.csv" target="_blank" rel="noopener">
+          Try With Sample Data &rarr;
+        </a>
+      </div>
     </div>
   </main>
 
   __SECONDARY_FOOTER__
+
+  <script>
+    (function () {
+      const bar = document.querySelector('.articles-filter-bar');
+      const groups = Array.from(document.querySelectorAll('#articles-list .article-theme-group'));
+      if (!bar || !groups.length) return;
+      const pills = Array.from(bar.querySelectorAll('.filter-pill'));
+      const applyFilter = (cat, pushHash) => {
+        const valid = pills.some((p) => p.dataset.filter === cat);
+        const target = valid ? cat : 'all';
+        pills.forEach((p) => {
+          const active = p.dataset.filter === target;
+          p.classList.toggle('active', active);
+          p.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        groups.forEach((group) => {
+          group.hidden = target !== 'all' && group.dataset.category !== target;
+        });
+        if (pushHash) {
+          if (target === 'all') history.replaceState(null, '', window.location.pathname);
+          else history.replaceState(null, '', '#' + target);
+        }
+      };
+      bar.addEventListener('click', (e) => {
+        const btn = e.target.closest('.filter-pill');
+        if (btn) applyFilter(btn.dataset.filter, true);
+      });
+      if (window.location.hash.length > 1) {
+        applyFilter(window.location.hash.slice(1), false);
+      }
+    })();
+  </script>
 </body>
 
 </html>

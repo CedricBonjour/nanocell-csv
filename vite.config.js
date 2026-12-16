@@ -6,13 +6,17 @@ import { readFileSync } from 'fs';
 import {
   buildWebpages,
   serveWebpageDev,
+  renderTemplate,
   renderAllArticlesGrid,
+  renderArticlesFilterBar,
+  renderArticlesIndexJsonLd,
+  renderHomepageGuides,
   renderHeroPreviewFallback,
   renderSecondaryNav,
   renderSecondaryFooter,
 } from './webpage-factory.js';
 
-const p = (f) => resolve(__dirname, f);
+const p = (f) => resolve(import.meta.dirname, f);
 const pkg = JSON.parse(readFileSync(p('package.json'), 'utf-8'));
 const manifestData = JSON.parse(readFileSync(p('manifest.json'), 'utf-8'));
 
@@ -56,14 +60,19 @@ const devServerRoutingPlugin = () => ({
         next();
         return;
       }
-      if (url === '/app' || url === '/app/home.html') {
+      if (url === '/app') {
         res.writeHead(302, { Location: '/app/' + query });
         res.end();
         return;
       }
-      if (url === '/brand') {
+      if (url === '/brand' || url === '/brand.html') {
         res.writeHead(302, { Location: '/brand/' + query });
         res.end();
+        return;
+      }
+      if (url === '/brand/' || url === '/brand/index.html') {
+        req.url = '/web/brand.html' + query;
+        next();
         return;
       }
       if (serveWebpageDev(url, res, pageDefaults)) return;
@@ -72,10 +81,34 @@ const devServerRoutingPlugin = () => ({
   }
 });
 
+const appBundleAssets = new Set();
+
+const collectAppAssetsPlugin = () => ({
+  name: 'collect-app-assets',
+  generateBundle(_, bundle) {
+    appBundleAssets.clear();
+    const queue = Object.values(bundle)
+      .filter((item) => item.type === 'chunk' && item.isEntry && item.name === 'app')
+      .map((chunk) => chunk.fileName);
+
+    while (queue.length > 0) {
+      const fileName = queue.pop();
+      if (!fileName || appBundleAssets.has(fileName)) continue;
+      appBundleAssets.add(fileName);
+      const item = bundle[fileName];
+      if (item?.type !== 'chunk') continue;
+      for (const dep of item.imports) queue.push(dep);
+      for (const dep of item.dynamicImports) queue.push(dep);
+      for (const css of item.viteMetadata?.importedCss || []) queue.push(css);
+      for (const asset of item.viteMetadata?.importedAssets || []) queue.push(asset);
+    }
+  }
+});
+
 const generateHtmlPlugin = (command) => ({
   name: 'generate-html',
-  closeBundle() {
-    if (command === 'build') buildWebpages(pageDefaults);
+  closeBundle(error) {
+    if (command === 'build' && !error) buildWebpages(pageDefaults);
   }
 });
 
@@ -83,19 +116,23 @@ const htmlVersionPlugin = () => ({
   name: 'html-version-transform',
   transformIndexHtml(html, ctx) {
     const file = (ctx?.filename || '').replace(/\\/g, '/');
-    const active = file.endsWith('/brand/index.html') ? 'brand'
+    const active = file.endsWith('/web/brand.html') ? 'brand'
       : file.endsWith('/web/articles.html') ? 'articles'
       : 'article';
-    return html
-      .replace(/__SECONDARY_NAV__/g, () => renderSecondaryNav({ active }))
-      .replace(/__SECONDARY_FOOTER__/g, () => renderSecondaryFooter({ active, appVersion }))
-      .replace(/__APP_VERSION__/g, appVersion)
-      .replace(/__APP_TITLE__/g, appTitle)
-      .replace(/__APP_SEO_TITLE__/g, appSeoTitle)
-      .replace(/__APP_DESCRIPTION__/g, appDescription)
-      .replace(/__APP_META_IMAGE__/g, appMetaImage)
-      .replace(/__ARTICLE_GRID__/g, () => renderAllArticlesGrid(pageDefaults))
-      .replace(/__HERO_SAMPLE_TABLE__/g, () => renderHeroPreviewFallback());
+    return renderTemplate(html, {
+      SECONDARY_NAV: () => renderSecondaryNav({ active }),
+      SECONDARY_FOOTER: () => renderSecondaryFooter({ active, appVersion }),
+      APP_VERSION: appVersion,
+      APP_TITLE: appTitle,
+      APP_SEO_TITLE: appSeoTitle,
+      APP_DESCRIPTION: appDescription,
+      APP_META_IMAGE: appMetaImage,
+      ARTICLE_GRID: () => renderAllArticlesGrid(pageDefaults),
+      ARTICLES_FILTER_BAR: () => renderArticlesFilterBar(pageDefaults),
+      ARTICLES_JSONLD: () => renderArticlesIndexJsonLd(pageDefaults),
+      HOMEPAGE_GUIDES: () => renderHomepageGuides(pageDefaults),
+      HERO_SAMPLE_TABLE: () => renderHeroPreviewFallback(),
+    });
   }
 });
 
@@ -111,7 +148,7 @@ export default defineConfig(({ command }) => ({
     target: ['es2022', 'chrome120', 'firefox115', 'safari16'],
     outDir: p('dist'),
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         // Points to the landing page inside web folder
         web: p('web/index.html'),
@@ -120,23 +157,19 @@ export default defineConfig(({ command }) => ({
         // Points to index.html inside the app folder (/app/)
         app: p('app/index.html'),
         // Points to official brand page (/brand/)
-        brand: p('brand/index.html')
+        brand: p('web/brand.html')
       }
     }
   },
   plugins: [
     devServerRoutingPlugin(),
     htmlVersionPlugin(),
+    collectAppAssetsPlugin(),
     generateHtmlPlugin(command),
     VitePWA({
       registerType: 'prompt',
       injectRegister: false,
-      includeAssets: [
-        'logo.svg',
-        'favicon.ico',
-        'brand/nanocell-logo-light-vertical.svg',
-        'brand/nanocell-logo-dark-vertical.svg'
-      ],
+      includeAssets: ['logo.svg', 'favicon.ico'],
       workbox: {
         cacheId: appVersion,
         cleanupOutdatedCaches: true,
@@ -145,21 +178,27 @@ export default defineConfig(({ command }) => ({
         importScripts: ['/sw-share-target.js'],
         globPatterns: [
           'app/index.html',
-          'assets/*.{js,css,ttf,woff2,svg,png}',
+          'assets/*.{js,css,woff2,svg,png}',
           'csv-files/base-sample.csv'
         ],
         globIgnores: [
-          'assets/web-*.{js,css}',
-          'assets/hero-preview-*.js',
-          'assets/live-widgets-*.js',
-          'assets/style-*.js',
-          'assets/articles-*.{js,css}',
-          'assets/article-theme-*.css',
-          'assets/brand-*.{js,css}',
-          '**/registerSW.js',
           '**/dev-dist/**',
-          '**/sw_pwa_admin.js',
           '**/sw-share-target.js'
+        ],
+        manifestTransforms: [
+          (entries) => {
+            if (command !== 'build') return { manifest: entries, warnings: [] };
+            if (appBundleAssets.size === 0) {
+              throw new Error('PWA precache failed: could not resolve assets for "app" entry.');
+            }
+            return {
+              manifest: entries.filter((entry) => {
+                const url = entry.url.replace(/^\//, '');
+                return !url.startsWith('assets/') || appBundleAssets.has(url);
+              }),
+              warnings: []
+            };
+          }
         ]
       },
 

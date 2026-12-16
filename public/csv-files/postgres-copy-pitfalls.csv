@@ -1,0 +1,10 @@
+"Customer ID","First Name","Montant (€)","2026 Plan","Status","Status","Middle Name","Signup Date","Notes"
+101,"René Müller","1.234,56","Pro","Yes","active","","03/04/2026","First line
+Second line"
+102,"Claire Moreau","(450,00)","Team","1","pending",,"2026-04-10","Said ""hello"" to ops"
+103,"Jonas Weber","890.50","Free","N/A","trial","NULL","18/04/2026","Contains, comma"
+102,"Claire Moreau","(450,00)","Team","1","pending",,"2026-04-10","Said ""hello"" to ops"
+104,"Amélie Laurent","2 400,75","Enterprise","On","active","","2026-05-01","#N/A"
+105,"Lukas Meier","1'250.-","Pro","False","paused","NaN","05/12/2026","   extra   spaces   "
+106,"Sofia Rossi","#REF!","Free","No","churned","","2026-05-19","normal text"
+107,"Henrik Lindqvist","3.190,20","Team","true","active","   ","2026-06-02","ok"

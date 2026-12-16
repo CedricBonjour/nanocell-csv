@@ -1,6 +1,6 @@
 {
   "name": "nanocell-csv",
-  "version": "1.3.6",
+  "version": "1.4.2",
   "description": "A free csv file viewer and editor.",
   "type": "module",
   "main": "index.js",
@@ -8,9 +8,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vite-node test/run_all.ts",
-    "generate:test": "vite-node test/generate_test_file.ts",
-    "generate:testFiles": "vite-node test/generate_test_file.ts",
+    "test": "node test/run_all.ts",
+    "generate:test": "node test/generate_test_file.ts",
+    "generate:testFiles": "node test/generate_test_file.ts",
     "clean": "git clean -X -d -f"
   },
   "repository": {
@@ -25,14 +25,13 @@
   },
   "homepage": "https://github.com/CedricBonjour/nanocell-csv#readme",
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "marked": "^18.0.5",
-    "typescript": "^5.3.0",
-    "vite": "^6.2.0",
-    "vite-node": "^6.0.0",
-    "vite-plugin-pwa": "^0.21.1"
+    "@types/node": "^26.6.12",
+    "marked": "^18.4.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vite-plugin-pwa": "^2.0.0"
   },
-  "allowScripts": {
-    "esbuild@0.25.12": true
+  "overrides": {
+    "glob": "^15.0.3"
   }
 }

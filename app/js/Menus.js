@@ -265,7 +265,7 @@ const CMENU_ROW_DEFS = [
   {
     id: 'merge', label: 'Merge', structural: true,
     actions: [
-      { id: 'mergeCols', icon: 'merge', title: 'Merge Columns', commandId: 'mergeCols' },
+      { id: 'mergeCols', icon: 'merge', title: 'Merge Columns' },
     ],
   },
 ];

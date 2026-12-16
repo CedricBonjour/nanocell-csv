@@ -674,6 +674,8 @@ const VALIDATION_RULE_EXAMPLES = {
   clean_empty: ['"   \\t\\u200B "', '(empty)'],
   empty_rows_cols: ['Blank rows & columns', 'Removed cleanly'],
   duplicate_rows: ['Exact duplicate rows', 'Deduplicated'],
+  comment_rows_hash: ['# comment rows', 'Removed cleanly'],
+  comment_rows_slash: ['// comment rows', 'Removed cleanly'],
   trim_whitespace: ['  Alice   Smith  ', 'Alice Smith'],
   strip_accents: ['Genève / São Paulo', 'Geneve / Sao Paulo'],
   line_returns: ['Line 1\\nLine 2', 'Line 1|Line 2'],

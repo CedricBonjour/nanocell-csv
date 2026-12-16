@@ -177,7 +177,9 @@ export function startCoordEdit(sheet = getSheet()) {
     if (e.key === 'Tab') {
       e.stopPropagation();
       cycleFocus(e, focusables);
-      document.activeElement.select();
+      if (typeof document.activeElement?.select === 'function') {
+        document.activeElement.select();
+      }
     } else if (e.key === 'Enter' || e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();

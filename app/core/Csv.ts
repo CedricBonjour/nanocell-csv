@@ -1056,12 +1056,17 @@ export class CsvSerializer {
       return JSON.stringify(matrix.map(row => row.map(displayCellValue)), null, indent);
     }
 
-    const seenHeaders = new Map<string, number>();
+    const usedHeaders = new Set<string>();
     const headers = matrix[0].map((h, colIdx) => {
-      const key = displayCellValue(h).trim() || `col_${colIdx + 1}`;
-      const count = seenHeaders.get(key) ?? 0;
-      seenHeaders.set(key, count + 1);
-      return count > 0 ? `${key}_${count + 1}` : key;
+      const base = displayCellValue(h).trim() || `col_${colIdx + 1}`;
+      let key = base;
+      let suffix = 2;
+      while (usedHeaders.has(key)) {
+        key = `${base}_${suffix}`;
+        suffix++;
+      }
+      usedHeaders.add(key);
+      return key;
     });
 
     const records = matrix.slice(1).map(row => {

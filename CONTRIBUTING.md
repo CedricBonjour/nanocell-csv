@@ -16,6 +16,14 @@ All contributions—including code, pull requests, assets, documentation, bug re
 - **Voluntary & No Claim:** All contributions are voluntary and unpaid. Submitting or having a contribution merged grants no ownership interest, co-authorship claim over the software as a whole, equity, royalties, revenue share, or other claim over NanoCell CSV or its commercial licensing or monetization, and creates no employment, agency, or partnership relationship.
 - **Originality & Authority:** Your contribution must be your own original creation (or clearly identify any third-party material under a compatible license), and you must have the legal right and authority to grant the license above (including with respect to any employer agreements).
 
+## `good first issue` Policy
+**Issues labeled `good first issue` are reserved for first-time contributors.**
+
+This is fror them to get familiar with the codebase and take an interest in the project.
+
+- **First-time contributors:** Feel free to pick up a `good first issue` to make your first contribution.
+- **Returning contributors:** Once you have already contributed to the project, please leave remaining `good first issue` tickets for newcomers. Further PRs on `good first issue` tickets will not be accepted. You are very welcome to take on standard open issues or join the discussions in `brainstorm`-tagged issues.
+
 ## Development & PR Hygiene
 
 1. **Setup & Local Dev:**

@@ -2,10 +2,13 @@ import assert from 'node:assert';
 import {
   PWA_INSTALLED_KEY,
   detectEnvironment,
+  formatShortcut,
   getNewIssueUrl,
   getAppShare,
   createPwaManager
 } from '../app/js/platform.js';
+import { getShortcutKey } from '../app/js/utils.js';
+import { buildCommandCatalog } from '../app/core/catalog.ts';
 
 function createMockEnvContext(options: {
   standalone?: boolean;
@@ -474,6 +477,35 @@ export async function runEnvAndPwaTests(): Promise<{ passed: number; failed: num
       'installable-manual',
       'standalone'
     ]);
+  });
+
+  await test('Command catalog shortcuts are unique and Ctrl+Shift+H stays bound to validateHeaders', () => {
+    const catalog = buildCommandCatalog();
+    const seen = new Map<string, string>();
+    const duplicates: string[] = [];
+
+    for (const [id, cmd] of Object.entries(catalog)) {
+      if (!cmd.key) continue;
+      const shortcut = getShortcutKey(cmd.key, Boolean(cmd.ctrl), Boolean(cmd.shift), Boolean(cmd.alt));
+      const existing = seen.get(shortcut);
+      if (existing) {
+        duplicates.push(`${shortcut} (${existing} vs ${id})`);
+      } else {
+        seen.set(shortcut, id);
+      }
+    }
+
+    assert.deepStrictEqual(duplicates, [], `Duplicate command shortcuts found: ${duplicates.join(', ')}`);
+    assert.strictEqual(catalog.validateHeaders.key, 'H');
+    assert.strictEqual(catalog.validateHeaders.ctrl, true);
+    assert.strictEqual(catalog.validateHeaders.shift, true);
+    assert.strictEqual(Boolean(catalog.validateHeaders.alt), false);
+    assert.strictEqual(formatShortcut(catalog.validateHeaders, false), 'Ctrl+Shift+H');
+    assert.strictEqual(catalog.about.key, undefined);
+    assert.strictEqual(catalog.about.ctrl, undefined);
+    assert.strictEqual(catalog.about.shift, undefined);
+    assert.strictEqual(catalog.about.alt, undefined);
+    assert.strictEqual(formatShortcut(catalog.about, false), '');
   });
 
   return { passed, failed };

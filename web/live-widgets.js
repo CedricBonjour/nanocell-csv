@@ -236,6 +236,8 @@ const WIDGET_SHADOW_OVERRIDES = `
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    white-space: normal;
     padding: 16px 18px;
     display: flex;
     flex-direction: column;
@@ -269,6 +271,10 @@ const WIDGET_SHADOW_OVERRIDES = `
     font-size: 13px;
     line-height: 1.55;
     color: var(--txt-soft);
+    overflow-wrap: break-word;
+  }
+  .nc-val-detail-title, .nc-val-example {
+    overflow-wrap: break-word;
   }
   .nc-val-example {
     display: flex;

@@ -248,6 +248,7 @@ const BASE_COMMAND_DEFS: Record<string, CommandMeta> = {
   deleteCol: { label: 'Delete Col', key: 'BACKSPACE', ctrl: true, shift: true, description: 'Delete Col' },
   duplicateRow: { label: 'Duplicate Row', description: 'Duplicate Row' },
   duplicateCol: { label: 'Duplicate Col', description: 'Duplicate Col' },
+  mergeCols: { label: 'Merge Columns', description: 'Merge selected full columns into a single column (string concatenation)' },
   delete: { label: 'Delete Selection', key: 'BACKSPACE', description: 'Delete Selection' },
   settings: { label: 'Settings', key: ',', ctrl: true, description: 'Display Settings' },
   cycleTheme: { label: 'Cycle Theme', key: 'T', alt: true, description: 'Cycle and apply color theme' },

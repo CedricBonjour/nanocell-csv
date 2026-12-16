@@ -262,6 +262,12 @@ const CMENU_ROW_DEFS = [
       { id: 'deleteCol', icon: 'col', title: 'Delete Col' },
     ],
   },
+  {
+    id: 'merge', label: 'Merge', structural: true,
+    actions: [
+      { id: 'mergeCols', icon: 'merge', title: 'Merge Columns' },
+    ],
+  },
 ];
 
 export class ContextMenu extends HTMLElement {

@@ -1518,6 +1518,30 @@ export class Sheet extends HTMLElement {
   deleteRows() { this._deleteAxis(true); }
   deleteCols() { this._deleteAxis(false); }
 
+  mergeCols() {
+    if (this.warnIfLocked('Merge Columns')) return false;
+    const r = this.getOrderedRange();
+    const colSpan = r.xmax - r.xmin + 1;
+    const isFullColumns = r.ymin === 0 && r.ymax >= Math.max(0, this.rowCount - 1);
+    const dataColSpan = r.xmin >= 0 && r.xmin < this.df.width
+      ? Math.min(r.xmax, this.df.width - 1) - r.xmin + 1
+      : 0;
+    const message = 'Select at least two data columns in full (all rows) to merge them into one column.';
+    if (colSpan < 2 || dataColSpan < 2 || !isFullColumns) {
+      Notification.warning(message, 'Merge Columns');
+      return false;
+    }
+    if (!this.df.mergeCols(r.xmin, colSpan)) {
+      Notification.warning(message, 'Merge Columns');
+      return false;
+    }
+    this._x = r.xmin;
+    this._y = r.ymin;
+    this.rangeEnd = r.ymax > r.ymin ? { x: r.xmin, y: r.ymax } : undefined;
+    this.clampSelection(false);
+    return true;
+  }
+
   _afterHistoryStep() {
     const maxCol = Math.max(0, this.df.width - 1);
     const maxRow = Math.max(0, this.rowCount - 1);

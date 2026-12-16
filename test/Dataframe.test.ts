@@ -93,6 +93,45 @@ export function runDataframeTests(): TestResult {
     assertEqual(df.width, 2, 'insertCol must be rejected');
   });
 
+  console.log('\n--- Dataframe Tests: Merge Columns ---');
+
+  test('mergeCols concatenates selected columns row-by-row into one column', () => {
+    const df = new Dataframe([['First', 'Last', 'Age'], ['John', 'Smith', '30'], ['Jane', 'Doe', '25']]);
+    assertEqual(df.mergeCols(0, 2), true, 'mergeCols must succeed for 2+ columns');
+    assertEqual(df.width, 2, 'Width must shrink by merged count - 1');
+    assertEqual(JSON.stringify(df.data), JSON.stringify([['FirstLast', 'Age'], ['JohnSmith', '30'], ['JaneDoe', '25']]), 'Each row must join its selected cells in order');
+  });
+
+  test('mergeCols undoes and redoes atomically', () => {
+    const df = new Dataframe([['a', 'b', 'c'], ['1', '2', '3']]);
+    const original = JSON.stringify(df.data);
+    assertEqual(df.mergeCols(0, 3), true, 'mergeCols of all columns must succeed');
+    const merged = JSON.stringify(df.data);
+    assertEqual(merged, JSON.stringify([['abc'], ['123']]), 'All-column merge must leave a single joined column');
+    assertEqual(df.undo(), true, 'Undo must succeed after mergeCols');
+    assertEqual(JSON.stringify(df.data), original, 'Undo must restore the original columns');
+    assertEqual(df.redo(), true, 'Redo must succeed after undoing mergeCols');
+    assertEqual(JSON.stringify(df.data), merged, 'Redo must reapply the merge');
+  });
+
+  test('mergeCols rejects fewer than 2 columns, locked, and out-of-bounds starts', () => {
+    const df = new Dataframe([['A', 'B'], ['1', '2']]);
+    assertEqual(df.mergeCols(0, 1), false, 'mergeCols with a single column must be rejected');
+    assertEqual(df.mergeCols(5, 2), false, 'mergeCols out of bounds must be rejected');
+    assertEqual(df.width, 2, 'Rejected merges must not change width');
+
+    df.lock = true;
+    assertEqual(df.mergeCols(0, 2), false, 'mergeCols must be rejected when locked');
+    assertEqual(df.width, 2, 'Locked merge must not change width');
+  });
+
+  test('mergeCols preserves quoted-empty cells only when every part is quoted-empty', () => {
+    const df = new Dataframe([[QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL, 'x'], [QUOTED_EMPTY_CELL, 'a', 'y']]);
+    assertEqual(df.mergeCols(0, 2), true, 'mergeCols must succeed');
+    assertEqual(df.get(0, 0), QUOTED_EMPTY_CELL, 'All quoted-empty parts must stay quoted-empty');
+    assertEqual(df.get(0, 1), 'a', 'Quoted-empty parts must not leak the sentinel into joined text');
+  });
+
   console.log('\n--- Dataframe Tests: Date Series Expansion (Ctrl+E / fillSeries) ---');
 
   function expandVertical(seeds: string[], totalLen: number): string[] {

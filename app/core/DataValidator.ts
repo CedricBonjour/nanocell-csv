@@ -883,7 +883,7 @@ function cleanEmptyCell(val: string, preserveEmpty = false): string {
   return val && NON_VISUAL_ONLY_RE.test(val) ? '' : val;
 }
 
-const TITLE_WORD_START_RE = /(?:^|[\s\-_/(['"])\p{L}/gu;
+const TITLE_WORD_START_RE = /(?:^|[\s\-_/("]|(?<!\p{L})')\p{L}/gu;
 
 function toTitleCase(val: string): string {
   if (!val || isNumeric(val) || isIsoDate(val) || isUrl(val)) return val;

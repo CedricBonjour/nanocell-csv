@@ -90,9 +90,10 @@ function computeExpectedColCount(rows) {
   return bestCols;
 }
 
-function endsInQuotes(text, startInQuotes = false, escapeMode = 'rfc') {
+function endsInQuotes(text, startInQuotes = false, escapeMode = 'rfc', sep = ',', trimUnquoted = false) {
   const isBackslashEscape = normalizeEscapeMode(escapeMode) === 'backslash';
   let inQuotes = startInQuotes;
+  let atFieldStart = !startInQuotes;
   for (let i = 0, len = text.length; i < len; i++) {
     const ch = text[i];
     if (inQuotes) {
@@ -103,9 +104,15 @@ function endsInQuotes(text, startInQuotes = false, escapeMode = 'rfc') {
         else inQuotes = false;
       }
     } else if (isBackslashEscape && ch === '\\') {
+      atFieldStart = false;
       i++;
-    } else if (ch === '"') {
+    } else if (ch === '"' && atFieldStart) {
       inQuotes = true;
+      atFieldStart = false;
+    } else if (ch === sep || ch === '\n' || ch === '\r') {
+      atFieldStart = true;
+    } else if (atFieldStart && (!trimUnquoted || (ch !== ' ' && ch !== '\t'))) {
+      atFieldStart = false;
     }
   }
   return inQuotes;
@@ -135,8 +142,10 @@ function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, ro
   if (!baseText.includes('"')) return rowsA;
 
   const esc = parserOpts.escapeMode ?? 'rfc';
+  const sep = parserOpts.delimiter ?? ',';
+  const trimUnquoted = Boolean(parserOpts.trimUnquotedWhitespace);
   const scoreA = scorePreviewCandidate(rowsA, expectedCols, isEndOfFile);
-  const unbalancedA = isEndOfFile ? endsInQuotes(baseText, false, esc) : false;
+  const unbalancedA = isEndOfFile ? endsInQuotes(baseText, false, esc, sep, trimUnquoted) : false;
 
   if (
     !unbalancedA
@@ -151,7 +160,7 @@ function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, ro
   if (rowsB.length <= 1) return rowsA;
 
   const scoreB = scorePreviewCandidate(rowsB, expectedCols, isEndOfFile);
-  const unbalancedB = isEndOfFile ? endsInQuotes(baseText, true, esc) : false;
+  const unbalancedB = isEndOfFile ? endsInQuotes(baseText, true, esc, sep, trimUnquoted) : false;
 
   const preferB =
     (isEndOfFile && unbalancedA && !unbalancedB && scoreB.matchRatio >= scoreA.matchRatio)
@@ -538,7 +547,7 @@ function createStreamAssembler(data, postFn) {
         if (parser) parser = createParser();
       }
       if (!eolDetected) {
-        const detectedEol = LineTerminatorDetector.detect(rawText);
+        const detectedEol = LineTerminatorDetector.detect(rawText, '"', sep);
         if (detectedEol) {
           eol = detectedEol;
           eolDetected = true;
@@ -634,7 +643,7 @@ function decodeSampleSlice(bytes, startOffset, endOffset, fileSize, decoder, sep
   const isEndOfFile = endOffset >= fileSize;
   const text = decoder.decodeSlice(sliceBytes, isEndOfFile);
   const resolvedSep = sep ?? (text ? SeparatorDetector.detect(text) : ',');
-  const eol = text ? LineTerminatorDetector.detect(text) : null;
+  const eol = text ? LineTerminatorDetector.detect(text, '"', resolvedSep) : null;
   if (!text) return { sep: resolvedSep, eol, matrix: [] };
   const parserOpts = buildParserOpts(resolvedSep, decoder.encoding, parserData);
   const matrix = startOffset > 0
@@ -1477,7 +1486,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const encoding = sampleDecoder.encoding;
   const hasBom = sampleDecoder.hasBom;
   sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : SeparatorDetector.detect(sampleText);
-  const eol = LineTerminatorDetector.detect(sampleText);
+  const eol = LineTerminatorDetector.detect(sampleText, '"', sep);
   const bomBytes = hasBom
     ? (encoding === 'utf-8' ? 3 : ((encoding === 'utf-16le' || encoding === 'utf-16be') ? 2 : 0))
     : 0;
@@ -1490,6 +1499,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const quoteCode = 0x22;
   const backslashCode = 0x5C;
   const isBackslashEscape = escapeMode === 'backslash';
+  const trimUnquotedFlag = Boolean(trimUnquoted);
   const sepCode = sep.charCodeAt(0);
 
   let cpCap = 1024;
@@ -1528,6 +1538,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   activeIndexSession = session;
 
   let inQuotes = false;
+  let pendingQuote = false;
+  let atFieldStart = true;
   let escaped = false;
   let pendingCR = false;
   let hasContentOnRow = false;
@@ -1551,14 +1563,22 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     }
     if (inQuotes) {
       hasContentOnRow = true;
-      if (escaped) {
+      if (pendingQuote) {
+        pendingQuote = false;
+        if (code === quoteCode) return;
+        inQuotes = false;
+      } else if (escaped) {
         escaped = false;
+        return;
       } else if (isBackslashEscape && code === backslashCode) {
         escaped = true;
+        return;
       } else if (code === quoteCode) {
-        inQuotes = false;
+        pendingQuote = true;
+        return;
+      } else {
+        return;
       }
-      return;
     }
     if (escaped) {
       escaped = false;
@@ -1570,21 +1590,28 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     if (isBackslashEscape && code === backslashCode) {
       escaped = true;
       hasContentOnRow = true;
-    } else if (code === quoteCode) {
+      atFieldStart = false;
+    } else if (code === quoteCode && atFieldStart) {
       inQuotes = true;
+      atFieldStart = false;
       hasContentOnRow = true;
     } else if (code === sepCode) {
       colsInRow++;
       hasContentOnRow = true;
+      atFieldStart = true;
     } else if (code === 0x0A || code === 0x0D) {
       totalRows++;
       if (colsInRow > maxCols) maxCols = colsInRow;
       colsInRow = 1;
       hasContentOnRow = false;
+      atFieldStart = true;
       if (code === 0x0D) pendingCR = true;
       if (totalRows % stride === 0) pushCheckpoint(absPos + unitSize);
     } else {
       hasContentOnRow = true;
+      if (atFieldStart && (!trimUnquotedFlag || (code !== 0x20 && code !== 0x09))) {
+        atFieldStart = false;
+      }
     }
   }
 

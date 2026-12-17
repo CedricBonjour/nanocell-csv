@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { SeparatorDetector } from '../app/core/Csv.ts';
+import { SeparatorDetector, LineTerminatorDetector } from '../app/core/Csv.ts';
 
 export function runSeparatorDetectorTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -112,6 +112,56 @@ export function runSeparatorDetectorTests(): { passed: number; failed: number } 
     assert.strictEqual(SeparatorDetector.detect(null as any), ',');
     assert.strictEqual(SeparatorDetector.detect(undefined as any), ',');
     assert.strictEqual(SeparatorDetector.detect(12345 as any), ',');
+  });
+
+  test('Unquoted mid-field quotes (15" inch marks) do not suppress tab, semicolon, or pipe detection', () => {
+    // Unpaired 15" in Row 1 followed by comma-containing descriptions must still detect '\t'
+    const tsv = [
+      'item_id\tproduct_name\tprice',
+      'A1\t15" MacBook Sleeve\t29.99',
+      'A2\tUSB-C Cable, 2m, braided\t12.00',
+      'A3\tHDMI Adapter, 4K, HDR\t19.00',
+      'A4\tPower Bank, 20000mAh\t45.00',
+    ].join('\n');
+    assert.strictEqual(SeparatorDetector.detect(tsv), '\t');
+
+    // Unpaired 15" in European semicolon CSV with decimal commas must still detect ';'
+    const semi = [
+      'id;name;price',
+      '1;15" Laptop;999,99',
+      '2;Cable;12,50',
+      '3;Mouse;24,90',
+    ].join('\n');
+    assert.strictEqual(SeparatorDetector.detect(semi), ';');
+
+    // Unpaired 15" in pipe-delimited CSV must still detect '|'
+    const pipe = 'id|name|price\n1|15" Screen|299.00\n2|Stand, Adjustable|49.00\n3|Dock, USB-C|89.00';
+    assert.strictEqual(SeparatorDetector.detect(pipe), '|');
+
+    // Leading UTF-8 BOM right before opening quote still treats first field as quoted
+    const bomQuoted = '\uFEFF"a,b,c,d";"e,f,g"\n1;2\n3;4';
+    assert.strictEqual(SeparatorDetector.detect(bomQuoted), ';');
+  });
+
+  test('LineTerminatorDetector: Unquoted mid-field quotes (15") do not swallow LF, CRLF, or CR line endings', () => {
+    // Headerless TSV with single unpaired 15" on row 0 must still detect '\n', '\r\n', and '\r'
+    assert.strictEqual(
+      LineTerminatorDetector.detect('A1\t15" MacBook Sleeve\t29.99\nA2\tUSB-C Cable\t12.00\n', '"', '\t'),
+      '\n'
+    );
+    assert.strictEqual(
+      LineTerminatorDetector.detect('A1\t15" MacBook Sleeve\t29.99\r\nA2\tUSB-C Cable\t12.00\r\n', '"', '\t'),
+      '\r\n'
+    );
+    assert.strictEqual(
+      LineTerminatorDetector.detect('A1\t15" MacBook Sleeve\t29.99\rA2\tUSB-C Cable\t12.00\r', '"', '\t'),
+      '\r'
+    );
+    // Embedded LF inside genuinely quoted field is still ignored so CRLF record terminator wins
+    assert.strictEqual(
+      LineTerminatorDetector.detect('\uFEFF"line 1\nline 2\nline 3",ok\r\n"a\nb",done\r\n', '"', ','),
+      '\r\n'
+    );
   });
 
   return { passed, failed };

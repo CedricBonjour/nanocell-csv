@@ -994,6 +994,145 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     assert.strictEqual(out, 'a,Ã b\n');
   });
 
+  // =========================================================================
+  // 18. Unquoted Mid-Field Quotes (RFC 4180 Field-Start Quoting)
+  // =========================================================================
+  test('Unquoted Quotes: TSV with inch marks (15" Monitor, 27" Display) preserves quotes and never swallows rows', () => {
+    const tsv = [
+      'item_id\tproduct_name\tprice',
+      'A1\t15" MacBook Sleeve\t29.99',
+      'A2\t27" 4K Studio Monitor\t499.00',
+      'A3\tUSB-C Cable\t12.00',
+    ].join('\n');
+
+    for (const trimUnquotedWhitespace of [false, true]) {
+      const parser = new CsvParser({ delimiter: '\t', trimUnquotedWhitespace });
+      assert.deepStrictEqual(parser.parse(tsv), [
+        ['item_id', 'product_name', 'price'],
+        ['A1', '15" MacBook Sleeve', '29.99'],
+        ['A2', '27" 4K Studio Monitor', '499.00'],
+        ['A3', 'USB-C Cable', '12.00'],
+      ], `Failed for trimUnquotedWhitespace=${trimUnquotedWhitespace}`);
+    }
+  });
+
+  test('Unquoted Quotes: Single unpaired mid-field quote never swallows remaining 1,000 rows', () => {
+    const lines = ['id\tname\tprice', 'A1\t15" MacBook Sleeve\t29.99'];
+    for (let i = 2; i <= 1001; i++) {
+      lines.push(`A${i}\tCable ${i}\t${i}.00`);
+    }
+    const parsed = new CsvParser({ delimiter: '\t' }).parse(lines.join('\r\n'));
+    assert.strictEqual(parsed.length, 1002);
+    assert.deepStrictEqual(parsed[1], ['A1', '15" MacBook Sleeve', '29.99']);
+    assert.deepStrictEqual(parsed[2], ['A2', 'Cable 2', '2.00']);
+    assert.deepStrictEqual(parsed[1001], ['A1001', 'Cable 1001', '1001.00']);
+    assert.ok(parsed.every(r => r.length === 3), 'Every row must have exactly 3 columns');
+  });
+
+  test('Unquoted Quotes: Multiple mid-field quotes, end-of-cell quotes, and all delimiters/EOLs', () => {
+    // Multiple unquoted quotes in same cell (must NOT strip quotes or collapse "")
+    assert.deepStrictEqual(
+      new CsvParser({ delimiter: '\t' }).parse('A1\t27" x 15" Frame\tShe said "hello" today\t5\'10""'),
+      [['A1', '27" x 15" Frame', 'She said "hello" today', '5\'10""']]
+    );
+
+    // Quote at the very end of unquoted cell immediately before delimiter, LF, CRLF, CR, and EOF
+    for (const [sep, eol] of [[',', '\n'], ['\t', '\r\n'], [';', '\r'], ['|', '\n']] as const) {
+      const input = `A1${sep}Monitor 15"${sep}29.99${eol}A2${sep}Display 27"${eol}A3${sep}Box 12"`;
+      const parsed = new CsvParser({ delimiter: sep }).parse(input);
+      assert.deepStrictEqual(parsed, [
+        ['A1', 'Monitor 15"', '29.99'],
+        ['A2', 'Display 27"'],
+        ['A3', 'Box 12"'],
+      ], `End-of-cell quote failed for sep=${JSON.stringify(sep)} eol=${JSON.stringify(eol)}`);
+    }
+  });
+
+  test('Unquoted Quotes: Mix of unquoted inch marks, RFC-quoted fields, stray quotes after closing quote, and leading spaces', () => {
+    // Same row mixes unquoted inch mark + RFC quoted field with "" and embedded newline + empty quoted ""
+    const mixed = 'A1,15" Sleeve,"27"" Monitor, 4K\nLine 2",""\r\nA2,24" Stand,"Simple",ok';
+    assert.deepStrictEqual(new CsvParser().parse(mixed), [
+      ['A1', '15" Sleeve', '27" Monitor, 4K\nLine 2', ''],
+      ['A2', '24" Stand', 'Simple', 'ok'],
+    ]);
+
+    // Stray quote AFTER a closing quote in the same cell must stay literal and never re-enter inQuotes
+    const afterClose = '"Pro" 15" Monitor,next\n"foo" "bar",end';
+    assert.deepStrictEqual(new CsvParser({ trimUnquotedWhitespace: false }).parse(afterClose), [
+      ['Pro 15" Monitor', 'next'],
+      ['foo "bar"', 'end'],
+    ]);
+    assert.deepStrictEqual(new CsvParser({ trimUnquotedWhitespace: true }).parse('"Pro" 15" Monitor  ,  next\n"foo" "bar"  ,  end'), [
+      ['Pro 15" Monitor', 'next'],
+      ['foo "bar"', 'end'],
+    ]);
+
+    // Leading space before quote: strict RFC 4180 when trimUnquotedWhitespace=false vs trimmed quoted when true
+    assert.deepStrictEqual(
+      new CsvParser({ trimUnquotedWhitespace: false }).parse('1, "hello",  15" Monitor  '),
+      [['1', ' "hello"', '  15" Monitor  ']]
+    );
+    assert.deepStrictEqual(
+      new CsvParser({ trimUnquotedWhitespace: true }).parse('1, "hello",  15" Monitor  '),
+      [['1', 'hello', '15" Monitor']]
+    );
+
+    // preserveQuotedEmpty=true distinguishes "" from unquoted inch marks
+    assert.deepStrictEqual(
+      new CsvParser({ preserveQuotedEmpty: true, trimUnquotedWhitespace: true }).parse('15" Monitor,"",  ""  ,'),
+      [['15" Monitor', QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL, '']]
+    );
+  });
+
+  test('Unquoted Quotes: Backslash escape mode, commentChar lines, streaming chunk boundaries, and serializer round-trip', () => {
+    // Backslash mode: unquoted inch marks, escaped quotes, and unquoted \n before " (must NOT open quote mode!)
+    const bsTrimParser = new CsvParser({ escapeMode: 'backslash', trimUnquotedWhitespace: true });
+    assert.deepStrictEqual(
+      bsTrimParser.parse('A1,15" Sleeve,"He said \\"hi\\"",\\n"literal"\nA2,27" Monitor,ok,done'),
+      [
+        ['A1', '15" Sleeve', 'He said "hi"', '"literal"'],
+        ['A2', '27" Monitor', 'ok', 'done'],
+      ]
+    );
+    const bsRawParser = new CsvParser({ escapeMode: 'backslash', trimUnquotedWhitespace: false });
+    assert.deepStrictEqual(
+      bsRawParser.parse('A1,15" Sleeve,\\n"literal"'),
+      [['A1', '15" Sleeve', '\n"literal"']]
+    );
+
+    // commentChar immediately after an unquoted inch-mark row is still skipped cleanly
+    const cmtParser = new CsvParser({ delimiter: '\t', commentChar: '#' });
+    assert.deepStrictEqual(
+      cmtParser.parse('A1\t15" Sleeve\t29.99\n# comment row\nA2\t27" Monitor\t499.00'),
+      [
+        ['A1', '15" Sleeve', '29.99'],
+        ['A2', '27" Monitor', '499.00'],
+      ]
+    );
+
+    // Streaming parseChunk split right before ", right after ", mid-cell, and across CRLF after "
+    const full = 'A1\t15" MacBook\t29.99\r\nA2\tMonitor 27"\r\nA3\t"Quoted ""15"""\t10\r\n';
+    for (const splitPos of [5, 6, 7, 15, 32, 33, 34, 48]) {
+      const sp = new CsvParser({ delimiter: '\t' });
+      const rows = [
+        ...sp.parseChunk(full.slice(0, splitPos), false),
+        ...sp.parseChunk(full.slice(splitPos), true),
+      ];
+      assert.deepStrictEqual(rows, [
+        ['A1', '15" MacBook', '29.99'],
+        ['A2', 'Monitor 27"'],
+        ['A3', 'Quoted "15"', '10'],
+      ], `Streaming split failed at index ${splitPos}`);
+    }
+
+    // Lossless round-trip via CsvSerializer (both RFC and Backslash modes)
+    const parsed = new CsvParser({ delimiter: '\t' }).parse('A1\t15" MacBook Sleeve\t29.99\nA2\t27" Monitor\t499.00');
+    for (const escapeMode of ['rfc', 'backslash'] as const) {
+      const serialized = new CsvSerializer({ delimiter: '\t', escapeMode }).serialize(parsed);
+      assert.deepStrictEqual(new CsvParser({ delimiter: '\t', escapeMode }).parse(serialized), parsed);
+    }
+  });
+
   return { passed, failed };
 }
 

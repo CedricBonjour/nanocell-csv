@@ -1968,6 +1968,131 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     }
   });
 
+  await test('Unquoted mid-field quotes (15" inch marks) E2E across loadCsv, indexLocalCsv/fetchIndexedBlock (all encodings + RFC "" + backslash + trimUnquoted), and loadCsvViewOnly', async () => {
+    // 1. Normal loadCsv streaming on exact user TSV bug report
+    const tsvContent = [
+      'item_id\tproduct_name\tprice',
+      'A1\t15" MacBook Sleeve\t29.99',
+      'A2\t27" 4K Studio Monitor\t499.00',
+      'A3\tUSB-C Cable\t12.00',
+    ].join('\n');
+    const loadMsgs: any[] = [];
+    await loadCsv(
+      { file: createTestFile(tsvContent, 'products.tsv'), readId: 301 },
+      (m: any) => loadMsgs.push(m)
+    );
+    const loadedRows = loadMsgs.filter(m => m.cmd === 'chunk_loaded').flatMap(m => m.chunk);
+    assert.strictEqual(loadMsgs.find(m => m.cmd === 'chunk_loaded')?.sep, '\t');
+    assert.deepStrictEqual(loadedRows, [
+      ['item_id', 'product_name', 'price'],
+      ['A1', '15" MacBook Sleeve', '29.99'],
+      ['A2', '27" 4K Studio Monitor', '499.00'],
+      ['A3', 'USB-C Cable', '12.00'],
+    ]);
+
+    // 2. Tier 2 indexLocalCsv + fetchIndexedBlock: unquoted 15", RFC "" inside multiline quotes, stray " after close, across UTF-8, UTF-16LE, UTF-16BE, Shift_JIS, GB18030
+    const indexedLines = [
+      'id\tproduct\tprice',
+      'A1\t15" MacBook Sleeve\t29.99',
+      'A2\t"He said ""Hello,\nWorld"""\t100.00',
+      'A3\t27" 4K Studio Monitor\t499.00',
+      'A4\t"Pro" 15" Dock\t89.00',
+      'A5\tMonitor 24"\t249.00',
+      'A6\t"Empty ""quote""\r\nRow 2"\t10.00',
+      'A7\tCable 6\'2"\t12.00',
+      'A8\t"Line A\nLine B"\t50.00',
+      'A9\tSingle 32" Display\t799.00',
+      'A10\tFinal Row\t1.00',
+    ];
+    const indexedCsv = indexedLines.join('\r\n') + '\r\n';
+    const expectedIndexed = new CsvParser({ delimiter: '\t' }).parse(indexedCsv);
+    assert.strictEqual(expectedIndexed.length, 11);
+
+    for (const [encIdx, enc] of (['utf-8', 'utf-16le', 'utf-16be', 'shift_jis', 'gb18030'] as const).entries()) {
+      const encoded = TextCodec.encode(indexedCsv, enc, enc.startsWith('utf-16'));
+      const blob = new Blob([encoded.bytes as BlobPart], { type: 'text/tab-separated-values' }) as any;
+      blob.name = `indexed-${enc}.tsv`;
+      blob.lastModified = Date.now();
+
+      const msgs: any[] = [];
+      const readId = 310 + encIdx;
+      await indexLocalCsv(
+        { file: blob, readId, stride: 4, encodingOverride: enc, delimiterOverride: '\t' },
+        (m: any) => msgs.push(m)
+      );
+      const ready = msgs.find(m => m.cmd === 'index_ready');
+      const complete = msgs.find(m => m.cmd === 'index_complete');
+      assert.ok(ready && complete, `${enc}: must emit index_ready and index_complete`);
+      assert.strictEqual(complete.totalRows, 11, `${enc}: totalRows must be 11`);
+      assert.strictEqual(complete.colCount, 3, `${enc}: colCount must be 3`);
+
+      const reconstructed: string[][] = [...ready.firstBlockRows];
+      for (let blk = 1; blk < complete.indexedBlocks; blk++) {
+        const blkMsgs: any[] = [];
+        await fetchIndexedBlock({ readId, blockIndex: blk }, (m: any) => blkMsgs.push(m));
+        const loaded = blkMsgs.find(m => m.cmd === 'block_loaded');
+        assert.ok(loaded, `${enc}: block ${blk} must load`);
+        reconstructed.push(...loaded.rows);
+      }
+      assert.deepStrictEqual(reconstructed, expectedIndexed, `${enc}: indexed blocks must match CsvParser 100%`);
+    }
+
+    // 3. indexLocalCsv with trimUnquoted=true + escapeMode=backslash mixing leading spaces before quotes, escaped quotes, and unquoted inch marks
+    const bsTrimCsv = [
+      'id,label,note',
+      '1,  15" Monitor  ,ok',
+      '2,  "quoted \\"val\\"\nline2"  ,done',
+      '3,  "path\\\\",after_bs',
+      '4,27" Display,  "a""b\nc"  ',
+      '5,\\"escaped_start\\",end',
+      '6,plain,row',
+    ].join('\n') + '\n';
+    const expectedBsTrim = new CsvParser({ delimiter: ',', trimUnquotedWhitespace: true, escapeMode: 'backslash' }).parse(bsTrimCsv);
+    const bsMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: createTestFile(bsTrimCsv, 'bs-trim.csv'), readId: 320, stride: 2, trimUnquoted: true, escapeMode: 'backslash' },
+      (m: any) => bsMsgs.push(m)
+    );
+    const bsComplete = bsMsgs.find(m => m.cmd === 'index_complete');
+    const bsReady = bsMsgs.find(m => m.cmd === 'index_ready');
+    assert.strictEqual(bsComplete?.totalRows, 7);
+    const bsAll: string[][] = [...bsReady.firstBlockRows];
+    for (let blk = 1; blk < bsComplete.indexedBlocks; blk++) {
+      const bm: any[] = [];
+      await fetchIndexedBlock({ readId: 320, blockIndex: blk }, (m: any) => bm.push(m));
+      bsAll.push(...bm.find(m => m.cmd === 'block_loaded').rows);
+    }
+    assert.deepStrictEqual(bsAll, expectedBsTrim, 'Indexed backslash+trimUnquoted blocks must match CsvParser');
+
+    // 4. Tier 1 View-Only sampled preview (loadCsvViewOnly -> parseJumpedPreviewSlice / endsInQuotes):
+    // Unpaired 15" in middle jumped chunks AND in the EOF tail chunk must NOT trigger false unbalancedA quote prepending
+    const bigLines: string[] = ['item_id\tproduct_name\tprice'];
+    for (let i = 1; i <= 4000; i++) {
+      const name = (i % 500 === 0 || i === 3998)
+        ? `${15 + (i % 10)}" Monitor Model ${i} — Extra Padding For Large Slice`
+        : `Standard Cable Item ${i} — Padding Text For Multi-Chunk Sampling`;
+      bigLines.push(`A${i}\t${name}\t${(i % 100).toFixed(2)}`);
+    }
+    const bigTsv = bigLines.join('\n') + '\n';
+    const previewMsgs: any[] = [];
+    await loadCsvViewOnly(
+      { file: createTestFile(bigTsv, 'big-inches.tsv'), readId: 330, previewChunks: 4, previewRows: 5 },
+      (m: any) => previewMsgs.push(m)
+    );
+    const previewChunks = previewMsgs.filter(m => m.cmd === 'chunk_loaded');
+    assert.ok(previewChunks.length >= 2, 'Should emit multiple sampled preview chunks');
+    assert.strictEqual(previewChunks[0].sep, '\t');
+    const lastChunkRows: string[][] = previewChunks[previewChunks.length - 1].chunk;
+    const row3998 = lastChunkRows.find(r => r[0] === 'A3998');
+    assert.ok(row3998, 'EOF preview chunk must contain intact row A3998');
+    assert.strictEqual(row3998.length, 3, 'Row A3998 with unpaired inch mark must have 3 columns');
+    assert.ok(row3998[1].includes('" Monitor Model 3998'), 'Inch mark in EOF preview row must be preserved verbatim');
+    assert.ok(
+      lastChunkRows.every(r => r.length === 3 && !r[0].includes('\n')),
+      'No rows in EOF preview chunk should be swallowed or corrupted by unpaired inch marks'
+    );
+  });
+
   return { passed, failed };
 }
 

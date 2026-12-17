@@ -4,6 +4,7 @@ import {
   CsvSerializer,
   TextCodec,
   parseSepDirectiveLine,
+  detectMetadataHeaderPrefix,
   detectQuotedEmptyStrings,
   parseCustomDelimiter,
 } from '../app/core/Csv.ts';
@@ -1327,6 +1328,252 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     assert.strictEqual(parseCustomDelimiter('TAB'), '\t');
     assert.strictEqual(parseCustomDelimiter('^'), '^');
     assert.strictEqual(parseCustomDelimiter('\n'), ',');
+  });
+
+  // =========================================================================
+  // 20. Metadata Header Row Auto-Detection (detectMetadataHeaderPrefix)
+  // =========================================================================
+  test('Metadata Headers: Unpadded report banners, key-value preambles, decorative rules, and BOM/EOL variants', () => {
+    // 1. Standard report title + date + key-value + blank row above comma table
+    const report = [
+      'Monthly Sales Report',
+      'Generated: 2026-04-01',
+      'Account:,Acme Corp',
+      '',
+      'Date,Order ID,Customer,Amount',
+      '2026-04-01,1001,Alice,150.00',
+      '2026-04-02,1002,Bob,230.00',
+    ].join('\n');
+    const r1 = detectMetadataHeaderPrefix(report);
+    assert.strictEqual(r1.skippedRows, 4);
+    assert.strictEqual(r1.detectedDelimiter, ',');
+    assert.ok(report.slice(r1.bodyStart).startsWith('Date,Order ID,Customer,Amount'));
+
+    // 2. Decorative separator lines + UTF-8 BOM + CRLF / CR
+    for (const eol of ['\r\n', '\n', '\r'] as const) {
+      const dec = '\uFEFF' + ['Sales Summary', '================', '----', 'id,name,total', '1,Alice,100', '2,Bob,200'].join(eol);
+      const res = detectMetadataHeaderPrefix(dec);
+      assert.strictEqual(res.skippedRows, 3, `Failed for EOL ${JSON.stringify(eol)}`);
+      assert.ok(dec.slice(res.bodyStart).startsWith('id,name,total'));
+    }
+
+    // 3. Multi-row 2-col key-value metadata block above a short 2-row 5-col table (with and without blank line)
+    for (const withBlank of [true, false]) {
+      const lines = [
+        'Report,Monthly Sales',
+        'Author,Jane Doe',
+        'Period,2026-Q1',
+        ...(withBlank ? [''] : []),
+        'Date,Order,Customer,Amount,Status',
+        '2026-01-01,1001,Alice,150.00,Paid',
+      ];
+      const raw = lines.join('\n');
+      const res = detectMetadataHeaderPrefix(raw);
+      assert.strictEqual(res.skippedRows, withBlank ? 4 : 3, `Failed kv block withBlank=${withBlank}`);
+      assert.ok(raw.slice(res.bodyStart).startsWith('Date,Order,Customer,Amount,Status'));
+    }
+
+    // 4. 2-column table behind 1-column title banner
+    const twoCol = 'Quarterly Revenue\nQuarter,Amount\nQ1,1000\nQ2,1200\n';
+    const r2 = detectMetadataHeaderPrefix(twoCol);
+    assert.strictEqual(r2.skippedRows, 1);
+    assert.ok(twoCol.slice(r2.bodyStart).startsWith('Quarter,Amount'));
+
+    // 5. Blank row between header and body still stops cleanly at the table header
+    const blankAfterHeader = 'Report Banner\n\nid,name,val\n\n1,Alice,10\n2,Bob,20\n';
+    const rBlank = detectMetadataHeaderPrefix(blankAfterHeader);
+    assert.strictEqual(rBlank.skippedRows, 2);
+    assert.ok(blankAfterHeader.slice(rBlank.bodyStart).startsWith('id,name,val'));
+  });
+
+  test('Metadata Headers: Delimiter-poisoned preambles (; / | / TAB / Ctrl-A) and sep= directive lines', () => {
+    // European ';' bank statement whose preamble contains commas ("Acme, Inc.", "Jan 1, 2026")
+    const euBank = [
+      'Account Statement - Acme, Inc.',
+      'Period: Jan 1, 2026 - Jan 31, 2026',
+      'Contact: finance@acme.com, billing@acme.com',
+      '',
+      'Date;Description;Amount;Balance',
+      '2026-01-05;Coffee;4,50;995,50',
+      '2026-01-06;Lunch;12,00;983,50',
+    ].join('\r\n');
+    const euRes = detectMetadataHeaderPrefix(euBank);
+    assert.strictEqual(euRes.detectedDelimiter, ';');
+    assert.strictEqual(euRes.skippedRows, 4);
+    assert.ok(euBank.slice(euRes.bodyStart).startsWith('Date;Description;Amount;Balance'));
+
+    // Pipe, Tab, and Hive Ctrl-A (\x01) tables behind banners
+    for (const [sep, quoteChar] of [['|', '"'], ['\t', '"'], ['\x01', '']] as const) {
+      const sample = [
+        'System Export, v2.1',
+        'Generated on Apr 1, 2026',
+        `id${sep}name${sep}score`,
+        `1${sep}Alice${sep}95`,
+        `2${sep}Bob${sep}88`,
+      ].join('\n');
+      const res = detectMetadataHeaderPrefix(sample, { quoteChar });
+      assert.strictEqual(res.detectedDelimiter, sep, `Expected sep ${JSON.stringify(sep)}`);
+      assert.strictEqual(res.skippedRows, 2);
+      assert.ok(sample.slice(res.bodyStart).startsWith(`id${sep}name${sep}score`));
+    }
+
+    // Explicit delimiter override is respected
+    const explicitRes = detectMetadataHeaderPrefix('Title\nid;name;val\n1;a;2\n2;b;3', { delimiter: ';' });
+    assert.strictEqual(explicitRes.skippedRows, 1);
+
+    // sep=; line stripped even when parseSepDirective is OFF (both 3-col and 2-col all-text tables)
+    const sep3 = 'sep=;\nid;name;city\n1;Alice;Paris\n2;Bob;Lyon\n';
+    assert.strictEqual(detectMetadataHeaderPrefix(sep3).skippedRows, 1);
+    const sep2AllText = 'sep=;\nfirst;last\nAlice;Smith\nBob;Jones\n';
+    const rSep2 = detectMetadataHeaderPrefix(sep2AllText);
+    assert.strictEqual(rSep2.detectedDelimiter, ';');
+    assert.strictEqual(rSep2.skippedRows, 1);
+    assert.ok(sep2AllText.slice(rSep2.bodyStart).startsWith('first;last'));
+  });
+
+  test('Metadata Headers: Excel-padded trailing-comma banners (with and without blank separator row)', () => {
+    // 1. Padded banner + key-value + padded blank row above 5-col table
+    const paddedBlank = [
+      'Monthly Sales Report,,,,',
+      'Generated: 2026-04-01,,,,',
+      'Account:,Acme Corp,,,',
+      ',,,,',
+      'Date,Order ID,Customer,Amount,Status',
+      '2026-04-01,1001,Alice,150.00,Paid',
+      '2026-04-02,1002,Bob,230.00,Pending',
+    ].join('\r\n');
+    const r1 = detectMetadataHeaderPrefix(paddedBlank);
+    assert.strictEqual(r1.skippedRows, 4);
+    assert.ok(paddedBlank.slice(r1.bodyStart).startsWith('Date,Order ID,Customer,Amount,Status'));
+
+    // 2. Padded banner + key-value WITHOUT colon and WITHOUT blank row above typed header
+    const paddedNoBlank = [
+      'Monthly Sales Report,,,,',
+      'Generated,2026-04-01,,,',
+      'Date,Order ID,Customer,Amount,Status',
+      '2026-04-01,1001,Alice,150.00,Paid',
+      '2026-04-02,1002,Bob,230.00,Pending',
+    ].join('\n');
+    const r2 = detectMetadataHeaderPrefix(paddedNoBlank);
+    assert.strictEqual(r2.skippedRows, 2);
+    assert.ok(paddedNoBlank.slice(r2.bodyStart).startsWith('Date,Order ID,Customer,Amount,Status'));
+
+    // 3. Padded explicit-label banner directly above an all-text table
+    const paddedAllText = [
+      'Report: Monthly Directory,,,',
+      'First,Last,Dept,City',
+      'Alice,Smith,Engineering,Paris',
+      'Bob,Jones,Design,Lyon',
+    ].join('\n');
+    const r3 = detectMetadataHeaderPrefix(paddedAllText);
+    assert.strictEqual(r3.skippedRows, 1);
+    assert.ok(paddedAllText.slice(r3.bodyStart).startsWith('First,Last,Dept,City'));
+
+    // 4. Padded title above 2-column typed table
+    const padded2Col = 'Monthly Sales Report,\nRegion,Sales\nUS,100\nEU,200\n';
+    const r4 = detectMetadataHeaderPrefix(padded2Col);
+    assert.strictEqual(r4.skippedRows, 1);
+    assert.ok(padded2Col.slice(r4.bodyStart).startsWith('Region,Sales'));
+  });
+
+  test('Metadata Headers: Comment preambles (#, ##, //, --), VCF headers, 1-column files, and empty result sets', () => {
+    // 1. Pandas '#' comments including one whose commas match table width
+    const pandas = [
+      '# Exported from Analytics v4.2',
+      '# Generated Jan 1, 2026, Acme',
+      'id,name,revenue',
+      '1,Alice,1200',
+      '2,Bob,950',
+    ].join('\n');
+    const rPandas = detectMetadataHeaderPrefix(pandas);
+    assert.strictEqual(rPandas.skippedRows, 2);
+    assert.ok(pandas.slice(rPandas.bodyStart).startsWith('id,name,revenue'));
+
+    // 2. VCF bioinformatics TSV: strips ## metadata lines, preserves #CHROM table header
+    const vcf = [
+      '##fileformat=VCFv4.2',
+      '##INFO=<ID=DP,Number=1,Type=Integer,Description="Total Depth">',
+      '#CHROM\tPOS\tID\tREF\tALT',
+      'chr1\t100\trs1\tA\tG',
+      'chr1\t200\trs2\tC\tT',
+    ].join('\n');
+    const rVcf = detectMetadataHeaderPrefix(vcf);
+    assert.strictEqual(rVcf.detectedDelimiter, '\t');
+    assert.strictEqual(rVcf.skippedRows, 2);
+    assert.ok(vcf.slice(rVcf.bodyStart).startsWith('#CHROM\tPOS\tID\tREF\tALT'));
+
+    // 3. Mixed //, --, #, and blank preambles
+    const mixedComments = [
+      '// Export job #91',
+      '-- Source: warehouse.orders',
+      '# Region: EMEA',
+      '',
+      'order_id,total,currency',
+      '101,49.99,EUR',
+      '102,75.00,EUR',
+    ].join('\n');
+    const rMixed = detectMetadataHeaderPrefix(mixedComments);
+    assert.strictEqual(rMixed.skippedRows, 4);
+    assert.ok(mixedComments.slice(rMixed.bodyStart).startsWith('order_id,total,currency'));
+
+    // 4. 1-column file with '#' comment + blank row preamble
+    const oneCol = '# Customer Emails\n\nemail\nalice@example.com\nbob@example.com\n';
+    const rOne = detectMetadataHeaderPrefix(oneCol);
+    assert.strictEqual(rOne.skippedRows, 2);
+    assert.ok(oneCol.slice(rOne.bodyStart).startsWith('email\n'));
+
+    // 5. Header-only (empty result set) export behind '#' comments
+    const headerOnly = '# Exported from DB\n# 0 rows matched\nid,name,amount\n';
+    const rEmptyRes = detectMetadataHeaderPrefix(headerOnly);
+    assert.strictEqual(rEmptyRes.skippedRows, 2);
+    assert.ok(headerOnly.slice(rEmptyRes.bodyStart).startsWith('id,name,amount'));
+  });
+
+  test('Metadata Headers: False-positive guards never strip valid data, special headers, multiline quotes, or ragged text', () => {
+    const mustNotStrip: [string, string, Record<string, unknown>?][] = [
+      ['clean header + data CSV', 'id,name,age\n1,Alice,30\n2,Bob,25\n'],
+      ['clean headerless numeric CSV', '1,Alice,30\n2,Bob,25\n3,Carol,40\n'],
+      ['headerless sparse numeric row 0', '1,Alice,,,\n2,Bob,bob@x.com,555,VIP\n3,Carol,c@x.com,556,OK\n'],
+      ['headerless sparse single-word all-text row 0', 'Alice,,,,\nBob,Eng,Sr,NYC,OK\nCarol,Des,Stf,SF,OK\n'],
+      ['headerless sparse two-word all-text row 0', 'Alice Smith,,,\nBob Jones,Eng,NYC,Active\nCarol Lee,Des,SF,Active\n'],
+      ['literal # column header', '#,Name,Price\n1,Apple,2.50\n2,Banana,1.20\n'],
+      ['#id column header without space', '#id,name,age\n1,Alice,30\n2,Bob,25\n'],
+      ['Excel #N/A in col 0', '#N/A,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #VALUE! in col 0', '#VALUE!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #REF! in col 0', '#REF!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #DIV/0! in col 0', '#DIV/0!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #NAME? in col 0', '#NAME?,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #NUM! in col 0', '#NUM!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #NULL! in col 0', '#NULL!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['quoted # cell 0', '"#1 Best Seller",100,200\n"#2 Runner Up",80,150\n'],
+      ['protocol-relative URL in col 0', '//cdn.example.com/a.js,100,200\n//cdn.example.com/b.js,200,300\n'],
+      ['literal -- dash placeholder in col 0', '--,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['1-column hashtag list', '#music\n#coding\n#dev\n'],
+      ['quoted multiline header', '"Full\nName",Age,City\nAlice,30,Paris\nBob,25,Lyon\n'],
+      ['unquoted inch mark in row 0', 'A1\t15" Monitor\t299\nA2\t27" Display\t499\nA3\tCable\t12\n'],
+      ['Snowflake single-quoted multiline header', "'Full\nName',Age,City\nAlice,30,Paris\nBob,25,Lyon\n", { quoteChar: "'" }],
+      ['backslash escaped multiline header', 'line1\\\nline2,Age,City\nAlice,30,Paris\nBob,25,Lyon\n', { escapeMode: 'backslash' }],
+      ['clean CSV with trailing 2-col summary footer', 'id,name,amt,tax\n1,Alice,100,20\n2,Bob,200,40\n3,Carol,300,60\nTotal,600\n'],
+      ['single-row CSV', 'a,b,c\n'],
+      ['empty input', ''],
+      ['BOM-only input', '\uFEFF'],
+      ['all-blank rows', '\n\n,,,\n\n'],
+      ['all-comment rows', '# line 1\n# line 2\n'],
+      ['genuinely ragged prose', 'one\na,b,c\nx,y\np,q,r,s,t\nz\n1,2,3,4\n'],
+    ];
+
+    for (const [label, input, opts] of mustNotStrip) {
+      const res = detectMetadataHeaderPrefix(input, opts as any);
+      assert.strictEqual(res.skippedRows, 0, `False positive on "${label}": skipped ${res.skippedRows} rows`);
+      assert.strictEqual(res.bodyStart, 0, `False positive bodyStart on "${label}"`);
+    }
+
+    // maxPreambleRows safety cap is respected
+    const manyBanners = Array.from({ length: 12 }, (_, idx) => `Meta Line ${idx + 1}`).join('\n')
+      + '\nid,name,val\n1,Alice,10\n2,Bob,20\n';
+    assert.strictEqual(detectMetadataHeaderPrefix(manyBanners, { maxPreambleRows: 15 }).skippedRows, 12);
+    // When cap (5) is smaller than preamble length (12), no dense table sits within cap so nothing is mis-sliced mid-banner
+    assert.strictEqual(detectMetadataHeaderPrefix(manyBanners, { maxPreambleRows: 5 }).skippedRows, 0);
   });
 
   return { passed, failed };

@@ -194,6 +194,13 @@ export class FileInfoPane extends SideDrawerPane {
         getCsvHandle()?.updateDialect({ parseSepDirective: checked });
       },
     });
+    this.skipMetadataInput = new Glyph('', {
+      variant: 'checkbox',
+      title: 'Skip Metadata Rows',
+      onToggle: (checked) => {
+        getCsvHandle()?.updateDialect({ skipMetadataHeaders: checked });
+      },
+    });
     this.hasHeaderInput = new Glyph('', {
       variant: 'checkbox',
       title: 'Header Row',
@@ -237,6 +244,7 @@ export class FileInfoPane extends SideDrawerPane {
     this.preserveEmptyRow = buildToggleableInfoRow('Empty String ("")', this.preserveEmptyInput, isEditable);
     this.commentCharRow = buildToggleableInfoRow('Comment Prefix', this.commentCharInput, isEditable);
     this.parseSepRow = buildToggleableInfoRow('Excel sep= Line', this.parseSepInput, isEditable);
+    this.skipMetadataRow = buildToggleableInfoRow('Skip Metadata Rows', this.skipMetadataInput, isEditable);
     this.hasHeaderRow = buildToggleableInfoRow('Header Row', this.hasHeaderInput, isEditable);
     this.eolRow = buildToggleableInfoRow('Line Ending (EOL)', this.eolInput, isEditable);
     this.trailingNewlineRow = buildToggleableInfoRow('Final Newline (EOF)', this.trailingNewlineInput, isEditable);
@@ -254,6 +262,7 @@ export class FileInfoPane extends SideDrawerPane {
       this.preserveEmptyRow,
       this.commentCharRow,
       this.parseSepRow,
+      this.skipMetadataRow,
       this.hasHeaderRow,
       this.eolRow,
       this.trailingNewlineRow,
@@ -273,6 +282,7 @@ export class FileInfoPane extends SideDrawerPane {
       this.preserveEmptyRow.row,
       this.commentCharRow.row,
       this.parseSepRow.row,
+      this.skipMetadataRow.row,
       this.hasHeaderRow.row,
       makeSubhead('Save Only'),
       this.eolRow.row,
@@ -513,6 +523,7 @@ export class FileInfoPane extends SideDrawerPane {
       nullToken: '',
       commentChar: '',
       parseSepDirective: false,
+      skipMetadataHeaders: false,
       preserveQuotedEmpty: false,
       hasHeader: false,
       lineTerminator: '\r\n',
@@ -534,6 +545,7 @@ export class FileInfoPane extends SideDrawerPane {
     const nullTokenVal = normalizeNullToken(dialect.nullToken);
     const commentCharVal = normalizeCommentChar(dialect.commentChar);
     const parseSepVal = Boolean(dialect.parseSepDirective);
+    const skipMetadataVal = Boolean(dialect.skipMetadataHeaders);
     const preserveEmptyVal = Boolean(dialect.preserveQuotedEmpty);
     const trailingNewlineVal = Boolean(dialect.trailingNewline);
     const bomSupported = supportsBom(dialect.encoding);
@@ -552,6 +564,7 @@ export class FileInfoPane extends SideDrawerPane {
     setField(this.preserveEmptyRow.valueEl, preserveEmptyVal ? 'On' : 'Off');
     setField(this.commentCharRow.valueEl, formatCommentCharLabel(commentCharVal));
     setField(this.parseSepRow.valueEl, parseSepVal ? 'On' : 'Off');
+    setField(this.skipMetadataRow.valueEl, skipMetadataVal ? 'On' : 'Off');
     setField(this.hasHeaderRow.valueEl, hasHeaderVal ? 'On' : 'Off');
     setField(this.eolRow.valueEl, eolOpt);
     setField(this.trailingNewlineRow.valueEl, trailingNewlineVal ? 'On' : 'Off');
@@ -572,6 +585,7 @@ export class FileInfoPane extends SideDrawerPane {
     this.preserveEmptyInput.checked = preserveEmptyVal;
     this.commentCharInput.value = commentCharVal;
     this.parseSepInput.checked = parseSepVal;
+    this.skipMetadataInput.checked = skipMetadataVal;
     this.hasHeaderInput.checked = hasHeaderVal;
     this.eolInput.value = eolOpt;
     this.trailingNewlineInput.checked = trailingNewlineVal;

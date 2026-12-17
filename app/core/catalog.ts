@@ -454,6 +454,10 @@ export function buildCommandCatalog(options?: {
     label: 'Toggle Excel sep= Directive',
     description: 'Toggle parsing and stripping Excel sep=; line-1 delimiter directives for this file',
   };
+  catalog.toggleSkipMetadataHeaders = {
+    label: 'Toggle Remove Metadata Header Rows',
+    description: 'Toggle automatically removing leading metadata, comment, and report banner rows on open for this file',
+  };
   catalog.toggleTrailingNewline = {
     label: 'Toggle Final Newline at EOF',
     description: 'Toggle writing a trailing newline at end of file (POSIX / Linux CLI / dbt)',

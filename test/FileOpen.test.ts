@@ -2659,6 +2659,369 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     assert.deepStrictEqual(getSheet().df.data, [['k', 'v'], ['1', 'a'], ['2', 'b']]);
   });
 
+  await test('Remove Metadata Header Rows E2E: RFC 4180 default, Confirm/Cancel prompt lifecycle, stale-prompt & unsaved-edit guards', async () => {
+    // 1. Default is strictly false (RFC 4180); raw metadata rows stay intact and no prompt appears
+    const euReport = [
+      'Account Statement - Acme, Inc.',
+      'Period: Jan 1, 2026 - Jan 31, 2026',
+      'Currency: EUR',
+      '',
+      'Date;Description;Amount;Balance',
+      '2026-01-05;Coffee;4,50;995,50',
+      '2026-01-06;Lunch;12,00;983,50',
+    ].join('\r\n');
+
+    const { csvHandle: offHandle } = createMockTestHarness();
+    assert.strictEqual(settings.skipMetadataHeaders, false);
+    assert.strictEqual(CsvHandle.getDefaultDialect().skipMetadataHeaders, false);
+    const reportHandle = createMockFileHandle(euReport, 'bank_statement.csv');
+    await offHandle.launchFile(reportHandle);
+    await waitForReadComplete(offHandle);
+    assert.strictEqual(offHandle._metadataPrompt, null, 'No prompt when skipMetadataHeaders is off');
+    assert.strictEqual(getSheet().df.height, 7, 'All 7 raw rows preserved when setting is off');
+
+    // 2. Enable skipMetadataHeaders: strips 4 metadata rows, detects ';', detects header, stays saved, shows Confirm/Cancel prompt
+    const { csvHandle } = createMockTestHarness();
+    settings.skipMetadataHeaders = true;
+    await csvHandle.launchFile(reportHandle);
+    await waitForReadComplete(csvHandle);
+
+    assert.strictEqual(csvHandle.dialect.delimiter, ';', 'Delimiter must resolve to ; without comma-preamble poisoning');
+    assert.strictEqual(csvHandle.dialect.skipMetadataHeaders, true);
+    assert.strictEqual(getSheet().df.hasHeader, true);
+    assert.strictEqual(getSheet().df.isSaved, true, 'Sheet must stay clean (no unsaved prompt on close)');
+    assert.deepStrictEqual(getSheet().df.data, [
+      ['Date', 'Description', 'Amount', 'Balance'],
+      ['2026-01-05', 'Coffee', '4,50', '995,50'],
+      ['2026-01-06', 'Lunch', '12,00', '983,50'],
+    ]);
+
+    const prompt1: any = csvHandle._metadataPrompt;
+    assert.ok(prompt1, 'Confirm/Cancel prompt must appear when metadata rows are removed');
+    assert.strictEqual(prompt1.options.mode, 'choice');
+    assert.strictEqual(prompt1.options.title, 'Metadata Header Rows');
+    assert.strictEqual(prompt1.options.okText, 'Confirm');
+    assert.strictEqual(prompt1.options.cancelText, 'Cancel');
+    assert.ok(prompt1.message.includes('Removed 4 metadata header rows'));
+
+    // 3. Cancel restores all 4 original metadata rows via per-file skipMetadataHeaders=false while keeping global setting true
+    const waitForNextRead = async (h: InstanceType<typeof CsvHandle>, prevId: number) => {
+      const t0 = Date.now();
+      while (h.readId <= prevId || !h.isReadComplete) {
+        if (Date.now() - t0 > 2000) throw new Error('Timed out waiting for next read completion');
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
+    const readIdBeforeCancel = csvHandle.readId;
+    prompt1.resolve(false);
+    await waitForNextRead(csvHandle, readIdBeforeCancel);
+    assert.strictEqual(csvHandle._metadataPrompt, null);
+    assert.strictEqual(csvHandle.dialect.skipMetadataHeaders, false, 'Cancel overrides skipMetadataHeaders to false per-file');
+    assert.strictEqual(settings.skipMetadataHeaders, true, 'Global setting remains true for future files');
+    assert.strictEqual(getSheet().df.height, 7, 'All 4 metadata rows + 3 table rows restored');
+    assert.ok(getSheet().df.data[0][0].includes('Account Statement'));
+
+    // 4. Re-enable per-file in File Info & Re-parse strips again and shows a fresh Confirm/Cancel prompt
+    csvHandle.updateDialect({ skipMetadataHeaders: true });
+    assert.strictEqual(csvHandle._parseDialectDirty, true);
+    await csvHandle.reparse({}, true);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(csvHandle._parseDialectDirty, false);
+    assert.strictEqual(getSheet().df.height, 3);
+    const prompt2: any = csvHandle._metadataPrompt;
+    assert.ok(prompt2, 'Fresh Confirm/Cancel prompt must appear after reparse with skipMetadataHeaders=true');
+
+    // 5. Confirm dismisses prompt, keeps stripped table clean, marks _metadataConfirmed=true
+    prompt2.resolve(true);
+    assert.strictEqual(csvHandle._metadataPrompt, null);
+    assert.strictEqual(csvHandle._metadataConfirmed, true);
+    assert.strictEqual(getSheet().df.height, 3);
+    assert.strictEqual(getSheet().df.isSaved, true);
+
+    // 6. Singular grammar ("1 metadata header row") & no prompt on clean CSV
+    const singleMetaHandle = createMockFileHandle('Report Title\nid,name,val\n1,Alice,10\n2,Bob,20\n', 'one_meta.csv');
+    await csvHandle.launchFile(singleMetaHandle, true);
+    await waitForReadComplete(csvHandle);
+    const singularPrompt: any = csvHandle._metadataPrompt;
+    assert.ok(singularPrompt?.message.includes('Removed 1 metadata header row.'));
+
+    // Opening another clean file while old prompt is open dismisses old prompt without restoring File 1
+    const cleanHandle = createMockFileHandle('id,name,val\n1,Alice,10\n2,Bob,20\n', 'clean.csv');
+    await csvHandle.launchFile(cleanHandle, true);
+    await waitForReadComplete(csvHandle);
+    assert.strictEqual(csvHandle._metadataPrompt, null, 'Clean file must show no prompt and dismiss prior prompt');
+    assert.deepStrictEqual(getSheet().df.data, [['id', 'name', 'val'], ['1', 'Alice', '10'], ['2', 'Bob', '20']]);
+    // Calling stale prompt's onCancel after new file opened must be a no-op
+    singularPrompt.options.onCancel?.();
+    assert.deepStrictEqual(getSheet().df.data[0], ['id', 'name', 'val']);
+
+    // 7. Late Cancel after user edited the sheet respects confirmIfUnsaved (does not silently wipe edits)
+    await csvHandle.launchFile(singleMetaHandle, true);
+    await waitForReadComplete(csvHandle);
+    const latePrompt: any = csvHandle._metadataPrompt;
+    assert.ok(latePrompt);
+    getSheet().df.editRange({ xmin: 1, xmax: 1, ymin: 1, ymax: 1 }, 'EDITED');
+    assert.strictEqual(getSheet().df.isSaved, false);
+    latePrompt.resolve(false);
+    // Because df.isSaved === false, confirmIfUnsaved waits for user confirmation instead of immediately wiping EDITED
+    assert.strictEqual(getSheet().df.get(1, 1), 'EDITED', 'Late Cancel must not silently discard unsaved edits');
+  });
+
+  await test('Remove Metadata Header Rows E2E: Composition with parseSepDirective, View-Only Preview, Indexed Mode (multi-encoding & corrupt byte), and Remote Stream/Range', async () => {
+    // 1. Composition with parseSepDirective=true (UTF-8 BOM + sep=; + 3 metadata rows) across loadCsv, loadCsvViewOnly, and indexLocalCsv
+    const sepPlusMeta = '\uFEFFsep=;\r\n# Exported 2026\r\nSales Report\r\n\r\nid;name;val\r\n1;Alice;10\r\n2;Bob;20\r\n';
+    const { csvHandle: compHandle } = createMockTestHarness();
+    settings.parseSepDirective = true;
+    settings.skipMetadataHeaders = true;
+    const compFile = createMockFileHandle(sepPlusMeta, 'sep_and_meta.csv');
+    await compHandle.launchFile(compFile);
+    await waitForReadComplete(compHandle);
+    assert.strictEqual(compHandle.dialect.delimiter, ';');
+    assert.deepStrictEqual(getSheet().df.data, [['id', 'name', 'val'], ['1', 'Alice', '10'], ['2', 'Bob', '20']]);
+    assert.ok(compHandle._metadataPrompt?.message.includes('Removed 3 metadata header rows'));
+    (compHandle._metadataPrompt as any).resolve(true);
+
+    const viewCompMsgs: any[] = [];
+    await loadCsvViewOnly(
+      { file: await compFile.getFile(), readId: 501, previewChunks: 1, previewRows: 10, parseSepDirective: true, skipMetadataHeaders: true },
+      (m: any) => viewCompMsgs.push(m)
+    );
+    assert.strictEqual(viewCompMsgs[0].sep, ';');
+    assert.strictEqual(viewCompMsgs[0].metadataRowsSkipped, 3);
+    assert.deepStrictEqual(viewCompMsgs[0].chunk, [['id', 'name', 'val'], ['1', 'Alice', '10'], ['2', 'Bob', '20']]);
+
+    const idxCompMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: await compFile.getFile(), readId: 502, stride: 2, parseSepDirective: true, skipMetadataHeaders: true },
+      (m: any) => idxCompMsgs.push(m)
+    );
+    const idxCompReady = idxCompMsgs.find(m => m.cmd === 'index_ready');
+    const idxCompDone = idxCompMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(idxCompReady.sep, ';');
+    assert.strictEqual(idxCompReady.metadataRowsSkipped, 3);
+    assert.strictEqual(idxCompDone.totalRows, 3);
+    assert.deepStrictEqual(idxCompReady.firstBlockRows, [['id', 'name', 'val'], ['1', 'Alice', '10']]);
+
+    // 2. View-Only Preview Confirm -> loadFullFile() upgrade keeps skipMetadataHeaders=true without double-prompting;
+    //    View-Only Preview Cancel -> restores metadata rows and loadFullFile() preserves skipMetadataHeaders=false
+    const largeLines = [
+      'Quarterly Ledger - Acme, Inc.',
+      'Generated: 2026-04-01',
+      '',
+      'id;city;amount',
+      ...Array.from({ length: 120 }, (_, i) => `${i + 1};Paris_${i + 1};${(i + 1) * 10},50`),
+    ];
+    const largeCsv = largeLines.join('\r\n') + '\r\n';
+    const largeHandle = createMockFileHandle(largeCsv, 'large_report.csv');
+
+    const { csvHandle: viewConfirmHandle } = createMockTestHarness();
+    settings.skipMetadataHeaders = true;
+    settings.editMaxFileSize = 0.001; // force View-Only preview
+    settings.previewChunks = 2;
+    settings.previewRows = 4;
+    await viewConfirmHandle.launchFile(largeHandle);
+    await waitForReadComplete(viewConfirmHandle);
+    assert.strictEqual(viewConfirmHandle.viewOnly, true);
+    assert.strictEqual(viewConfirmHandle.dialect.delimiter, ';');
+    assert.deepStrictEqual(getSheet().df.data[0], ['id', 'city', 'amount']);
+    assert.ok(viewConfirmHandle._metadataPrompt?.message.includes('Removed 3 metadata header rows'));
+    (viewConfirmHandle._metadataPrompt as any).resolve(true);
+
+    // Upgrade Tier 1 -> Tier 2 (Indexed): keeps stripped view, does NOT nag with a second prompt
+    await viewConfirmHandle.loadFullFile();
+    await waitForReadComplete(viewConfirmHandle);
+    assert.strictEqual(viewConfirmHandle.isIndexedMode, true);
+    assert.strictEqual(viewConfirmHandle._metadataPrompt, null, 'Already confirmed in preview — must not re-prompt on Load Full File');
+    assert.strictEqual(getSheet().df.height, 121);
+    assert.deepStrictEqual(getSheet().df.peek(0, 0), 'id');
+
+    // View-Only Preview Cancel flow -> restores metadata rows & preserves skipMetadataHeaders=false into loadFullFile()
+    const { csvHandle: viewCancelHandle } = createMockTestHarness();
+    settings.skipMetadataHeaders = true;
+    settings.editMaxFileSize = 0.001;
+    settings.previewChunks = 2;
+    settings.previewRows = 4;
+    await viewCancelHandle.launchFile(largeHandle);
+    await waitForReadComplete(viewCancelHandle);
+    assert.ok(viewCancelHandle._metadataPrompt);
+    const prevCancelReadId = viewCancelHandle.readId;
+    viewCancelHandle._metadataPrompt.resolve(false);
+    while (viewCancelHandle.readId <= prevCancelReadId || !viewCancelHandle.isReadComplete) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.strictEqual(viewCancelHandle.dialect.skipMetadataHeaders, false);
+    assert.ok(getSheet().df.data[0][0].includes('Quarterly Ledger'));
+    await viewCancelHandle.loadFullFile();
+    await waitForReadComplete(viewCancelHandle);
+    assert.strictEqual(viewCancelHandle.isIndexedMode, true);
+    assert.strictEqual(getSheet().df.height, 124, 'Indexed upgrade must retain cancelled skipMetadataHeaders=false (121 + 3 rows)');
+
+    // Indexed-mode direct open + Cancel restores metadata rows in Indexed mode
+    const { csvHandle: idxCancelHandle } = createMockTestHarness();
+    settings.skipMetadataHeaders = true;
+    await idxCancelHandle.launchFile(largeHandle, true, { localMode: 'indexed' });
+    await waitForReadComplete(idxCancelHandle);
+    assert.strictEqual(idxCancelHandle.isIndexedMode, true);
+    assert.strictEqual(getSheet().df.height, 121);
+    assert.ok(idxCancelHandle._metadataPrompt?.message.includes('Removed 3 metadata header rows'));
+    const prevIdxReadId = idxCancelHandle.readId;
+    (idxCancelHandle._metadataPrompt as any).resolve(false);
+    while (idxCancelHandle.readId <= prevIdxReadId || !idxCancelHandle.isReadComplete) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.strictEqual(idxCancelHandle.isIndexedMode, true);
+    assert.strictEqual(idxCancelHandle.dialect.skipMetadataHeaders, false);
+    assert.strictEqual(getSheet().df.height, 124, 'Indexed Cancel must restore all 124 raw rows');
+
+    // 3. Indexed Mode multi-encoding accuracy (UTF-8 BOM with accents, Windows-1252 with € / é, UTF-16LE BOM, and corrupt 0xFF byte in preamble)
+    const multiEncRows = [
+      'Rapport Mensuel — Société Café (€)',
+      'Période: 2026-01, Région: Île-de-France',
+      '',
+      'id;nom;montant',
+      ...Array.from({ length: 100 }, (_, i) => `${i + 1};Client_${i + 1};${i + 1},25`),
+    ].join('\r\n') + '\r\n';
+
+    for (const [enc, bom] of [['utf-8', true], ['windows-1252', false], ['utf-16le', true]] as const) {
+      const encoded = TextCodec.encode(multiEncRows, enc, bom);
+      assert.strictEqual(encoded.fallbackUsed, false);
+      const blob = new Blob([encoded.bytes as BlobPart], { type: 'text/csv' }) as any;
+      blob.name = `meta_${enc}.csv`;
+      blob.lastModified = Date.now();
+      const msgs: any[] = [];
+      await indexLocalCsv({ file: blob, readId: 510, stride: 32, skipMetadataHeaders: true }, (m: any) => msgs.push(m));
+      const ready = msgs.find(m => m.cmd === 'index_ready');
+      const done = msgs.find(m => m.cmd === 'index_complete');
+      assert.strictEqual(ready.sep, ';', `${enc}: sep must be ;`);
+      assert.strictEqual(ready.metadataRowsSkipped, 3, `${enc}: must skip 3 metadata rows`);
+      assert.strictEqual(done.totalRows, 101, `${enc}: exact 101 table rows`);
+      assert.deepStrictEqual(ready.firstBlockRows[0], ['id', 'nom', 'montant'], `${enc}: block 0 starts at exact header`);
+      assert.deepStrictEqual(ready.firstBlockRows[1], ['1', 'Client_1', '1,25'], `${enc}: block 0 row 1 exact`);
+
+      const lastBlockMsgs: any[] = [];
+      await fetchIndexedBlock({ readId: 510, blockIndex: done.indexedBlocks - 1 }, (m: any) => lastBlockMsgs.push(m));
+      assert.deepStrictEqual(lastBlockMsgs[0].rows[lastBlockMsgs[0].rows.length - 1], ['100', 'Client_100', '100,25'], `${enc}: last block exact`);
+    }
+
+    // Corrupt byte (0xFF -> U+FFFD) inside UTF-8 BOM metadata comment line exercises byte-exact advanceByteOffsetByRecords fallback
+    const encUtf8 = new TextEncoder();
+    const corruptPrefix = new Uint8Array([
+      0xEF, 0xBB, 0xBF,
+      ...encUtf8.encode('# Corrupt '), 0xFF, ...encUtf8.encode(' Banner\r\n'),
+      ...encUtf8.encode('Subheader\r\n'),
+    ]);
+    const cleanBody = encUtf8.encode('id;val\r\n' + Array.from({ length: 70 }, (_, i) => `${i + 1};v${i + 1}`).join('\r\n') + '\r\n');
+    const corruptBuf = new Uint8Array(corruptPrefix.byteLength + cleanBody.byteLength);
+    corruptBuf.set(corruptPrefix, 0);
+    corruptBuf.set(cleanBody, corruptPrefix.byteLength);
+    const corruptBlob = new Blob([corruptBuf as BlobPart], { type: 'text/csv' }) as any;
+    corruptBlob.name = 'corrupt_meta.csv';
+    corruptBlob.lastModified = Date.now();
+    const corruptMsgs: any[] = [];
+    await indexLocalCsv({ file: corruptBlob, readId: 520, stride: 32, skipMetadataHeaders: true }, (m: any) => corruptMsgs.push(m));
+    const corruptReady = corruptMsgs.find(m => m.cmd === 'index_ready');
+    const corruptDone = corruptMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(corruptReady.metadataRowsSkipped, 2);
+    assert.strictEqual(corruptDone.totalRows, 71);
+    assert.deepStrictEqual(corruptReady.firstBlockRows[0], ['id', 'val']);
+    assert.deepStrictEqual(corruptReady.firstBlockRows[1], ['1', 'v1']);
+    const corruptLastBlock: any[] = [];
+    await fetchIndexedBlock({ readId: 520, blockIndex: corruptDone.indexedBlocks - 1 }, (m: any) => corruptLastBlock.push(m));
+    assert.deepStrictEqual(corruptLastBlock[0].rows[corruptLastBlock[0].rows.length - 1], ['70', 'v70']);
+
+    // 4. Remote Stream with tiny 48-byte TCP chunks splitting right inside metadata preamble
+    const remoteCsv = [
+      'Remote Report - Acme, Inc.',
+      'Generated: 2026-04-01',
+      'Currency: EUR',
+      '',
+      'Date;Item;Price',
+      '2026-04-01;Widget;19,99',
+      '2026-04-02;Gadget;29,50',
+    ].join('\n') + '\n';
+    const remoteBytes = encUtf8.encode(remoteCsv);
+    const tinyChunkFetch = async (url: string, init?: RequestInit) => {
+      if (init?.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: { 'Content-Length': String(remoteBytes.byteLength), 'Content-Type': 'text/csv' },
+        });
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let off = 0; off < remoteBytes.byteLength; off += 48) {
+            controller.enqueue(remoteBytes.subarray(off, Math.min(remoteBytes.byteLength, off + 48)));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/csv' } });
+    };
+
+    const remoteMsgs: any[] = [];
+    await loadRemoteCsv(
+      { readId: 530, url: 'https://example.com/report.csv', editMaxFileSize: 10, skipMetadataHeaders: true },
+      (m: any) => remoteMsgs.push(m),
+      tinyChunkFetch as any
+    );
+    const remoteChunk = remoteMsgs.find(m => m.cmd === 'chunk_loaded');
+    assert.ok(remoteChunk, 'Remote stream must emit chunk_loaded');
+    assert.strictEqual(remoteChunk.sep, ';', 'Tiny-chunk remote stream must detect ; after buffering preamble');
+    assert.strictEqual(remoteChunk.metadataRowsSkipped, 4);
+    assert.deepStrictEqual(remoteChunk.chunk, [
+      ['Date', 'Item', 'Price'],
+      ['2026-04-01', 'Widget', '19,99'],
+      ['2026-04-02', 'Gadget', '29,50'],
+    ]);
+
+    // 5. Remote O(1) HTTP Range Preview with metadata preamble on Slice 0
+    const largeRemoteBytes = encUtf8.encode(largeCsv);
+    const rangeFetch = async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'Content-Length': String(largeRemoteBytes.byteLength),
+            'Accept-Ranges': 'bytes',
+            'Content-Type': 'text/csv',
+          },
+        });
+      }
+      const rangeHeader = (init?.headers as Record<string, string>)?.Range || '';
+      const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+      const start = match ? Number(match[1]) : 0;
+      const end = match ? Math.min(largeRemoteBytes.byteLength - 1, Number(match[2])) : largeRemoteBytes.byteLength - 1;
+      return new Response(largeRemoteBytes.subarray(start, end + 1), {
+        status: 206,
+        headers: {
+          'Content-Range': `bytes ${start}-${end}/${largeRemoteBytes.byteLength}`,
+          'Content-Type': 'text/csv',
+        },
+      });
+    };
+
+    const rangeMsgs: any[] = [];
+    await loadRemoteCsv(
+      {
+        readId: 531,
+        url: 'https://example.com/large_report.csv',
+        editMaxFileSize: 0.001,
+        previewChunks: 2,
+        previewRows: 4,
+        skipMetadataHeaders: true,
+      },
+      (m: any) => rangeMsgs.push(m),
+      rangeFetch as any
+    );
+    const rangeFirst = rangeMsgs.find(m => m.cmd === 'chunk_loaded' && m.isFirstChunk);
+    const rangeLast = rangeMsgs.find(m => m.cmd === 'chunk_loaded' && m.isComplete);
+    assert.ok(rangeFirst && rangeLast);
+    assert.strictEqual(rangeFirst.sep, ';');
+    assert.strictEqual(rangeFirst.metadataRowsSkipped, 3);
+    assert.deepStrictEqual(rangeFirst.chunk[0], ['id', 'city', 'amount']);
+    assert.deepStrictEqual(rangeLast.chunk[rangeLast.chunk.length - 1], ['120', 'Paris_120', '1200,50']);
+  });
+
   return { passed, failed };
 }
 

@@ -11,6 +11,7 @@ import {
   normalizeCommentChar,
   normalizePreserveQuotedEmptyMode,
   parseSepDirectiveLine,
+  detectMetadataHeaderPrefix,
   detectQuotedEmptyStrings,
 } from '../core/Csv.ts';
 import { PREVIEW_GAP_CELL } from '../core/Dataframe.ts';
@@ -482,8 +483,10 @@ function createStreamAssembler(data, postFn) {
   const { readId, encodingOverride = null, delimiterOverride = null } = data;
   const hasExplicitDelimiter = Boolean(delimiterOverride);
   const quoteChar = data.quoteChar !== undefined ? normalizeQuoteChar(data.quoteChar) : '"';
+  const escapeMode = normalizeEscapeMode(data.escapeMode);
   const commentChar = normalizeCommentChar(data.commentChar);
   const parseSepDirective = Boolean(data.parseSepDirective);
+  const skipMetadataHeaders = Boolean(data.skipMetadataHeaders);
   const preserveMode = normalizePreserveQuotedEmptyMode(data.preserveQuotedEmptyMode ?? data.preserveQuotedEmpty);
   const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
   let sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : ',';
@@ -491,6 +494,9 @@ function createStreamAssembler(data, postFn) {
   let preserveQuotedEmpty = preserveMode === 'on';
   let preserveResolved = preserveMode !== 'auto';
   let firstTextChecked = false;
+  let preambleBuf = '';
+  let preambleLines = 0;
+  let metadataRowsSkipped = 0;
   let eol = null;
   let eolDetected = false;
   let parser = null;
@@ -534,6 +540,7 @@ function createStreamAssembler(data, postFn) {
       hasBom: decoder.hasBom,
       eol,
       preserveQuotedEmpty,
+      ...(isFirst && metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
       rowCount: totalRowsEmitted,
       ...(extra || {}),
     };
@@ -543,10 +550,24 @@ function createStreamAssembler(data, postFn) {
 
   const feed = (bytes, isFinal) => {
     let rawText = decoder.decode(bytes, isFinal);
-    if (rawText.length > 0) {
-      if (!firstTextChecked) {
+    if (!firstTextChecked) {
+      if (skipMetadataHeaders) {
+        if (rawText.length > 0) {
+          preambleBuf += rawText;
+          for (let k = 0; k < rawText.length; k++) {
+            const c = rawText.charCodeAt(k);
+            if (c === 10 || (c === 13 && rawText.charCodeAt(k + 1) !== 10)) preambleLines++;
+          }
+        }
+        if (!isFinal && preambleBuf.length < 16384 && preambleLines < 20) {
+          return;
+        }
+        rawText = preambleBuf;
+        preambleBuf = '';
+      }
+      if (rawText.length > 0 || isFinal) {
         firstTextChecked = true;
-        if (parseSepDirective) {
+        if (parseSepDirective && rawText.length > 0) {
           const dir = parseSepDirectiveLine(rawText);
           if (dir) {
             if (!hasExplicitDelimiter) {
@@ -556,24 +577,40 @@ function createStreamAssembler(data, postFn) {
             rawText = rawText.slice(dir.bodyStart);
           }
         }
-      }
-      if (rawText.length > 0) {
-        if (!sepDetected) {
-          sep = SeparatorDetector.detect(rawText, undefined, quoteChar, commentChar);
-          sepDetected = true;
-          if (parser) parser = createParser();
-        }
-        if (!preserveResolved) {
-          preserveQuotedEmpty = detectQuotedEmptyStrings(rawText, sep, quoteChar);
-          preserveResolved = true;
-          if (parser) parser = createParser();
-        }
-        if (!eolDetected) {
-          const detectedEol = LineTerminatorDetector.detect(rawText, quoteChar, sep, commentChar);
-          if (detectedEol) {
-            eol = detectedEol;
-            eolDetected = true;
+        if (skipMetadataHeaders && rawText.length > 0) {
+          const meta = detectMetadataHeaderPrefix(rawText, {
+            delimiter: sepDetected ? sep : null,
+            quoteChar,
+            escapeMode,
+            commentChar,
+          });
+          if (meta.skippedRows > 0) {
+            metadataRowsSkipped = meta.skippedRows;
+            rawText = rawText.slice(meta.bodyStart);
           }
+          if (!sepDetected && meta.detectedDelimiter) {
+            sep = meta.detectedDelimiter;
+            sepDetected = true;
+          }
+        }
+      }
+    }
+    if (rawText.length > 0) {
+      if (!sepDetected) {
+        sep = SeparatorDetector.detect(rawText, undefined, quoteChar, commentChar);
+        sepDetected = true;
+        if (parser) parser = createParser();
+      }
+      if (!preserveResolved) {
+        preserveQuotedEmpty = detectQuotedEmptyStrings(rawText, sep, quoteChar);
+        preserveResolved = true;
+        if (parser) parser = createParser();
+      }
+      if (!eolDetected) {
+        const detectedEol = LineTerminatorDetector.detect(rawText, quoteChar, sep, commentChar);
+        if (detectedEol) {
+          eol = detectedEol;
+          eolDetected = true;
         }
       }
     }
@@ -623,6 +660,10 @@ function createStreamAssembler(data, postFn) {
     get firstChunkEmitted() { return firstChunkEmitted; },
     feed,
     forceFlushParser() {
+      if (!firstTextChecked && preambleBuf.length > 0) {
+        feed(new Uint8Array(0), true);
+        return;
+      }
       if (!parser) return;
       const forced = parser.parseChunk('', true);
       for (let r = 0; r < forced.length; r++) pendingRows.push(forced[r]);
@@ -668,11 +709,27 @@ function decodeSampleSlice(bytes, startOffset, endOffset, fileSize, decoder, sep
   const quoteChar = parserData.quoteChar !== undefined ? normalizeQuoteChar(parserData.quoteChar) : '"';
   const commentChar = normalizeCommentChar(parserData.commentChar);
   let resolvedSep = sep;
+  let metadataRowsSkipped = 0;
   if (startOffset === 0 && parserData.parseSepDirective && text) {
     const dir = parseSepDirectiveLine(text);
     if (dir) {
       if (resolvedSep === null || resolvedSep === undefined) resolvedSep = dir.delimiter;
       text = text.slice(dir.bodyStart);
+    }
+  }
+  if (startOffset === 0 && parserData.skipMetadataHeaders && text) {
+    const meta = detectMetadataHeaderPrefix(text, {
+      delimiter: resolvedSep,
+      quoteChar,
+      escapeMode: normalizeEscapeMode(parserData.escapeMode),
+      commentChar,
+    });
+    if (meta.skippedRows > 0) {
+      metadataRowsSkipped = meta.skippedRows;
+      text = text.slice(meta.bodyStart);
+    }
+    if ((resolvedSep === null || resolvedSep === undefined) && meta.detectedDelimiter) {
+      resolvedSep = meta.detectedDelimiter;
     }
   }
   resolvedSep = resolvedSep ?? (text ? SeparatorDetector.detect(text, undefined, quoteChar, commentChar) : ',');
@@ -681,12 +738,12 @@ function decodeSampleSlice(bytes, startOffset, endOffset, fileSize, decoder, sep
     ? detectQuotedEmptyStrings(text, resolvedSep, quoteChar)
     : (preserveMode === 'on');
   const eol = text ? LineTerminatorDetector.detect(text, quoteChar, resolvedSep, commentChar) : null;
-  if (!text) return { sep: resolvedSep, eol, preserveQuotedEmpty, matrix: [] };
+  if (!text) return { sep: resolvedSep, eol, preserveQuotedEmpty, metadataRowsSkipped, matrix: [] };
   const parserOpts = buildParserOpts(resolvedSep, decoder.encoding, { ...parserData, quoteChar, commentChar, preserveQuotedEmpty });
   const matrix = startOffset > 0
     ? parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, rowsPerChunk)
     : new CsvParser(parserOpts).parseChunk(text, true);
-  return { sep: resolvedSep, eol, preserveQuotedEmpty, matrix };
+  return { sep: resolvedSep, eol, preserveQuotedEmpty, metadataRowsSkipped, matrix };
 }
 
 function trimSampleChunk(matrix, iteration, totalChunks, rowsPerChunk, fallbackCols = 1) {
@@ -746,6 +803,7 @@ async function runSampledPreview(opts) {
   let sep = explicitSep ?? ',';
   let eol = null;
   let resolvedPreserveEmpty = normalizePreserveQuotedEmptyMode(data.preserveQuotedEmptyMode ?? data.preserveQuotedEmpty) === 'on';
+  let metadataRowsSkipped = 0;
   let expectedCols = 1;
   let totalRowsEmitted = 0;
 
@@ -773,6 +831,7 @@ async function runSampledPreview(opts) {
       isFirstChunk: isFirst, isComplete: chunkId === totalChunks, viewOnly: true,
       sep, encoding, hasBom: encoding === 'utf-8' ? decoder.hasBom : false, eol,
       preserveQuotedEmpty: resolvedPreserveEmpty,
+      ...(isFirst && metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
       rowCount: trackRowCount ? totalRowsEmitted : 0,
       sampledChunks: chunkId, totalChunks, dividerCount: isFirst ? 0 : 1,
       ...(buildExtra ? buildExtra() : null),
@@ -784,6 +843,7 @@ async function runSampledPreview(opts) {
 
   ({ sep, eol } = first.parsed);
   resolvedPreserveEmpty = Boolean(first.parsed.preserveQuotedEmpty);
+  metadataRowsSkipped = Number(first.parsed.metadataRowsSkipped) || 0;
   expectedCols = computeExpectedColCount(first.parsed.matrix);
   const firstRows = trimSampleChunk(first.parsed.matrix, 1, totalChunks, rowsPerChunk);
   const headerColCount = firstRows[0]?.length || 1;
@@ -1511,6 +1571,81 @@ function parseIndexedRangeBytes(bytes, session) {
   return new CsvParser(buildParserOpts(session.sep, session.encoding, session)).parseChunk(text, true);
 }
 
+function advanceByteOffsetByRecords(bytes, startByte, recordCount, encoding, quoteChar, escapeMode, sep) {
+  if (recordCount <= 0 || startByte >= bytes.byteLength) return startByte;
+  const isUtf16 = encoding === 'utf-16le' || encoding === 'utf-16be';
+  const isLE = encoding === 'utf-16le';
+  const unitSize = isUtf16 ? 2 : 1;
+  const quoteCode = quoteChar ? quoteChar.charCodeAt(0) : -1;
+  const sepCode = sep ? sep.charCodeAt(0) : 0x2C;
+  const isBackslash = escapeMode === 'backslash' || escapeMode === 'backslash_c';
+  const len = bytes.byteLength;
+  let inQuotes = false;
+  let atFieldStart = true;
+  let escaped = false;
+  let pendingCR = false;
+  let pendingEscapedCR = false;
+  let rowsDone = 0;
+
+  for (let i = startByte; i + unitSize <= len; i += unitSize) {
+    const code = isUtf16
+      ? (isLE ? (bytes[i] | (bytes[i + 1] << 8)) : ((bytes[i] << 8) | bytes[i + 1]))
+      : bytes[i];
+    if (pendingCR) {
+      pendingCR = false;
+      if (code === 0x0A) {
+        if (rowsDone >= recordCount) return i + unitSize;
+        continue;
+      }
+      if (rowsDone >= recordCount) return i;
+    }
+    if (pendingEscapedCR) {
+      pendingEscapedCR = false;
+      if (code === 0x0A) continue;
+    }
+    if (inQuotes) {
+      if (escaped) { escaped = false; continue; }
+      if (isBackslash && code === 0x5C) { escaped = true; continue; }
+      if (code === quoteCode) {
+        const nextPos = i + unitSize;
+        if (nextPos + unitSize <= len) {
+          const nextCode = isUtf16
+            ? (isLE ? (bytes[nextPos] | (bytes[nextPos + 1] << 8)) : ((bytes[nextPos] << 8) | bytes[nextPos + 1]))
+            : bytes[nextPos];
+          if (nextCode === quoteCode) { i += unitSize; continue; }
+        }
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      if (code === 0x0D) pendingEscapedCR = true;
+      continue;
+    }
+    if (isBackslash && code === 0x5C) {
+      escaped = true;
+      atFieldStart = false;
+    } else if (quoteCode >= 0 && code === quoteCode && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+    } else if (code === sepCode) {
+      atFieldStart = true;
+    } else if (code === 0x0A || code === 0x0D) {
+      rowsDone++;
+      atFieldStart = true;
+      if (code === 0x0D) {
+        pendingCR = true;
+      } else if (rowsDone >= recordCount) {
+        return i + unitSize;
+      }
+    } else {
+      atFieldStart = false;
+    }
+  }
+  return len;
+}
+
 async function indexLocalCsv(data, postFn = postWorkerMessage) {
   abortCsvRead();
   const runToken = activeRunToken;
@@ -1523,6 +1658,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     nullToken: rawNullToken = '',
     commentChar: rawCommentChar = '',
     parseSepDirective = false,
+    skipMetadataHeaders = false,
     encodingOverride = null, delimiterOverride = null,
   } = data || {};
   const escapeMode = normalizeEscapeMode(rawEscapeMode);
@@ -1573,9 +1709,37 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     }
   }
 
+  let metadataRowsSkipped = 0;
+  let sepFromMeta = null;
+  if (skipMetadataHeaders && sampleBody) {
+    const explicitOrDirSep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : sepFromDirective;
+    const meta = detectMetadataHeaderPrefix(sampleBody, {
+      delimiter: explicitOrDirSep,
+      quoteChar,
+      escapeMode,
+      commentChar,
+    });
+    if (meta.skippedRows > 0) {
+      metadataRowsSkipped = meta.skippedRows;
+      const bodyBomOff = sampleBody.charCodeAt(0) === 0xFEFF ? 1 : 0;
+      const skippedStr = sampleBody.slice(bodyBomOff, meta.bodyStart);
+      const encRes = TextCodec.encode(skippedStr, encoding, false);
+      if (!encRes.fallbackUsed && !skippedStr.includes('\uFFFD')) {
+        contentStartByte += encRes.bytes.byteLength;
+      } else {
+        const byteSep = explicitOrDirSep ?? meta.detectedDelimiter ?? ',';
+        contentStartByte = advanceByteOffsetByRecords(firstBytes, contentStartByte, metadataRowsSkipped, encoding, quoteChar, escapeMode, byteSep);
+      }
+      sampleBody = sampleBody.slice(meta.bodyStart);
+    }
+    if (!explicitOrDirSep && meta.detectedDelimiter) {
+      sepFromMeta = meta.detectedDelimiter;
+    }
+  }
+
   sep = hasExplicitDelimiter
     ? normalizeDelimiter(delimiterOverride)
-    : (sepFromDirective ?? SeparatorDetector.detect(sampleBody, undefined, quoteChar, commentChar));
+    : (sepFromDirective ?? sepFromMeta ?? SeparatorDetector.detect(sampleBody, undefined, quoteChar, commentChar));
   const eol = LineTerminatorDetector.detect(sampleBody, quoteChar, sep, commentChar);
   const preserveQuotedEmpty = preserveMode === 'auto'
     ? detectQuotedEmptyStrings(sampleBody, sep, quoteChar)
@@ -1984,6 +2148,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         hasBom: session.hasBom,
         eol,
         preserveQuotedEmpty: session.preserveQuotedEmpty,
+        ...(metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
         stride,
         firstBlockRows,
         totalRows: Math.max(totalRows, firstBlockRows.length),
@@ -2024,6 +2189,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     hasBom: session.hasBom,
     eol,
     preserveQuotedEmpty: session.preserveQuotedEmpty,
+    ...(metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
   });
 }
 

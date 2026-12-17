@@ -83,6 +83,7 @@ export const dom = {};
  * @property {boolean} trim
  * @property {boolean} trimUnquoted
  * @property {boolean} parseSepDirective
+ * @property {boolean} skipMetadataHeaders
  * @property {number} editMaxFileSize
  * @property {number} previewChunks
  * @property {number} previewRows
@@ -267,6 +268,7 @@ Setting.list = [
   { key: 'trim', defaultValue: false, name: 'Remove empty rows and columns on open' },
   { key: 'trimUnquoted', defaultValue: false, name: 'Trim unquoted whitespace on parse' },
   { key: 'parseSepDirective', defaultValue: false, name: 'Parse Excel sep= delimiter directive (line 1)', onChange: refreshFileInfo },
+  { key: 'skipMetadataHeaders', defaultValue: false, name: 'Remove metadata header rows on open', onChange: refreshFileInfo },
 
   { title: 'Large Files' },
   { key: 'editMaxFileSize', defaultValue: 10, name: 'Max editable file size (MB)', min: 1, max: Infinity, stepMode: 'pow2' },

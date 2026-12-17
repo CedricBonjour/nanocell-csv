@@ -71,6 +71,7 @@ const SESSION_DEFAULTS = Object.freeze({
   _recentEntryId: null,
   _isSampleLoad: false,
   _pendingDialectKeep: null,
+  _metadataConfirmed: false,
   ...READ_RESET_DEFAULTS,
 });
 
@@ -110,6 +111,7 @@ export class CsvHandle {
       nullToken: normalizeNullToken(settings.nullToken),
       commentChar: normalizeCommentChar(settings.commentChar),
       parseSepDirective: Boolean(settings.parseSepDirective),
+      skipMetadataHeaders: Boolean(settings.skipMetadataHeaders),
       preserveQuotedEmpty: normalizePreserveQuotedEmptyMode(settings.preserveQuotedEmpty) === 'on',
       hasHeader: false,
       lineTerminator: normalizeLineTerminator(settings.lineTerminator || 'CRLF'),
@@ -134,6 +136,7 @@ export class CsvHandle {
     this._launchingHandle = null;
     this._pendingRemote = null;
     this._pendingProgressText = null;
+    this._metadataPrompt = null;
     this._recentStore = options.recentStore !== undefined ? options.recentStore : recentFilesStore;
     const ownWorker = options.worker === undefined && typeof Worker !== 'undefined';
     this.worker = options.worker !== undefined
@@ -267,6 +270,9 @@ export class CsvHandle {
       parseSepDirective: overrides?.parseSepDirective !== undefined
         ? Boolean(overrides.parseSepDirective)
         : (kept?.parseSepDirective ?? defaults.parseSepDirective),
+      skipMetadataHeaders: overrides?.skipMetadataHeaders !== undefined
+        ? Boolean(overrides.skipMetadataHeaders)
+        : (kept?.skipMetadataHeaders ?? defaults.skipMetadataHeaders),
       preserveQuotedEmpty: overrides?.preserveQuotedEmpty ?? kept?.preserveQuotedEmpty ?? defaults.preserveQuotedEmpty,
       trailingNewline: kept?.trailingNewline ?? defaults.trailingNewline,
       allowNewlinesOnSave: kept?.allowNewlinesOnSave ?? defaults.allowNewlinesOnSave,
@@ -402,6 +408,7 @@ export class CsvHandle {
     const nullToken = normalizeNullToken(next.nullToken);
     const commentChar = normalizeCommentChar(next.commentChar);
     const parseSepDirective = Boolean(next.parseSepDirective);
+    const skipMetadataHeaders = Boolean(next.skipMetadataHeaders);
     const preserveQuotedEmpty = Boolean(next.preserveQuotedEmpty);
     const lineTerminator = normalizeLineTerminator(next.lineTerminator || 'CRLF');
     const trailingNewline = Boolean(next.trailingNewline);
@@ -419,6 +426,7 @@ export class CsvHandle {
       nullToken,
       commentChar,
       parseSepDirective,
+      skipMetadataHeaders,
       preserveQuotedEmpty,
       hasHeader,
       lineTerminator,
@@ -462,6 +470,7 @@ export class CsvHandle {
         kept.nullToken !== undefined ||
         kept.commentChar !== undefined ||
         kept.parseSepDirective !== undefined ||
+        kept.skipMetadataHeaders !== undefined ||
         kept.preserveQuotedEmpty !== undefined ||
         kept.lineTerminator !== undefined ||
         kept.trailingNewline !== undefined ||
@@ -484,6 +493,7 @@ export class CsvHandle {
       nullToken: kept?.nullToken ?? this.dialect?.nullToken ?? defaults.nullToken,
       commentChar: kept?.commentChar ?? this.dialect?.commentChar ?? defaults.commentChar,
       parseSepDirective: kept?.parseSepDirective ?? this.dialect?.parseSepDirective ?? defaults.parseSepDirective,
+      skipMetadataHeaders: kept?.skipMetadataHeaders ?? this.dialect?.skipMetadataHeaders ?? defaults.skipMetadataHeaders,
       preserveQuotedEmpty: resolvedPreserveEmpty,
       hasHeader,
       lineTerminator: kept?.lineTerminator ?? data.eol ?? defaults.lineTerminator,
@@ -544,6 +554,7 @@ export class CsvHandle {
         (patch.nullToken !== undefined && normalizeNullToken(merged.nullToken) !== current.nullToken) ||
         (patch.commentChar !== undefined && normalizeCommentChar(merged.commentChar) !== current.commentChar) ||
         (patch.parseSepDirective !== undefined && Boolean(merged.parseSepDirective) !== current.parseSepDirective) ||
+        (patch.skipMetadataHeaders !== undefined && Boolean(merged.skipMetadataHeaders) !== current.skipMetadataHeaders) ||
         (patch.preserveQuotedEmpty !== undefined && Boolean(merged.preserveQuotedEmpty) && !current.preserveQuotedEmpty)
       )
     ) {
@@ -571,6 +582,7 @@ export class CsvHandle {
         next.nullToken !== current.nullToken ||
         next.commentChar !== current.commentChar ||
         next.parseSepDirective !== current.parseSepDirective ||
+        next.skipMetadataHeaders !== current.skipMetadataHeaders ||
         (next.preserveQuotedEmpty && !current.preserveQuotedEmpty)
       )
     ) {
@@ -674,6 +686,7 @@ export class CsvHandle {
       this._cleanRemoteQueryParam();
       this._recentEntryId = null;
       this._isSampleLoad = Boolean(isSample);
+      this._metadataConfirmed = false;
       this.handle = handle;
       this.file = file;
       if (this.doc) this.doc.title = file.name || 'csv';
@@ -967,6 +980,9 @@ export class CsvHandle {
       if (!isComplete && this.remoteUrl) {
         this._recordActiveRecent({ isPartial: true, cols: df.width, rows: null });
       }
+      if (data.metadataRowsSkipped > 0 && !this._metadataConfirmed) {
+        this._promptMetadataHeaderRemoval(data.metadataRowsSkipped);
+      }
     } else {
       if ((data.encoding && data.encoding !== this.dialect.encoding) || (data.eol && !this._eolSeen)) {
         if (data.eol) this._eolSeen = true;
@@ -1087,6 +1103,45 @@ export class CsvHandle {
       cols: data.colCount ?? df.width,
       rows: data.isComplete ? (data.totalRows ?? df.height) : null,
     });
+    if (data.metadataRowsSkipped > 0 && !this._metadataConfirmed) {
+      this._promptMetadataHeaderRemoval(data.metadataRowsSkipped);
+    }
+  }
+
+  _dismissMetadataPrompt() {
+    if (!this._metadataPrompt) return;
+    const prompt = this._metadataPrompt;
+    this._metadataPrompt = null;
+    prompt.dismiss?.();
+  }
+
+  _promptMetadataHeaderRemoval(count) {
+    const n = Number(count) || 0;
+    if (n <= 0 || !this.hasFile) return;
+    this._dismissMetadataPrompt();
+    const promptReadId = this.readId;
+    const msg = `Removed ${n} metadata header ${n === 1 ? 'row' : 'rows'}. Confirm to keep, or cancel to restore.`;
+    const prompt = new Notification(msg, {
+      mode: 'choice',
+      type: 'info',
+      title: 'Metadata Header Rows',
+      okText: 'Confirm',
+      cancelText: 'Cancel',
+      defaultFocus: 'ok',
+      onConfirm: () => {
+        if (this._metadataPrompt === prompt) this._metadataPrompt = null;
+        if (this.readId === promptReadId) this._metadataConfirmed = true;
+      },
+      onCancel: () => {
+        if (this._metadataPrompt === prompt) this._metadataPrompt = null;
+        if (this.readId !== promptReadId || !this.hasFile) return;
+        this.reparse({
+          skipMetadataHeaders: false,
+          ...(this._dialectModified ? {} : { encoding: null, delimiter: null }),
+        });
+      },
+    }).show();
+    this._metadataPrompt = prompt;
   }
 
   _syncDetectedEncoding(encoding, hasBom) {
@@ -1163,6 +1218,7 @@ export class CsvHandle {
     if (this.worker && (this._pendingRemote || (this.readId > 0 && (!this.isReadComplete || this.isIndexedMode)))) {
       this.postToWorker('abort', {});
     }
+    this._dismissMetadataPrompt();
     this._pendingRemote = null;
     this._pendingProgressText = null;
     const currentReadId = (this.readId = this._nextReadId());
@@ -1192,6 +1248,7 @@ export class CsvHandle {
       nullToken: this.dialect.nullToken,
       commentChar: this.dialect.commentChar,
       parseSepDirective: this.dialect.parseSepDirective,
+      skipMetadataHeaders: this.dialect.skipMetadataHeaders,
       preserveQuotedEmpty: this.dialect.preserveQuotedEmpty,
       preserveQuotedEmptyMode,
       encodingOverride: overrides.encoding ?? null,
@@ -1209,6 +1266,7 @@ export class CsvHandle {
         nullToken: undefined,
         commentChar: undefined,
         parseSepDirective: undefined,
+        skipMetadataHeaders: undefined,
         preserveQuotedEmpty: undefined,
         keepExtra: null,
       };
@@ -1222,6 +1280,7 @@ export class CsvHandle {
       nullToken: this._dialectModified ? current.nullToken : undefined,
       commentChar: this._dialectModified ? current.commentChar : undefined,
       parseSepDirective: this._dialectModified ? current.parseSepDirective : undefined,
+      skipMetadataHeaders: this._dialectModified ? current.skipMetadataHeaders : undefined,
       preserveQuotedEmpty: this._dialectModified ? current.preserveQuotedEmpty : undefined,
       keepExtra: {
         ...(this._dialectModified ? {
@@ -1230,6 +1289,7 @@ export class CsvHandle {
           nullToken: current.nullToken,
           commentChar: current.commentChar,
           parseSepDirective: current.parseSepDirective,
+          skipMetadataHeaders: current.skipMetadataHeaders,
           preserveQuotedEmpty: current.preserveQuotedEmpty,
           lineTerminator: current.lineTerminator,
           trailingNewline: current.trailingNewline,
@@ -1344,6 +1404,7 @@ export class CsvHandle {
         nullToken: this.dialect.nullToken,
         commentChar: this.dialect.commentChar,
         parseSepDirective: this.dialect.parseSepDirective,
+        skipMetadataHeaders: this.dialect.skipMetadataHeaders,
         preserveQuotedEmpty: this.dialect.preserveQuotedEmpty,
         preserveQuotedEmptyMode,
         encodingOverride: overrides.encoding ?? null,
@@ -1356,6 +1417,7 @@ export class CsvHandle {
     if (this.worker && !this._pendingRemote && this.readId > 0 && !this.isReadComplete && !this.isIndexedMode) {
       this.postToWorker('abort', {});
     }
+    this._dismissMetadataPrompt();
     const currentReadId = this._nextReadId();
     const resolvedOriginal = originalUrl || (this.remoteMeta?.url === url ? this.remoteMeta.originalUrl : null) || url;
     const initialName = (this.remoteMeta?.url === url && this.remoteMeta.name) ? this.remoteMeta.name : deriveRemoteFileName(url);
@@ -1375,6 +1437,9 @@ export class CsvHandle {
     const parseSepDirective = overrides.parseSepDirective !== undefined
       ? Boolean(overrides.parseSepDirective)
       : (keepExtra?.parseSepDirective ?? defaults.parseSepDirective);
+    const skipMetadataHeaders = overrides.skipMetadataHeaders !== undefined
+      ? Boolean(overrides.skipMetadataHeaders)
+      : (keepExtra?.skipMetadataHeaders ?? defaults.skipMetadataHeaders);
     const preserveQuotedEmptyMode = this._resolvePreserveModeForRead(overrides, keepExtra);
     const preserveQuotedEmpty = preserveQuotedEmptyMode === 'on';
     this._pendingRemote = {
@@ -1389,6 +1454,7 @@ export class CsvHandle {
         nullToken,
         commentChar,
         parseSepDirective,
+        skipMetadataHeaders,
         preserveQuotedEmpty,
         keepExtra,
       },
@@ -1408,6 +1474,7 @@ export class CsvHandle {
       nullToken,
       commentChar,
       parseSepDirective,
+      skipMetadataHeaders,
       preserveQuotedEmpty,
       preserveQuotedEmptyMode,
       encodingOverride: overrides.encoding ?? null,
@@ -1499,6 +1566,7 @@ export class CsvHandle {
     const nullToken = useAuto ? undefined : (overrides.nullToken !== undefined ? normalizeNullToken(overrides.nullToken) : current.nullToken);
     const commentChar = useAuto ? undefined : (overrides.commentChar !== undefined ? normalizeCommentChar(overrides.commentChar) : current.commentChar);
     const parseSepDirective = useAuto ? undefined : (overrides.parseSepDirective !== undefined ? Boolean(overrides.parseSepDirective) : current.parseSepDirective);
+    const skipMetadataHeaders = useAuto ? undefined : (overrides.skipMetadataHeaders !== undefined ? Boolean(overrides.skipMetadataHeaders) : current.skipMetadataHeaders);
     const preserveQuotedEmpty = useAuto ? undefined : (overrides.preserveQuotedEmpty !== undefined ? Boolean(overrides.preserveQuotedEmpty) : current.preserveQuotedEmpty);
     const baseKeep = useAuto ? null : this._captureUserDialectOverrides().keepExtra;
     const hasExplicit = !useAuto && (
@@ -1507,6 +1575,7 @@ export class CsvHandle {
       overrides.nullToken !== undefined ||
       overrides.commentChar !== undefined ||
       overrides.parseSepDirective !== undefined ||
+      overrides.skipMetadataHeaders !== undefined ||
       overrides.preserveQuotedEmpty !== undefined
     );
     const keepExtra = useAuto ? null : (
@@ -1518,6 +1587,7 @@ export class CsvHandle {
             ...(overrides.nullToken !== undefined ? { nullToken } : {}),
             ...(overrides.commentChar !== undefined ? { commentChar } : {}),
             ...(overrides.parseSepDirective !== undefined ? { parseSepDirective } : {}),
+            ...(overrides.skipMetadataHeaders !== undefined ? { skipMetadataHeaders } : {}),
             ...(overrides.preserveQuotedEmpty !== undefined ? { preserveQuotedEmpty } : {}),
           }
         : null
@@ -1530,10 +1600,12 @@ export class CsvHandle {
       ...(nullToken !== undefined ? { nullToken } : {}),
       ...(commentChar !== undefined ? { commentChar } : {}),
       ...(parseSepDirective !== undefined ? { parseSepDirective } : {}),
+      ...(skipMetadataHeaders !== undefined ? { skipMetadataHeaders } : {}),
       ...(preserveQuotedEmpty !== undefined ? { preserveQuotedEmpty } : {}),
     };
 
     return this.confirmIfUnsaved(async () => {
+      this._metadataConfirmed = false;
       if (this.handle !== null || this.file !== null) {
         const mode = preservedMode === 'indexed' ? 'indexed' : (this.remoteUrl ? 'full' : preservedMode);
         await this._reopenLocal({
@@ -1982,6 +2054,7 @@ export class CsvHandle {
     if (!Array.isArray(rows) || rows.length === 0) return false;
     const sheet = getSheet();
     if (!sheet) return false;
+    this._dismissMetadataPrompt();
     this._pendingRemote = null;
     this._pendingProgressText = null;
     Object.assign(this, SESSION_DEFAULTS, {

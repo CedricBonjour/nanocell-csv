@@ -124,6 +124,12 @@ const ACTION_HANDLERS = {
     h.updateDialect({ parseSepDirective: next });
     Notification.quick(`Excel sep= Directive: ${next ? 'On' : 'Off'}`);
   },
+  toggleSkipMetadataHeaders: () => {
+    const h = getCsvHandle();
+    const next = !h.getEditableDialect().skipMetadataHeaders;
+    h.updateDialect({ skipMetadataHeaders: next });
+    Notification.quick(`Remove Metadata Header Rows: ${next ? 'On' : 'Off'}`);
+  },
   toggleTrailingNewline: () => {
     const h = getCsvHandle();
     const next = !h.getEditableDialect().trailingNewline;

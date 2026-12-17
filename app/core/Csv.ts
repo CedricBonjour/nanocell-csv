@@ -5,7 +5,7 @@
  * ZERO browser/DOM imports.
  */
 
-import { type CellValue, normalizeCellValue, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.ts';
+import { type CellValue, normalizeCellValue, displayCellValue, detectHasHeader, QUOTED_EMPTY_CELL } from './Dataframe.ts';
 import {
   ENCODING_OPTIONS,
   DELIMITER_META,
@@ -19,6 +19,12 @@ import {
   type CommentChar,
   type PreserveQuotedEmptyMode,
   escapeHtml,
+  isNumeric,
+  isIsoDate,
+  isUrl,
+  WORD_BOOL_TOKENS,
+  CURRENCY_SYMBOL_ALT,
+  CURRENCY_ALPHA_ALT,
   MONO_FONT_STACK,
 } from './catalog.ts';
 
@@ -36,6 +42,7 @@ export interface CsvDialect {
   readonly commentChar?: string;
   readonly nullToken?: string;
   readonly parseSepDirective?: boolean;
+  readonly skipMetadataHeaders?: boolean;
   readonly encoding?: string;
   readonly hasBom?: boolean;
   readonly preserveQuotedEmpty?: boolean;
@@ -55,6 +62,7 @@ export const DEFAULT_CSV_DIALECT: CsvDialect = {
   commentChar: '',
   nullToken: '',
   parseSepDirective: false,
+  skipMetadataHeaders: false,
   hasBom: false,
   preserveQuotedEmpty: false
 };
@@ -158,6 +166,519 @@ export function parseSepDirectiveLine(text: string): { readonly delimiter: strin
     return { delimiter: sep, bodyStart: text[afterSep + 1] === '\n' ? afterSep + 2 : afterSep + 1 };
   }
   return null;
+}
+
+export interface MetadataHeaderOptions {
+  readonly delimiter?: string | null;
+  readonly quoteChar?: string;
+  readonly escapeMode?: EscapeMode;
+  readonly commentChar?: string;
+  readonly maxPreambleRows?: number;
+}
+
+export interface MetadataHeaderResult {
+  readonly bodyStart: number;
+  readonly skippedRows: number;
+  readonly detectedDelimiter?: string;
+}
+
+interface ScannedMetaRecord {
+  readonly start: number;
+  readonly end: number;
+  readonly cells: string[];
+  readonly rawCols: number;
+  readonly nonEmpty: number;
+  readonly lastNonEmptyCol: number;
+  readonly firstTrimmed: string;
+  readonly isQuotedCell0: boolean;
+  readonly hasEol: boolean;
+}
+
+const META_MAX_SCAN_CHARS = 32768;
+const META_MAX_CELLS_CAPTURED = 64;
+const META_EXCEL_ERROR_TOKENS = new Set([
+  '#n/a', '#value!', '#ref!', '#div/0!', '#name?', '#num!', '#null!',
+]);
+const META_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}.*)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/;
+const META_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
+const META_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const META_LOCALE_NUM_RE = new RegExp(
+  `^(?:[+-]?\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|%|(?:${CURRENCY_ALPHA_ALT}))|\\(\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))?\\s*[\\d.,'\\s]+\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
+  'i'
+);
+
+type MetaCellKind = 'empty' | 'date' | 'special' | 'number' | 'bool' | 'text';
+
+function classifyMetaCell(raw: string | undefined): MetaCellKind {
+  const s = (raw ?? '').trim();
+  if (!s) return 'empty';
+  if (isIsoDate(s) || META_DATE_RE.test(s)) return 'date';
+  if (isUrl(s) || META_EMAIL_RE.test(s) || META_UUID_RE.test(s)) return 'special';
+  if (isNumeric(s) || (/\d/.test(s) && META_LOCALE_NUM_RE.test(s))) return 'number';
+  if (WORD_BOOL_TOKENS.has(s.toLowerCase())) return 'bool';
+  return 'text';
+}
+
+function scanLeadingRecords(
+  sample: string,
+  baseOffset: number,
+  sep: string,
+  quote: string,
+  escapeMode: EscapeMode,
+  maxRecords: number
+): ScannedMetaRecord[] {
+  const limit = Math.min(sample.length, baseOffset + META_MAX_SCAN_CHARS);
+  const hasQuote = quote.length > 0;
+  const isBackslash = escapeMode === 'backslash' || escapeMode === 'backslash_c';
+  const isCEscape = escapeMode === 'backslash_c';
+  const records: ScannedMetaRecord[] = [];
+  let i = baseOffset;
+
+  while (i < limit && records.length < maxRecords) {
+    const start = i;
+    const cells: string[] = [];
+    let rawCols = 0;
+    let nonEmpty = 0;
+    let lastNonEmptyCol = -1;
+    let isQuotedCell0 = false;
+    let curCell = '';
+    let inQuotes = false;
+    let atFieldStart = true;
+    let cellQuoted = false;
+    let hasEol = false;
+
+    const pushField = () => {
+      const colIdx = rawCols++;
+      if (colIdx === 0) isQuotedCell0 = cellQuoted;
+      if (curCell.trim().length > 0) {
+        nonEmpty++;
+        lastNonEmptyCol = colIdx;
+      }
+      if (cells.length < META_MAX_CELLS_CAPTURED) cells.push(curCell);
+      curCell = '';
+      atFieldStart = true;
+      cellQuoted = false;
+    };
+
+    while (i < limit) {
+      const ch = sample[i];
+      if (inQuotes) {
+        if (isBackslash && ch === '\\' && i + 1 < limit) {
+          const next = sample[i + 1];
+          if (next === quote || next === '\\') {
+            if (curCell.length < 256) curCell += next;
+            i += 2;
+            continue;
+          }
+          if (next === '\r' || next === '\n') {
+            const step = (next === '\r' && i + 2 < limit && sample[i + 2] === '\n') ? 3 : 2;
+            if (curCell.length < 256) curCell += step === 3 ? '\r\n' : next;
+            i += step;
+            continue;
+          }
+          if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+            if (curCell.length < 256) curCell += unescapeCChar(next);
+            i += 2;
+            continue;
+          }
+        }
+        if (ch === quote) {
+          if (i + 1 < limit && sample[i + 1] === quote) {
+            if (curCell.length < 256) curCell += quote;
+            i += 2;
+          } else {
+            inQuotes = false;
+            i++;
+          }
+        } else {
+          if (curCell.length < 256) curCell += ch;
+          i++;
+        }
+      } else if (isBackslash && ch === '\\' && i + 1 < limit) {
+        atFieldStart = false;
+        const next = sample[i + 1];
+        if (next === sep || (hasQuote && next === quote) || next === '\\') {
+          if (curCell.length < 256) curCell += next;
+          i += 2;
+        } else if (next === '\r' || next === '\n') {
+          const step = (next === '\r' && i + 2 < limit && sample[i + 2] === '\n') ? 3 : 2;
+          if (curCell.length < 256) curCell += step === 3 ? '\r\n' : next;
+          i += step;
+        } else if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+          if (curCell.length < 256) curCell += unescapeCChar(next);
+          i += 2;
+        } else {
+          if (curCell.length < 256) curCell += ch;
+          i++;
+        }
+      } else if (hasQuote && ch === quote && atFieldStart) {
+        inQuotes = true;
+        cellQuoted = true;
+        atFieldStart = false;
+        i++;
+      } else if (ch === sep) {
+        pushField();
+        i++;
+      } else if (ch === '\r' || ch === '\n') {
+        hasEol = true;
+        i += (ch === '\r' && i + 1 < limit && sample[i + 1] === '\n') ? 2 : 1;
+        break;
+      } else {
+        atFieldStart = false;
+        if (curCell.length < 256) curCell += ch;
+        i++;
+      }
+    }
+
+    pushField();
+    records.push({
+      start,
+      end: i,
+      cells,
+      rawCols,
+      nonEmpty,
+      lastNonEmptyCol,
+      firstTrimmed: (cells[0] ?? '').trim(),
+      isQuotedCell0,
+      hasEol,
+    });
+  }
+
+  return records;
+}
+
+function isMetadataCommentRecord(
+  rec: ScannedMetaRecord,
+  tableCols: number,
+  nextRec: ScannedMetaRecord | undefined,
+  activeCommentChar: string
+): boolean {
+  if (rec.isQuotedCell0 || !rec.firstTrimmed) return false;
+  const s = rec.firstTrimmed;
+  if (META_EXCEL_ERROR_TOKENS.has(s.toLowerCase())) return false;
+  if (activeCommentChar && s.startsWith(activeCommentChar)) return true;
+
+  if (s.startsWith('##')) return true;
+  if (s.startsWith('//')) {
+    if (tableCols >= 2 && rec.rawCols < tableCols) return true;
+    if (s.startsWith('// ') || s.startsWith('//\t')) return true;
+    // Protect protocol-relative URLs (e.g. //cdn.example.com/file.js) when full width
+    if (!/^\/\/[^\s/]+\.[a-z]{2,}/i.test(s)) return true;
+    return false;
+  }
+  if (s.startsWith('--')) {
+    if (tableCols >= 2 && rec.rawCols < tableCols) return true;
+    if (s.startsWith('-- ') || s.startsWith('--\t') || /^-{3,}$/.test(s)) return true;
+    return false;
+  }
+  if (s.startsWith('#')) {
+    if (tableCols >= 2 && rec.rawCols < tableCols) return true;
+    // Protect literal '#' or '#CHROM' / '#id' table headers at full table width
+    if (s === '#') return false;
+    if (s.startsWith('# ') || s.startsWith('#\t')) {
+      return tableCols === 1 ? Boolean(nextRec) : Boolean(nextRec && nextRec.rawCols === tableCols);
+    }
+    return false;
+  }
+  return false;
+}
+
+interface TableBlockProfile {
+  readonly tableCols: number;
+  readonly tableNonEmpty: number;
+  readonly runStart: number;
+  readonly score: number;
+  readonly usableLen: number;
+}
+
+function findTableBlockProfile(
+  records: readonly ScannedMetaRecord[],
+  maxPreambleRows: number,
+  activeCommentChar: string,
+  hitScanLimit: boolean
+): TableBlockProfile {
+  const usableLen = (hitScanLimit && records.length > 1 && !records[records.length - 1].hasEol)
+    ? records.length - 1
+    : records.length;
+
+  const candidateWidths = new Set<number>();
+  for (let i = 0; i < usableLen; i++) {
+    const r = records[i];
+    if (r.rawCols >= 2 && r.nonEmpty >= 2) candidateWidths.add(r.rawCols);
+  }
+
+  let bestCols = 1;
+  let bestNonEmpty = 1;
+  let bestRunStart = 0;
+  let bestScore = 0;
+
+  for (const w of candidateWidths) {
+    // Find earliest runStart <= maxPreambleRows with >= 2 consecutive non-blank records of width w
+    let runStart = -1;
+    for (let i = 0; i < usableLen && i <= maxPreambleRows; i++) {
+      const r = records[i];
+      if (r.rawCols !== w || r.nonEmpty < 2) continue;
+      if (isMetadataCommentRecord(r, w, records[i + 1], activeCommentChar)) continue;
+      // Find next non-blank record
+      let nextIdx = i + 1;
+      while (nextIdx < usableLen && records[nextIdx].nonEmpty === 0) nextIdx++;
+      if (nextIdx < usableLen && records[nextIdx].rawCols === w && nextIdx === i + 1) {
+        runStart = i;
+        break;
+      }
+    }
+    if (runStart === -1) continue;
+
+    let tailTotal = 0;
+    let tailMatches = 0;
+    let contigRun = 0;
+    let inContig = true;
+    const nonEmptyCounts: number[] = [];
+
+    for (let i = runStart; i < usableLen; i++) {
+      const r = records[i];
+      if (r.nonEmpty === 0) {
+        inContig = false;
+        continue;
+      }
+      tailTotal++;
+      if (r.rawCols === w) {
+        tailMatches++;
+        nonEmptyCounts.push(r.nonEmpty);
+        if (inContig) contigRun++;
+      } else {
+        inContig = false;
+      }
+    }
+    if (tailTotal < 2 || tailMatches < 2) continue;
+    const consistency = tailMatches / tailTotal;
+    if (consistency < 0.7) continue;
+
+    nonEmptyCounts.sort((a, b) => a - b);
+    const medianNonEmpty = nonEmptyCounts[Math.floor(nonEmptyCounts.length / 2)] || 2;
+    const score = consistency * consistency * (tailMatches + contigRun * 0.25) * Math.min(w, 20);
+
+    if (
+      score > bestScore ||
+      (score === bestScore && (w > bestCols || (w === bestCols && runStart < bestRunStart)))
+    ) {
+      bestScore = score;
+      bestCols = w;
+      bestNonEmpty = medianNonEmpty;
+      bestRunStart = runStart;
+    }
+  }
+
+  return { tableCols: bestCols, tableNonEmpty: bestNonEmpty, runStart: bestRunStart, score: bestScore, usableLen };
+}
+
+function hasVerifiedHeaderTypeContrast(records: readonly ScannedMetaRecord[], headerIdx: number, usableLen: number): boolean {
+  const sampleRows: string[][] = [];
+  for (let r = headerIdx; r < usableLen && sampleRows.length < 21; r++) {
+    if (r > headerIdx && records[r].nonEmpty === 0) continue;
+    sampleRows.push(records[r].cells);
+  }
+  if (sampleRows.length < 2) return false;
+  if (!detectHasHeader(sampleRows)) return false;
+
+  const row0 = sampleRows[0];
+  const colCount = row0.length;
+  for (let c = 0; c < colCount; c++) {
+    if (classifyMetaCell(row0[c]) !== 'text') continue;
+    let nonEmpty = 0;
+    let typed = 0;
+    for (let r = 1; r < sampleRows.length; r++) {
+      const k = classifyMetaCell(sampleRows[r][c]);
+      if (k === 'empty') continue;
+      nonEmpty++;
+      if (k !== 'text') typed++;
+    }
+    if (nonEmpty > 0 && typed * 2 >= nonEmpty) return true;
+  }
+  return false;
+}
+
+function evaluatePreambleForDelimiter(
+  records: readonly ScannedMetaRecord[],
+  profile: TableBlockProfile,
+  maxPreambleRows: number,
+  activeCommentChar: string
+): number {
+  const { tableCols, tableNonEmpty, usableLen } = profile;
+  if (usableLen <= 1) return 0;
+
+  const denseThreshold = tableCols >= 2 ? Math.max(2, Math.ceil(tableNonEmpty * 0.7)) : 1;
+  const maxCheck = Math.min(maxPreambleRows, usableLen - 1);
+
+  // Locate first dense table row index k (for padded-sparse Rule D checks)
+  let firstDenseIdx = -1;
+  if (tableCols >= 2) {
+    for (let j = 0; j < usableLen; j++) {
+      const r = records[j];
+      if (r.rawCols === tableCols && r.nonEmpty >= denseThreshold && !isMetadataCommentRecord(r, tableCols, records[j + 1], activeCommentChar)) {
+        // Verify at least one more matching row follows
+        let nextNonBlank = j + 1;
+        while (nextNonBlank < usableLen && records[nextNonBlank].nonEmpty === 0) nextNonBlank++;
+        if (nextNonBlank < usableLen && records[nextNonBlank].rawCols === tableCols) {
+          firstDenseIdx = j;
+          break;
+        }
+      }
+    }
+  }
+
+  let headerTypeContrastCached: boolean | null = null;
+  const checkHeaderContrast = () => {
+    if (headerTypeContrastCached === null) {
+      headerTypeContrastCached = firstDenseIdx > 0
+        ? hasVerifiedHeaderTypeContrast(records, firstDenseIdx, usableLen)
+        : false;
+    }
+    return headerTypeContrastCached;
+  };
+
+  let skipCount = 0;
+  for (let i = 0; i < maxCheck; i++) {
+    const rec = records[i];
+    if (!rec.hasEol) break;
+
+    // Rule A: Blank or delimiter-only row (e.g. empty line or ",,,")
+    if (rec.nonEmpty === 0) {
+      skipCount = i + 1;
+      continue;
+    }
+
+    // Rule B: Comment preamble line (#, ##, //, --)
+    if (isMetadataCommentRecord(rec, tableCols, records[i + 1], activeCommentChar)) {
+      skipCount = i + 1;
+      continue;
+    }
+
+    // Rule C: Unpadded narrow banner / title / key-value row above a wider consistent table
+    if (tableCols >= 2 && firstDenseIdx > i && rec.rawCols < tableCols) {
+      skipCount = i + 1;
+      continue;
+    }
+
+    // Rule D: Excel-padded sparse banner / key-value row (same rawCols due to trailing commas)
+    if (
+      tableCols >= 2 &&
+      firstDenseIdx > i &&
+      rec.rawCols === tableCols &&
+      rec.nonEmpty >= 1 &&
+      rec.nonEmpty <= 2 &&
+      rec.nonEmpty < tableNonEmpty &&
+      rec.lastNonEmptyCol < rec.nonEmpty &&
+      (rec.nonEmpty * 2 <= tableNonEmpty || (rec.nonEmpty === 2 && rec.firstTrimmed.endsWith(':'))) &&
+      classifyMetaCell(rec.firstTrimmed) === 'text'
+    ) {
+      let hasSeparatorBetween = false;
+      for (let m = i + 1; m < firstDenseIdx; m++) {
+        const mid = records[m];
+        if (
+          mid.nonEmpty === 0 ||
+          mid.rawCols < tableCols ||
+          isMetadataCommentRecord(mid, tableCols, records[m + 1], activeCommentChar)
+        ) {
+          hasSeparatorBetween = true;
+          break;
+        }
+      }
+      const hasExplicitLabel = rec.firstTrimmed.includes(':') || /^[-=]{3,}$/.test(rec.firstTrimmed) || /^sep=.?$/i.test(rec.firstTrimmed);
+      if (hasSeparatorBetween || checkHeaderContrast() || hasExplicitLabel) {
+        skipCount = i + 1;
+        continue;
+      }
+    }
+
+    break;
+  }
+
+  // Never strip if no non-blank, non-comment data/header row remains
+  if (skipCount > 0) {
+    let hasRemainingContent = false;
+    for (let j = skipCount; j < usableLen; j++) {
+      const r = records[j];
+      if (r.nonEmpty === 0) continue;
+      if (isMetadataCommentRecord(r, tableCols, records[j + 1], activeCommentChar)) continue;
+      const t = r.firstTrimmed;
+      const isTrailingComment = !r.isQuotedCell0 && !META_EXCEL_ERROR_TOKENS.has(t.toLowerCase()) && (
+        t.startsWith('##') || t.startsWith('# ') || t.startsWith('#\t') ||
+        t.startsWith('//') || t.startsWith('-- ') || t.startsWith('--\t')
+      );
+      if (!isTrailingComment) {
+        hasRemainingContent = true;
+        break;
+      }
+    }
+    if (!hasRemainingContent) return 0;
+  }
+
+  return skipCount;
+}
+
+export function detectMetadataHeaderPrefix(
+  sample: string,
+  options?: MetadataHeaderOptions
+): MetadataHeaderResult {
+  if (!sample || typeof sample !== 'string') return { bodyStart: 0, skippedRows: 0 };
+  const baseOffset = sample.charCodeAt(0) === 0xFEFF ? 1 : 0;
+  if (baseOffset >= sample.length) return { bodyStart: 0, skippedRows: 0 };
+
+  const quoteChar = options?.quoteChar !== undefined ? normalizeQuoteChar(options.quoteChar) : '"';
+  const escapeMode = normalizeEscapeMode(options?.escapeMode);
+  const activeCommentChar = normalizeCommentChar(options?.commentChar);
+  const maxPreambleRows = Math.max(1, Math.min(100, options?.maxPreambleRows ?? 50));
+  const maxRecords = Math.max(maxPreambleRows + 16, 64);
+  const hitScanLimit = sample.length > baseOffset + META_MAX_SCAN_CHARS;
+
+  let chosenSep: string;
+  let chosenRecords: ScannedMetaRecord[];
+  let chosenProfile: TableBlockProfile;
+  let detectedDelimiter: string | undefined;
+
+  if (options?.delimiter) {
+    chosenSep = normalizeDelimiter(options.delimiter);
+    chosenRecords = scanLeadingRecords(sample, baseOffset, chosenSep, quoteChar, escapeMode, maxRecords);
+    chosenProfile = findTableBlockProfile(chosenRecords, maxPreambleRows, activeCommentChar, hitScanLimit);
+  } else {
+    let bestSep = '';
+    let bestRecords: ScannedMetaRecord[] | null = null;
+    let bestProfile: TableBlockProfile | null = null;
+
+    for (const cand of DEFAULT_DELIMITERS) {
+      if (sample.indexOf(cand, baseOffset) === -1) continue;
+      const recs = scanLeadingRecords(sample, baseOffset, cand, quoteChar, escapeMode, maxRecords);
+      const prof = findTableBlockProfile(recs, maxPreambleRows, activeCommentChar, hitScanLimit);
+      if (prof.score > 0 && (!bestProfile || prof.score > bestProfile.score)) {
+        bestSep = cand;
+        bestRecords = recs;
+        bestProfile = prof;
+      }
+    }
+
+    if (bestProfile && bestRecords) {
+      chosenSep = bestSep;
+      chosenRecords = bestRecords;
+      chosenProfile = bestProfile;
+      detectedDelimiter = bestSep;
+    } else {
+      chosenSep = SeparatorDetector.detect(sample, undefined, quoteChar, activeCommentChar);
+      chosenRecords = scanLeadingRecords(sample, baseOffset, chosenSep, quoteChar, escapeMode, maxRecords);
+      chosenProfile = findTableBlockProfile(chosenRecords, maxPreambleRows, activeCommentChar, hitScanLimit);
+    }
+  }
+
+  const skippedRows = evaluatePreambleForDelimiter(chosenRecords, chosenProfile, maxPreambleRows, activeCommentChar);
+  if (skippedRows <= 0 || skippedRows >= chosenRecords.length) {
+    return { bodyStart: 0, skippedRows: 0, ...(detectedDelimiter ? { detectedDelimiter } : {}) };
+  }
+
+  return {
+    bodyStart: chosenRecords[skippedRows].start,
+    skippedRows,
+    ...(detectedDelimiter ? { detectedDelimiter } : {}),
+  };
 }
 
 export function detectQuotedEmptyStrings(sample: string, sep = ',', quoteChar = '"'): boolean {

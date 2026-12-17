@@ -531,6 +531,54 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     }
   });
 
+  test('TextCodec + CsvChunkWriter (GB18030): Lossless 4-byte BMP & supplementary encoding without UTF-8 fallback', () => {
+    // 1. Round-trip 2-byte Hanzi + €/— + 4-byte BMP (™, ©, ®, £, ¥, ñ, 䶵, U+E7C7, U+FFFD) + 4-byte supplementary (𠮷, 𠀀, 🚀, 📊, U+10FFFF)
+    const sample = '姓名,符号,罕见字,Emoji\r\n张三,€—™©®£¥ñ,䶵\uE7C7\uFFFD𠮷𠀀,🚀📊\u{10FFFF}\r\n';
+    const encoded = TextCodec.encode(sample, 'gb18030', false);
+    assert.strictEqual(encoded.fallbackUsed, false, 'GB18030 must encode all 4-byte characters without UTF-8 fallback');
+    assert.strictEqual(encoded.encoding, 'gb18030');
+    assert.strictEqual(encoded.hasBom, false);
+    const decoded = new TextDecoder('gb18030', { fatal: true }).decode(encoded.bytes);
+    assert.strictEqual(decoded, sample, 'Fatal gb18030 decode must match original string 100%');
+
+    // Verify specific 4-byte BMP and supplementary lengths
+    assert.strictEqual(TextCodec.encode('™', 'gb18030', false).bytes.length, 4);
+    assert.strictEqual(TextCodec.encode('䶵', 'gb18030', false).bytes.length, 4);
+    assert.strictEqual(TextCodec.encode('𠮷', 'gb18030', false).bytes.length, 4);
+    assert.strictEqual(TextCodec.encode('🚀', 'gb18030', false).bytes.length, 4);
+    // Verify 2-byte GBK mappings still take precedence over 4-byte alternatives
+    assert.deepStrictEqual(Array.from(TextCodec.encode('€', 'gb18030', false).bytes), [0xa2, 0xe3]);
+    assert.deepStrictEqual(Array.from(TextCodec.encode('—', 'gb18030', false).bytes), [0xa1, 0xaa]);
+
+    // 2. Buffer growth stress test: 100% 4-byte BMP payload (1 UTF-16 code unit -> 4 bytes, exceeding 2x initial capacity)
+    const fourByteHeavy = '©™£¥䶵'.repeat(200); // 1,000 UTF-16 code units -> 4,000 GB18030 bytes
+    const heavyEnc = TextCodec.encode(fourByteHeavy, 'gb18030', false);
+    assert.strictEqual(heavyEnc.fallbackUsed, false);
+    assert.strictEqual(heavyEnc.bytes.byteLength, 4000);
+    assert.strictEqual(new TextDecoder('gb18030', { fatal: true }).decode(heavyEnc.bytes), fourByteHeavy);
+
+    // 3. CsvChunkWriter multi-chunk GB18030 save with 4-byte characters never triggers fallback or restart
+    const writer = new CsvChunkWriter({ encoding: 'gb18030', lineTerminator: '\r\n' }, { preferBinaryUtf8: true });
+    const c1 = writer.encodeChunk([['姓名', '价格', '备注'], ['张三', '€150', '品牌™']], { isFirst: true, isLast: false });
+    const c2 = writer.encodeChunk([['𠮷田', '¥200', '🚀 䶵 — 正常']], { isFirst: false, isLast: true });
+    assert.strictEqual(c1.fallbackUsed, false);
+    assert.strictEqual(c1.needsRestart, false);
+    assert.strictEqual(c1.appliedEncoding, 'gb18030');
+    assert.strictEqual(c2.fallbackUsed, false);
+    assert.strictEqual(c2.needsRestart, false);
+    assert.strictEqual(c2.appliedEncoding, 'gb18030');
+
+    const b1 = c1.payload as Uint8Array;
+    const b2 = c2.payload as Uint8Array;
+    const merged = new Uint8Array(b1.byteLength + b2.byteLength);
+    merged.set(b1, 0);
+    merged.set(b2, b1.byteLength);
+    assert.strictEqual(
+      new TextDecoder('gb18030', { fatal: true }).decode(merged),
+      '姓名,价格,备注\r\n张三,€150,品牌™\r\n𠮷田,¥200,🚀 䶵 — 正常'
+    );
+  });
+
   return { passed, failed };
 }
 

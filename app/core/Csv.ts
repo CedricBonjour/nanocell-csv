@@ -140,6 +140,33 @@ function decodeHtmlEntities(str: string): string {
   });
 }
 
+const GB18030_MAX_BMP_PTR = 39419;            // 0x84 0x31 0xA4 0x39 -> U+FFFF
+const GB18030_SUPP_BASE_PTR = 189000;         // 0x90 0x30 0x81 0x30 -> U+10000
+const GB18030_MAX_ASSIGNED_SUPP_PTR = 385607; // U+3FFFF (Planes 1-3: Emoji + CJK Ext B-I)
+const GB18030_MAX_SUPP_PTR = 1237575;         // 0xE3 0x32 0x9A 0x35 -> U+10FFFF
+const GB18030_FFFD_PTR = 39417;               // 0x84 0x31 0xA4 0x37 -> U+FFFD
+
+function writeGb18030Pointer(out: Uint8Array, pos: number, ptr: number): number {
+  let n = ptr;
+  const b3 = (n % 10) + 0x30; n = (n / 10) | 0;
+  const b2 = (n % 126) + 0x81; n = (n / 126) | 0;
+  const b1 = (n % 10) + 0x30; n = (n / 10) | 0;
+  out[pos] = n + 0x81;
+  out[pos + 1] = b1;
+  out[pos + 2] = b2;
+  out[pos + 3] = b3;
+  return pos + 4;
+}
+
+function packGb18030Pointer(ptr: number): number {
+  let n = ptr;
+  const b3 = (n % 10) + 0x30; n = (n / 10) | 0;
+  const b2 = (n % 126) + 0x81; n = (n / 126) | 0;
+  const b1 = (n % 10) + 0x30; n = (n / 10) | 0;
+  const b0 = n + 0x81;
+  return (((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0);
+}
+
 export class EncodingDetector {
   private static readonly SAMPLE_BYTE_LIMIT = 8192;
 
@@ -230,61 +257,92 @@ export class EncodingDetector {
     if (highBytes === 0 || utf8Invalid === 0) return 'utf-8';
 
     // 3. Non-UTF-8 Heuristic Classification (Shift-JIS, GB18030/GBK, Windows-1251, Windows-1252)
-    const scanDbcs = (
-      isLead: (b: number) => boolean,
-      trailMax: number,
-      isSingle: ((b: number) => boolean) | null,
-      onPair: (b0: number, b1: number) => void
-    ) => {
-      let pairsCount = 0;
-      let invalid = 0;
-      for (let i = 0; i < len;) {
-        const b0 = bytes[i];
-        if (b0 < 0x80 || isSingle?.(b0)) {
-          i++;
-        } else if (isLead(b0)) {
-          if (i + 1 >= len) {
-            if (!isTruncatedSample) invalid++;
-            break;
-          }
-          const b1 = bytes[i + 1];
-          if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= trailMax)) {
-            pairsCount++;
-            onPair(b0, b1);
-            i += 2;
-          } else {
-            invalid++;
-            i++;
-          }
-        } else {
-          invalid++;
-          i++;
-        }
-      }
-      return { pairs: pairsCount, invalid };
-    };
-
+    let sjisPairs = 0;
+    let sjisInvalid = 0;
     let sjisLowLeadPairs = 0;
     let sjisHighTrailPairs = 0;
     let win1252SmartPunctPairs = 0;
-    const sjis = scanDbcs(
-      (b) => (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xEF),
-      0xFC,
-      (b) => b >= 0xA1 && b <= 0xDF,
-      (b0, b1) => {
-        if (b0 <= 0x9F) sjisLowLeadPairs++;
-        if (b1 >= 0x80) sjisHighTrailPairs++;
-        else if (b0 >= 0x91 && b0 <= 0x97) win1252SmartPunctPairs++;
+    for (let i = 0; i < len;) {
+      const b0 = bytes[i];
+      if (b0 < 0x80 || (b0 >= 0xA1 && b0 <= 0xDF)) {
+        i++;
+      } else if ((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xEF)) {
+        if (i + 1 >= len) {
+          if (!isTruncatedSample) sjisInvalid++;
+          break;
+        }
+        const b1 = bytes[i + 1];
+        if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFC)) {
+          sjisPairs++;
+          if (b0 <= 0x9F) sjisLowLeadPairs++;
+          if (b1 >= 0x80) sjisHighTrailPairs++;
+          else if (b0 >= 0x91 && b0 <= 0x97) win1252SmartPunctPairs++;
+          i += 2;
+        } else {
+          sjisInvalid++;
+          i++;
+        }
+      } else {
+        sjisInvalid++;
+        i++;
       }
-    );
+    }
 
+    let gbPairs = 0;
     let gb2312CorePairs = 0;
-    const gbk = scanDbcs(
-      (b) => b >= 0x81 && b <= 0xFE,
-      0xFE,
-      null,
-      (b0, b1) => { if (b0 >= 0xA1 && b0 <= 0xD7 && b1 >= 0xA1) gb2312CorePairs++; }
-    );
+    let gb4ByteCount = 0;
+    let gb4ByteEvidence = 0;
+    let gbInvalid = 0;
+    for (let i = 0; i < len;) {
+      const b0 = bytes[i];
+      if (b0 <= 0x80) {
+        // ASCII 0x00..0x7F plus GBK/GB18030 single-byte Euro alias 0x80
+        i++;
+      } else if (b0 <= 0xFE) {
+        if (i + 1 >= len) {
+          if (!isTruncatedSample) gbInvalid++;
+          break;
+        }
+        const b1 = bytes[i + 1];
+        if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFE)) {
+          gbPairs++;
+          if (b0 >= 0xA1 && b0 <= 0xD7 && b1 >= 0xA1) gb2312CorePairs++;
+          i += 2;
+        } else if (b1 >= 0x30 && b1 <= 0x39) {
+          if (i + 3 >= len) {
+            if (
+              !isTruncatedSample ||
+              b0 > 0xE3 || (b0 > 0x84 && b0 < 0x90) ||
+              (i + 2 < len && (bytes[i + 2] < 0x81 || bytes[i + 2] > 0xFE))
+            ) {
+              gbInvalid++;
+            }
+            break;
+          }
+          const b2 = bytes[i + 2];
+          const b3 = bytes[i + 3];
+          if (b2 >= 0x81 && b2 <= 0xFE && b3 >= 0x30 && b3 <= 0x39) {
+            const ptr = (((b0 - 0x81) * 10 + (b1 - 0x30)) * 126 + (b2 - 0x81)) * 10 + (b3 - 0x30);
+            if (ptr <= GB18030_MAX_BMP_PTR || (ptr >= GB18030_SUPP_BASE_PTR && ptr <= GB18030_MAX_SUPP_PTR)) {
+              gb4ByteCount++;
+              if (ptr <= GB18030_MAX_BMP_PTR || ptr <= GB18030_MAX_ASSIGNED_SUPP_PTR) {
+                gb4ByteEvidence++;
+              }
+              i += 4;
+              continue;
+            }
+          }
+          gbInvalid++;
+          i++;
+        } else {
+          gbInvalid++;
+          i++;
+        }
+      } else {
+        gbInvalid++;
+        i++;
+      }
+    }
 
     const isCyrillicUpper = (b: number) => (b >= 0xC0 && b <= 0xDF) || b === 0xA8;
     const isCyrillicLower = (b: number) => (b >= 0xE0 && b <= 0xFF) || b === 0xB8;
@@ -311,21 +369,21 @@ export class EncodingDetector {
     }
 
     if (
-      sjis.invalid === 0 &&
+      sjisInvalid === 0 &&
       sjisLowLeadPairs > 0 &&
-      (sjisHighTrailPairs > 0 || (sjis.pairs >= 2 && win1252SmartPunctPairs === 0)) &&
-      sjis.pairs * 2 >= highBytes * 0.5
+      (sjisHighTrailPairs > 0 || (sjisPairs >= 2 && win1252SmartPunctPairs === 0)) &&
+      sjisPairs * 2 >= highBytes * 0.5
     ) {
       return 'shift_jis';
     }
     if (
       cyrillicWordRuns > 0 &&
       cyrillicBytes >= highBytes * 0.75 &&
-      (gbk.invalid > 0 || gb2312CorePairs === 0 || cyrillicLowerBytes >= cyrillicBytes * 0.5)
+      (gbInvalid > 0 || (gb2312CorePairs === 0 && gb4ByteCount === 0) || (gb4ByteCount === 0 && cyrillicLowerBytes >= cyrillicBytes * 0.5))
     ) {
       return 'windows-1251';
     }
-    if (gbk.invalid === 0 && gb2312CorePairs > 0 && gbk.pairs > 0) {
+    if (gbInvalid === 0 && ((gb2312CorePairs > 0 && gbPairs > 0) || gb4ByteEvidence > 0)) {
       return 'gb18030';
     }
 
@@ -547,6 +605,30 @@ export class TextCodec {
           map.set(cp, pairs[i]);
         }
       }
+
+      if (encoding === 'gb18030') {
+        const count = GB18030_MAX_BMP_PTR + 1;
+        const buf4 = new Uint8Array(count * 5);
+        let p4 = 0;
+        for (let ptr = 0; ptr < count; ptr++) {
+          p4 = writeGb18030Pointer(buf4, p4, ptr);
+          buf4[p4++] = 0x0A;
+        }
+        let lines4: string[];
+        try {
+          lines4 = new TextDecoder('gb18030', { fatal: true }).decode(buf4).split('\n');
+        } catch {
+          lines4 = dec.decode(buf4).split('\n');
+        }
+        for (let ptr = 0; ptr < count; ptr++) {
+          const s = lines4[ptr];
+          if (!s || (s === '\uFFFD' && ptr !== GB18030_FFFD_PTR)) continue;
+          const cp = s.codePointAt(0)!;
+          if (s.length === (cp > 0xFFFF ? 2 : 1) && !map.has(cp)) {
+            map.set(cp, packGb18030Pointer(ptr));
+          }
+        }
+      }
     } else {
       const upperBytes = new Uint8Array(128);
       for (let i = 0; i < 128; i++) upperBytes[i] = i + 128;
@@ -604,26 +686,52 @@ export class TextCodec {
       return makeUtf8EncodeResult(text, false, true);
     }
 
-    const isMultiByte = encoding === 'shift_jis' || encoding === 'gb18030';
-    const out = new Uint8Array(isMultiByte ? text.length * 2 : text.length);
+    const isGb18030 = encoding === 'gb18030';
+    const isMultiByte = encoding === 'shift_jis' || isGb18030;
+    let out = new Uint8Array(isMultiByte ? text.length * 2 : text.length);
     let pos = 0;
+
+    const ensureSpace = (needed: number) => {
+      if (pos + needed <= out.length) return;
+      let nextLen = Math.max(16, out.length * 2);
+      while (nextLen < pos + needed) nextLen *= 2;
+      const grown = new Uint8Array(nextLen);
+      grown.set(out.subarray(0, pos));
+      out = grown;
+    };
 
     for (let i = 0, len = text.length; i < len; i++) {
       const c0 = text.charCodeAt(i);
       if (c0 < 0x80) {
+        ensureSpace(1);
         out[pos++] = c0;
         continue;
       }
       const cp = text.codePointAt(i)!;
-      if (cp > 0xFFFF) i++;
+      if (cp > 0xFFFF) {
+        i++;
+        if (isGb18030) {
+          ensureSpace(4);
+          pos = writeGb18030Pointer(out, pos, cp - 0x10000 + GB18030_SUPP_BASE_PTR);
+          continue;
+        }
+      }
       const encoded = map.get(cp);
       if (encoded === undefined) {
         return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
       }
-      if (encoded > 0xFF) {
-        out[pos++] = (encoded >> 8) & 0xFF;
+      if (encoded > 0xFFFF) {
+        ensureSpace(4);
+        out[pos++] = (encoded >>> 24) & 0xFF;
+        out[pos++] = (encoded >>> 16) & 0xFF;
+        out[pos++] = (encoded >>> 8) & 0xFF;
+        out[pos++] = encoded & 0xFF;
+      } else if (encoded > 0xFF) {
+        ensureSpace(2);
+        out[pos++] = (encoded >>> 8) & 0xFF;
         out[pos++] = encoded & 0xFF;
       } else {
+        ensureSpace(1);
         out[pos++] = encoded;
       }
     }

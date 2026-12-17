@@ -2361,6 +2361,105 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     assert.deepStrictEqual(utf8BoundaryBlock[0].rows[utf8BoundaryBlock[0].rows.length - 1], ['x', 'éend']);
   });
 
+  await test('4-Byte GB18030 E2E: Open, edit with 4-byte chars, save without UTF-8 fallback, reopen, and index large files with late GB18030 detection', async () => {
+    // 1. Open -> edit -> save -> reopen a GB18030 CSV containing 2-byte Hanzi + 4-byte BMP & supplementary chars
+    const initialCsv = '姓名,品牌,金额,备注\r\n张三,Acme™,€150—¥200,䶵𠮷🚀\r\n李四,普通,£99,北京\r\n';
+    const initialEncoded = TextCodec.encode(initialCsv, 'gb18030', false);
+    assert.strictEqual(initialEncoded.fallbackUsed, false);
+
+    let diskBytes = new Uint8Array(initialEncoded.bytes);
+    const binaryHandle: any = {
+      kind: 'file',
+      name: 'gb18030_4byte.csv',
+      async getFile() {
+        const blob = new Blob([diskBytes as BlobPart], { type: 'text/csv' }) as any;
+        blob.name = 'gb18030_4byte.csv';
+        blob.lastModified = Date.now();
+        return blob;
+      },
+      async createWritable() {
+        const parts: Uint8Array[] = [];
+        return {
+          async write(chunk: Uint8Array | string) {
+            parts.push(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : new Uint8Array(chunk));
+          },
+          async close() {
+            const total = parts.reduce((sum, p) => sum + p.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const p of parts) {
+              merged.set(p, off);
+              off += p.byteLength;
+            }
+            diskBytes = merged;
+          },
+        };
+      },
+    };
+
+    const { csvHandle } = createMockTestHarness();
+    await csvHandle.launchFile(binaryHandle);
+    await waitForReadComplete(csvHandle);
+
+    assert.strictEqual(csvHandle.dialect.encoding, 'gb18030', 'GB18030 file with 4-byte chars must open as gb18030');
+    assert.deepStrictEqual(getSheet().df.data[0], ['姓名', '品牌', '金额', '备注']);
+    assert.deepStrictEqual(getSheet().df.data[1], ['张三', 'Acme™', '€150—¥200', '䶵𠮷🚀']);
+
+    // Edit cell to add more 4-byte BMP & supplementary characters and save
+    getSheet().df.editRange({ xmin: 3, xmax: 3, ymin: 2, ymax: 2 }, '©📊𠀀€—');
+    await csvHandle.save();
+
+    assert.strictEqual(csvHandle.dialect.encoding, 'gb18030', 'Saving GB18030 with 4-byte chars must NOT convert to UTF-8');
+    const savedDecoded = new TextDecoder('gb18030', { fatal: true }).decode(diskBytes);
+    assert.ok(savedDecoded.includes('©📊𠀀€—'), 'Saved GB18030 bytes must decode cleanly with fatal gb18030 decoder');
+
+    // Reopen saved bytes from scratch to verify round-trip detection + decoding
+    const { csvHandle: reopenHandle } = createMockTestHarness();
+    await reopenHandle.launchFile(binaryHandle);
+    await waitForReadComplete(reopenHandle);
+    assert.strictEqual(reopenHandle.dialect.encoding, 'gb18030');
+    assert.deepStrictEqual(getSheet().df.data[1], ['张三', 'Acme™', '€150—¥200', '䶵𠮷🚀']);
+    assert.deepStrictEqual(getSheet().df.data[2], ['李四', '普通', '£99', '©📊𠀀€—']);
+
+    // 2. Indexed large-file streaming (indexLocalCsv + fetchIndexedBlock):
+    //    >2 MB pure-ASCII prefix followed by GB18030 with 2-byte 0x5C trail ('丄') + 4-byte chars under escapeMode='backslash'
+    const SLICE_BYTES = 2 * 1024 * 1024;
+    const asciiHeader = 'name,note,city\n';
+    const asciiRow = 'alpha,plain_ascii,Boston\n'; // 25 bytes
+    const asciiCount = Math.ceil((SLICE_BYTES + 2048) / asciiRow.length);
+    const asciiPrefix = new TextEncoder().encode(asciiHeader + asciiRow.repeat(asciiCount));
+    const gbTailCsv = [
+      '"丄","🚀 品牌™\n第二行",北京',
+      '"𠮷田","© 䶵 \\"引用\\"",上海',
+    ].join('\n') + '\n';
+    const gbTailEnc = TextCodec.encode(gbTailCsv, 'gb18030', false);
+    assert.strictEqual(gbTailEnc.fallbackUsed, false);
+
+    const bigGbBytes = new Uint8Array(asciiPrefix.byteLength + gbTailEnc.bytes.byteLength);
+    bigGbBytes.set(asciiPrefix, 0);
+    bigGbBytes.set(gbTailEnc.bytes, asciiPrefix.byteLength);
+    const bigGbBlob = new Blob([bigGbBytes as BlobPart], { type: 'text/csv' }) as any;
+    bigGbBlob.name = 'large-late-gb18030-4byte.csv';
+    bigGbBlob.lastModified = Date.now();
+
+    const gbMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: bigGbBlob, readId: 360, stride: 64, escapeMode: 'backslash' },
+      (m: any) => gbMsgs.push(m)
+    );
+    const gbComplete = gbMsgs.find(m => m.cmd === 'index_complete');
+    assert.ok(gbComplete, 'GB18030 index_complete must fire');
+    assert.strictEqual(gbComplete.encoding, 'gb18030', 'Late detection must resolve 4-byte GB18030 past 2 MB ASCII prefix');
+    assert.strictEqual(gbComplete.totalRows, 1 + asciiCount + 2);
+
+    const gbBlockMsgs: any[] = [];
+    await fetchIndexedBlock({ readId: 360, blockIndex: gbComplete.indexedBlocks - 1 }, (m: any) => gbBlockMsgs.push(m));
+    assert.deepStrictEqual(gbBlockMsgs[0].rows.slice(-2), [
+      ['丄', '🚀 品牌™\n第二行', '北京'],
+      ['𠮷田', '© 䶵 "引用"', '上海'],
+    ]);
+  });
+
   return { passed, failed };
 }
 

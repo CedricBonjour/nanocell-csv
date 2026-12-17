@@ -5,8 +5,28 @@
  * ZERO browser/DOM imports.
  */
 
-import { type CellValue, normalizeCellValue, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.ts';
-import { ENCODING_OPTIONS, ESCAPE_MODE_OPTIONS, type EscapeMode, escapeHtml, MONO_FONT_STACK } from './catalog.ts';
+import { type CellValue, normalizeCellValue, displayCellValue, detectHasHeader, QUOTED_EMPTY_CELL } from './Dataframe.ts';
+import {
+  ENCODING_OPTIONS,
+  DELIMITER_META,
+  ESCAPE_MODE_OPTIONS,
+  QUOTE_CHAR_OPTIONS,
+  NULL_TOKEN_OPTIONS,
+  COMMENT_CHAR_OPTIONS,
+  type EscapeMode,
+  type QuoteChar,
+  type NullToken,
+  type CommentChar,
+  type PreserveQuotedEmptyMode,
+  escapeHtml,
+  isNumeric,
+  isIsoDate,
+  isUrl,
+  WORD_BOOL_TOKENS,
+  CURRENCY_SYMBOL_ALT,
+  CURRENCY_ALPHA_ALT,
+  MONO_FONT_STACK,
+} from './catalog.ts';
 
 export interface CsvDialect {
   readonly delimiter: string;
@@ -15,10 +35,14 @@ export interface CsvDialect {
   readonly lineTerminator: '\r\n' | '\n' | '\r';
   readonly hasHeader: boolean;
   readonly allowNewlinesOnSave?: boolean;
+  readonly trailingNewline?: boolean;
   readonly fixedWidth?: number;
   readonly trimUnquotedWhitespace?: boolean;
   readonly quoteAlways?: boolean;
   readonly commentChar?: string;
+  readonly nullToken?: string;
+  readonly parseSepDirective?: boolean;
+  readonly skipMetadataHeaders?: boolean;
   readonly encoding?: string;
   readonly hasBom?: boolean;
   readonly preserveQuotedEmpty?: boolean;
@@ -31,31 +55,684 @@ export const DEFAULT_CSV_DIALECT: CsvDialect = {
   lineTerminator: '\r\n',
   hasHeader: false,
   allowNewlinesOnSave: true,
+  trailingNewline: false,
   fixedWidth: 0,
   trimUnquotedWhitespace: false,
   quoteAlways: false,
   commentChar: '',
+  nullToken: '',
+  parseSepDirective: false,
+  skipMetadataHeaders: false,
   hasBom: false,
   preserveQuotedEmpty: false
 };
 
 export function normalizeEscapeMode(val?: string | null): EscapeMode {
-  return val === 'backslash' || val === '\\' ? 'backslash' : 'rfc';
+  if (val === 'backslash_c') return 'backslash_c';
+  if (val === 'backslash' || val === '\\') return 'backslash';
+  return 'rfc';
 }
 
 export function formatEscapeModeLabel(mode?: string | null): string {
   const norm = normalizeEscapeMode(mode);
-  return ESCAPE_MODE_OPTIONS.find(o => o.value === norm)?.label || 'RFC 4180';
+  return ESCAPE_MODE_OPTIONS.find(o => o.value === norm)?.label || 'RFC 4180 ("")';
+}
+
+export function normalizeQuoteChar(val?: string | null): QuoteChar {
+  if (val === "'") return "'";
+  if (val === '' || val === 'NONE' || val === 'none') return '';
+  return '"';
+}
+
+export function formatQuoteCharLabel(val?: string | null): string {
+  const norm = normalizeQuoteChar(val);
+  return QUOTE_CHAR_OPTIONS.find(o => o.value === norm)?.label || 'Double (")';
+}
+
+export function normalizeNullToken(val?: string | null): NullToken {
+  return val === '\\N' ? '\\N' : '';
+}
+
+export function formatNullTokenLabel(val?: string | null): string {
+  const norm = normalizeNullToken(val);
+  return NULL_TOKEN_OPTIONS.find(o => o.value === norm)?.label || 'Empty (,,)';
+}
+
+export function normalizeCommentChar(val?: string | null): CommentChar {
+  if (val === '#' || val === '//' || val === '--') return val;
+  return '';
+}
+
+export function formatCommentCharLabel(val?: string | null): string {
+  const norm = normalizeCommentChar(val);
+  return COMMENT_CHAR_OPTIONS.find(o => o.value === norm)?.label || 'None';
+}
+
+export function normalizePreserveQuotedEmptyMode(val?: string | boolean | null): PreserveQuotedEmptyMode {
+  if (val === true || val === 'true' || val === 'on') return 'on';
+  if (val === 'auto') return 'auto';
+  return 'off';
+}
+
+export function parseCustomDelimiter(raw?: string | null): string {
+  if (!raw) return ',';
+  if (raw === 'TAB' || raw === '\\t') return '\t';
+  if (raw === 'SOH' || raw === '\\x01' || raw === '\\X01') return '\x01';
+  const hexMatch = /^\\x([0-9a-fA-F]{2})$/.exec(raw);
+  if (hexMatch) {
+    const code = parseInt(hexMatch[1], 16);
+    if (code > 0 && code !== 0x0A && code !== 0x0D) return String.fromCharCode(code);
+  }
+  const ch = raw[0];
+  if (!ch || ch === '\n' || ch === '\r') return ',';
+  return ch;
 }
 
 export function normalizeDelimiter(sep?: string | null): string {
   if (!sep) return ',';
-  return sep === 'TAB' ? '\t' : sep;
+  if (sep === 'TAB' || sep === '\\t') return '\t';
+  if (sep === 'SOH' || sep === '\\x01' || sep === '\\X01') return '\x01';
+  if (sep.length > 1) return parseCustomDelimiter(sep);
+  return (sep === '\n' || sep === '\r') ? ',' : sep;
 }
 
 export function formatDelimiterOption(sep?: string | null): string {
   if (!sep) return ',';
-  return sep === '\t' ? 'TAB' : sep;
+  const match = DELIMITER_META.find(d => d.value === sep || d.option === sep);
+  return match ? match.option : 'CUSTOM';
+}
+
+export function formatCustomDelimiterInput(sep?: string | null): string {
+  if (!sep) return '';
+  const code = sep.charCodeAt(0);
+  if (code < 0x20 || code === 0x7F) {
+    return `\\x${code.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return sep[0];
+}
+
+export function parseSepDirectiveLine(text: string): { readonly delimiter: string; readonly bodyStart: number } | null {
+  if (!text) return null;
+  const offset = text.charCodeAt(0) === 0xFEFF ? 1 : 0;
+  if (!text.startsWith('sep=', offset)) return null;
+  const sepIdx = offset + 4;
+  if (sepIdx >= text.length) return null;
+  const sep = text[sepIdx];
+  if (sep === '\r' || sep === '\n') return null;
+  const afterSep = sepIdx + 1;
+  if (afterSep >= text.length) return { delimiter: sep, bodyStart: afterSep };
+  if (text[afterSep] === '\n') return { delimiter: sep, bodyStart: afterSep + 1 };
+  if (text[afterSep] === '\r') {
+    return { delimiter: sep, bodyStart: text[afterSep + 1] === '\n' ? afterSep + 2 : afterSep + 1 };
+  }
+  return null;
+}
+
+export interface MetadataHeaderOptions {
+  readonly delimiter?: string | null;
+  readonly quoteChar?: string;
+  readonly escapeMode?: EscapeMode;
+  readonly commentChar?: string;
+  readonly maxPreambleRows?: number;
+}
+
+export interface MetadataHeaderResult {
+  readonly bodyStart: number;
+  readonly skippedRows: number;
+  readonly detectedDelimiter?: string;
+}
+
+interface ScannedMetaRecord {
+  readonly start: number;
+  readonly end: number;
+  readonly cells: string[];
+  readonly rawCols: number;
+  readonly nonEmpty: number;
+  readonly lastNonEmptyCol: number;
+  readonly firstTrimmed: string;
+  readonly isQuotedCell0: boolean;
+  readonly hasEol: boolean;
+}
+
+const META_MAX_SCAN_CHARS = 32768;
+const META_MAX_CELLS_CAPTURED = 64;
+const META_EXCEL_ERROR_TOKENS = new Set([
+  '#n/a', '#value!', '#ref!', '#div/0!', '#name?', '#num!', '#null!',
+]);
+const META_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}.*)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/;
+const META_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/;
+const META_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const META_LOCALE_NUM_RE = new RegExp(
+  `^(?:[+-]?\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))\\s*[\\d.,'\\s]+(?:[.,][-–—]+)?|[+-]?[\\d.,'\\s]+(?:[.,][-–—]+)?\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|%|(?:${CURRENCY_ALPHA_ALT}))|\\(\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))?\\s*[\\d.,'\\s]+\\s*(?:(?:${CURRENCY_SYMBOL_ALT})|(?:${CURRENCY_ALPHA_ALT}))?\\s*\\)|[+-]?\\d[\\d\\s',.]*\\d(?:[.,][-–—]+)?)$`,
+  'i'
+);
+
+type MetaCellKind = 'empty' | 'date' | 'special' | 'number' | 'bool' | 'text';
+
+function classifyMetaCell(raw: string | undefined): MetaCellKind {
+  const s = (raw ?? '').trim();
+  if (!s) return 'empty';
+  if (isIsoDate(s) || META_DATE_RE.test(s)) return 'date';
+  if (isUrl(s) || META_EMAIL_RE.test(s) || META_UUID_RE.test(s)) return 'special';
+  if (isNumeric(s) || (/\d/.test(s) && META_LOCALE_NUM_RE.test(s))) return 'number';
+  if (WORD_BOOL_TOKENS.has(s.toLowerCase())) return 'bool';
+  return 'text';
+}
+
+function scanLeadingRecords(
+  sample: string,
+  baseOffset: number,
+  sep: string,
+  quote: string,
+  escapeMode: EscapeMode,
+  maxRecords: number
+): ScannedMetaRecord[] {
+  const limit = Math.min(sample.length, baseOffset + META_MAX_SCAN_CHARS);
+  const hasQuote = quote.length > 0;
+  const isBackslash = escapeMode === 'backslash' || escapeMode === 'backslash_c';
+  const isCEscape = escapeMode === 'backslash_c';
+  const records: ScannedMetaRecord[] = [];
+  let i = baseOffset;
+
+  while (i < limit && records.length < maxRecords) {
+    const start = i;
+    const cells: string[] = [];
+    let rawCols = 0;
+    let nonEmpty = 0;
+    let lastNonEmptyCol = -1;
+    let isQuotedCell0 = false;
+    let curCell = '';
+    let inQuotes = false;
+    let atFieldStart = true;
+    let cellQuoted = false;
+    let hasEol = false;
+
+    const pushField = () => {
+      const colIdx = rawCols++;
+      if (colIdx === 0) isQuotedCell0 = cellQuoted;
+      if (curCell.trim().length > 0) {
+        nonEmpty++;
+        lastNonEmptyCol = colIdx;
+      }
+      if (cells.length < META_MAX_CELLS_CAPTURED) cells.push(curCell);
+      curCell = '';
+      atFieldStart = true;
+      cellQuoted = false;
+    };
+
+    while (i < limit) {
+      const ch = sample[i];
+      if (inQuotes) {
+        if (isBackslash && ch === '\\' && i + 1 < limit) {
+          const next = sample[i + 1];
+          if (next === quote || next === '\\') {
+            if (curCell.length < 256) curCell += next;
+            i += 2;
+            continue;
+          }
+          if (next === '\r' || next === '\n') {
+            const step = (next === '\r' && i + 2 < limit && sample[i + 2] === '\n') ? 3 : 2;
+            if (curCell.length < 256) curCell += step === 3 ? '\r\n' : next;
+            i += step;
+            continue;
+          }
+          if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+            if (curCell.length < 256) curCell += unescapeCChar(next);
+            i += 2;
+            continue;
+          }
+        }
+        if (ch === quote) {
+          if (i + 1 < limit && sample[i + 1] === quote) {
+            if (curCell.length < 256) curCell += quote;
+            i += 2;
+          } else {
+            inQuotes = false;
+            i++;
+          }
+        } else {
+          if (curCell.length < 256) curCell += ch;
+          i++;
+        }
+      } else if (isBackslash && ch === '\\' && i + 1 < limit) {
+        atFieldStart = false;
+        const next = sample[i + 1];
+        if (next === sep || (hasQuote && next === quote) || next === '\\') {
+          if (curCell.length < 256) curCell += next;
+          i += 2;
+        } else if (next === '\r' || next === '\n') {
+          const step = (next === '\r' && i + 2 < limit && sample[i + 2] === '\n') ? 3 : 2;
+          if (curCell.length < 256) curCell += step === 3 ? '\r\n' : next;
+          i += step;
+        } else if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+          if (curCell.length < 256) curCell += unescapeCChar(next);
+          i += 2;
+        } else {
+          if (curCell.length < 256) curCell += ch;
+          i++;
+        }
+      } else if (hasQuote && ch === quote && atFieldStart) {
+        inQuotes = true;
+        cellQuoted = true;
+        atFieldStart = false;
+        i++;
+      } else if (ch === sep) {
+        pushField();
+        i++;
+      } else if (ch === '\r' || ch === '\n') {
+        hasEol = true;
+        i += (ch === '\r' && i + 1 < limit && sample[i + 1] === '\n') ? 2 : 1;
+        break;
+      } else {
+        atFieldStart = false;
+        if (curCell.length < 256) curCell += ch;
+        i++;
+      }
+    }
+
+    pushField();
+    records.push({
+      start,
+      end: i,
+      cells,
+      rawCols,
+      nonEmpty,
+      lastNonEmptyCol,
+      firstTrimmed: (cells[0] ?? '').trim(),
+      isQuotedCell0,
+      hasEol,
+    });
+  }
+
+  return records;
+}
+
+function isMetadataCommentRecord(
+  rec: ScannedMetaRecord,
+  tableCols: number,
+  nextRec: ScannedMetaRecord | undefined,
+  activeCommentChar: string
+): boolean {
+  if (rec.isQuotedCell0 || !rec.firstTrimmed) return false;
+  const s = rec.firstTrimmed;
+  if (META_EXCEL_ERROR_TOKENS.has(s.toLowerCase())) return false;
+  if (activeCommentChar && s.startsWith(activeCommentChar)) return true;
+
+  if (s.startsWith('##')) return true;
+  if (s.startsWith('//')) {
+    if (tableCols >= 2 && rec.rawCols < tableCols) return true;
+    if (s.startsWith('// ') || s.startsWith('//\t')) return true;
+    // Protect protocol-relative URLs (e.g. //cdn.example.com/file.js) when full width
+    if (!/^\/\/[^\s/]+\.[a-z]{2,}/i.test(s)) return true;
+    return false;
+  }
+  if (s.startsWith('--')) {
+    if (tableCols >= 2 && rec.rawCols < tableCols) return true;
+    if (s.startsWith('-- ') || s.startsWith('--\t') || /^-{3,}$/.test(s)) return true;
+    return false;
+  }
+  if (s.startsWith('#')) {
+    if (tableCols >= 2 && rec.rawCols < tableCols) return true;
+    // Protect literal '#' or '#CHROM' / '#id' table headers at full table width
+    if (s === '#') return false;
+    if (s.startsWith('# ') || s.startsWith('#\t')) {
+      return tableCols === 1 ? Boolean(nextRec) : Boolean(nextRec && nextRec.rawCols === tableCols);
+    }
+    return false;
+  }
+  return false;
+}
+
+interface TableBlockProfile {
+  readonly tableCols: number;
+  readonly tableNonEmpty: number;
+  readonly runStart: number;
+  readonly score: number;
+  readonly usableLen: number;
+}
+
+function findTableBlockProfile(
+  records: readonly ScannedMetaRecord[],
+  maxPreambleRows: number,
+  activeCommentChar: string,
+  hitScanLimit: boolean
+): TableBlockProfile {
+  const usableLen = (hitScanLimit && records.length > 1 && !records[records.length - 1].hasEol)
+    ? records.length - 1
+    : records.length;
+
+  const candidateWidths = new Set<number>();
+  for (let i = 0; i < usableLen; i++) {
+    const r = records[i];
+    if (r.rawCols >= 2 && r.nonEmpty >= 2) candidateWidths.add(r.rawCols);
+  }
+
+  let bestCols = 1;
+  let bestNonEmpty = 1;
+  let bestRunStart = 0;
+  let bestScore = 0;
+
+  for (const w of candidateWidths) {
+    // Find earliest runStart <= maxPreambleRows with >= 2 consecutive non-blank records of width w
+    let runStart = -1;
+    for (let i = 0; i < usableLen && i <= maxPreambleRows; i++) {
+      const r = records[i];
+      if (r.rawCols !== w || r.nonEmpty < 2) continue;
+      if (isMetadataCommentRecord(r, w, records[i + 1], activeCommentChar)) continue;
+      // Find next non-blank record
+      let nextIdx = i + 1;
+      while (nextIdx < usableLen && records[nextIdx].nonEmpty === 0) nextIdx++;
+      if (nextIdx < usableLen && records[nextIdx].rawCols === w && nextIdx === i + 1) {
+        runStart = i;
+        break;
+      }
+    }
+    if (runStart === -1) continue;
+
+    let tailTotal = 0;
+    let tailMatches = 0;
+    let contigRun = 0;
+    let inContig = true;
+    const nonEmptyCounts: number[] = [];
+
+    for (let i = runStart; i < usableLen; i++) {
+      const r = records[i];
+      if (r.nonEmpty === 0) {
+        inContig = false;
+        continue;
+      }
+      tailTotal++;
+      if (r.rawCols === w) {
+        tailMatches++;
+        nonEmptyCounts.push(r.nonEmpty);
+        if (inContig) contigRun++;
+      } else {
+        inContig = false;
+      }
+    }
+    if (tailTotal < 2 || tailMatches < 2) continue;
+    const consistency = tailMatches / tailTotal;
+    if (consistency < 0.7) continue;
+
+    nonEmptyCounts.sort((a, b) => a - b);
+    const medianNonEmpty = nonEmptyCounts[Math.floor(nonEmptyCounts.length / 2)] || 2;
+    const score = consistency * consistency * (tailMatches + contigRun * 0.25) * Math.min(w, 20);
+
+    if (
+      score > bestScore ||
+      (score === bestScore && (w > bestCols || (w === bestCols && runStart < bestRunStart)))
+    ) {
+      bestScore = score;
+      bestCols = w;
+      bestNonEmpty = medianNonEmpty;
+      bestRunStart = runStart;
+    }
+  }
+
+  return { tableCols: bestCols, tableNonEmpty: bestNonEmpty, runStart: bestRunStart, score: bestScore, usableLen };
+}
+
+function hasVerifiedHeaderTypeContrast(records: readonly ScannedMetaRecord[], headerIdx: number, usableLen: number): boolean {
+  const sampleRows: string[][] = [];
+  for (let r = headerIdx; r < usableLen && sampleRows.length < 21; r++) {
+    if (r > headerIdx && records[r].nonEmpty === 0) continue;
+    sampleRows.push(records[r].cells);
+  }
+  if (sampleRows.length < 2) return false;
+  if (!detectHasHeader(sampleRows)) return false;
+
+  const row0 = sampleRows[0];
+  const colCount = row0.length;
+  for (let c = 0; c < colCount; c++) {
+    if (classifyMetaCell(row0[c]) !== 'text') continue;
+    let nonEmpty = 0;
+    let typed = 0;
+    for (let r = 1; r < sampleRows.length; r++) {
+      const k = classifyMetaCell(sampleRows[r][c]);
+      if (k === 'empty') continue;
+      nonEmpty++;
+      if (k !== 'text') typed++;
+    }
+    if (nonEmpty > 0 && typed * 2 >= nonEmpty) return true;
+  }
+  return false;
+}
+
+function evaluatePreambleForDelimiter(
+  records: readonly ScannedMetaRecord[],
+  profile: TableBlockProfile,
+  maxPreambleRows: number,
+  activeCommentChar: string
+): number {
+  const { tableCols, tableNonEmpty, usableLen } = profile;
+  if (usableLen <= 1) return 0;
+
+  const denseThreshold = tableCols >= 2 ? Math.max(2, Math.ceil(tableNonEmpty * 0.7)) : 1;
+  const maxCheck = Math.min(maxPreambleRows, usableLen - 1);
+
+  // Locate first dense table row index k (for padded-sparse Rule D checks)
+  let firstDenseIdx = -1;
+  if (tableCols >= 2) {
+    for (let j = 0; j < usableLen; j++) {
+      const r = records[j];
+      if (r.rawCols === tableCols && r.nonEmpty >= denseThreshold && !isMetadataCommentRecord(r, tableCols, records[j + 1], activeCommentChar)) {
+        // Verify at least one more matching row follows
+        let nextNonBlank = j + 1;
+        while (nextNonBlank < usableLen && records[nextNonBlank].nonEmpty === 0) nextNonBlank++;
+        if (nextNonBlank < usableLen && records[nextNonBlank].rawCols === tableCols) {
+          firstDenseIdx = j;
+          break;
+        }
+      }
+    }
+  }
+
+  let headerTypeContrastCached: boolean | null = null;
+  const checkHeaderContrast = () => {
+    if (headerTypeContrastCached === null) {
+      headerTypeContrastCached = firstDenseIdx > 0
+        ? hasVerifiedHeaderTypeContrast(records, firstDenseIdx, usableLen)
+        : false;
+    }
+    return headerTypeContrastCached;
+  };
+
+  let skipCount = 0;
+  for (let i = 0; i < maxCheck; i++) {
+    const rec = records[i];
+    if (!rec.hasEol) break;
+
+    // Rule A: Blank or delimiter-only row (e.g. empty line or ",,,")
+    if (rec.nonEmpty === 0) {
+      skipCount = i + 1;
+      continue;
+    }
+
+    // Rule B: Comment preamble line (#, ##, //, --)
+    if (isMetadataCommentRecord(rec, tableCols, records[i + 1], activeCommentChar)) {
+      skipCount = i + 1;
+      continue;
+    }
+
+    // Rule C: Unpadded narrow banner / title / key-value row above a wider consistent table
+    if (tableCols >= 2 && firstDenseIdx > i && rec.rawCols < tableCols) {
+      skipCount = i + 1;
+      continue;
+    }
+
+    // Rule D: Excel-padded sparse banner / key-value row (same rawCols due to trailing commas)
+    if (
+      tableCols >= 2 &&
+      firstDenseIdx > i &&
+      rec.rawCols === tableCols &&
+      rec.nonEmpty >= 1 &&
+      rec.nonEmpty <= 2 &&
+      rec.nonEmpty < tableNonEmpty &&
+      rec.lastNonEmptyCol < rec.nonEmpty &&
+      (rec.nonEmpty * 2 <= tableNonEmpty || (rec.nonEmpty === 2 && rec.firstTrimmed.endsWith(':'))) &&
+      classifyMetaCell(rec.firstTrimmed) === 'text'
+    ) {
+      let hasSeparatorBetween = false;
+      for (let m = i + 1; m < firstDenseIdx; m++) {
+        const mid = records[m];
+        if (
+          mid.nonEmpty === 0 ||
+          mid.rawCols < tableCols ||
+          isMetadataCommentRecord(mid, tableCols, records[m + 1], activeCommentChar)
+        ) {
+          hasSeparatorBetween = true;
+          break;
+        }
+      }
+      const hasExplicitLabel = rec.firstTrimmed.includes(':') || /^[-=]{3,}$/.test(rec.firstTrimmed) || /^sep=.?$/i.test(rec.firstTrimmed);
+      if (hasSeparatorBetween || checkHeaderContrast() || hasExplicitLabel) {
+        skipCount = i + 1;
+        continue;
+      }
+    }
+
+    break;
+  }
+
+  // Never strip if no non-blank, non-comment data/header row remains
+  if (skipCount > 0) {
+    let hasRemainingContent = false;
+    for (let j = skipCount; j < usableLen; j++) {
+      const r = records[j];
+      if (r.nonEmpty === 0) continue;
+      if (isMetadataCommentRecord(r, tableCols, records[j + 1], activeCommentChar)) continue;
+      const t = r.firstTrimmed;
+      const isTrailingComment = !r.isQuotedCell0 && !META_EXCEL_ERROR_TOKENS.has(t.toLowerCase()) && (
+        t.startsWith('##') || t.startsWith('# ') || t.startsWith('#\t') ||
+        t.startsWith('//') || t.startsWith('-- ') || t.startsWith('--\t')
+      );
+      if (!isTrailingComment) {
+        hasRemainingContent = true;
+        break;
+      }
+    }
+    if (!hasRemainingContent) return 0;
+  }
+
+  return skipCount;
+}
+
+export function detectMetadataHeaderPrefix(
+  sample: string,
+  options?: MetadataHeaderOptions
+): MetadataHeaderResult {
+  if (!sample || typeof sample !== 'string') return { bodyStart: 0, skippedRows: 0 };
+  const baseOffset = sample.charCodeAt(0) === 0xFEFF ? 1 : 0;
+  if (baseOffset >= sample.length) return { bodyStart: 0, skippedRows: 0 };
+
+  const quoteChar = options?.quoteChar !== undefined ? normalizeQuoteChar(options.quoteChar) : '"';
+  const escapeMode = normalizeEscapeMode(options?.escapeMode);
+  const activeCommentChar = normalizeCommentChar(options?.commentChar);
+  const maxPreambleRows = Math.max(1, Math.min(100, options?.maxPreambleRows ?? 50));
+  const maxRecords = Math.max(maxPreambleRows + 16, 64);
+  const hitScanLimit = sample.length > baseOffset + META_MAX_SCAN_CHARS;
+
+  let chosenSep: string;
+  let chosenRecords: ScannedMetaRecord[];
+  let chosenProfile: TableBlockProfile;
+  let detectedDelimiter: string | undefined;
+
+  if (options?.delimiter) {
+    chosenSep = normalizeDelimiter(options.delimiter);
+    chosenRecords = scanLeadingRecords(sample, baseOffset, chosenSep, quoteChar, escapeMode, maxRecords);
+    chosenProfile = findTableBlockProfile(chosenRecords, maxPreambleRows, activeCommentChar, hitScanLimit);
+  } else {
+    let bestSep = '';
+    let bestRecords: ScannedMetaRecord[] | null = null;
+    let bestProfile: TableBlockProfile | null = null;
+
+    for (const cand of DEFAULT_DELIMITERS) {
+      if (sample.indexOf(cand, baseOffset) === -1) continue;
+      const recs = scanLeadingRecords(sample, baseOffset, cand, quoteChar, escapeMode, maxRecords);
+      const prof = findTableBlockProfile(recs, maxPreambleRows, activeCommentChar, hitScanLimit);
+      if (prof.score > 0 && (!bestProfile || prof.score > bestProfile.score)) {
+        bestSep = cand;
+        bestRecords = recs;
+        bestProfile = prof;
+      }
+    }
+
+    if (bestProfile && bestRecords) {
+      chosenSep = bestSep;
+      chosenRecords = bestRecords;
+      chosenProfile = bestProfile;
+      detectedDelimiter = bestSep;
+    } else {
+      chosenSep = SeparatorDetector.detect(sample, undefined, quoteChar, activeCommentChar);
+      chosenRecords = scanLeadingRecords(sample, baseOffset, chosenSep, quoteChar, escapeMode, maxRecords);
+      chosenProfile = findTableBlockProfile(chosenRecords, maxPreambleRows, activeCommentChar, hitScanLimit);
+    }
+  }
+
+  const skippedRows = evaluatePreambleForDelimiter(chosenRecords, chosenProfile, maxPreambleRows, activeCommentChar);
+  if (skippedRows <= 0 || skippedRows >= chosenRecords.length) {
+    return { bodyStart: 0, skippedRows: 0, ...(detectedDelimiter ? { detectedDelimiter } : {}) };
+  }
+
+  return {
+    bodyStart: chosenRecords[skippedRows].start,
+    skippedRows,
+    ...(detectedDelimiter ? { detectedDelimiter } : {}),
+  };
+}
+
+export function detectQuotedEmptyStrings(sample: string, sep = ',', quoteChar = '"'): boolean {
+  if (!sample || !quoteChar) return false;
+  const len = Math.min(sample.length, 8192);
+  let hasQuotedEmpty = false;
+  let hasUnquotedField = false;
+  let inQuotes = false;
+  let atFieldStart = true;
+  let fieldWasQuoted = false;
+  let fieldLen = 0;
+
+  const finishField = () => {
+    if (fieldWasQuoted) {
+      if (fieldLen === 0) hasQuotedEmpty = true;
+    } else {
+      hasUnquotedField = true;
+    }
+    atFieldStart = true;
+    fieldWasQuoted = false;
+    fieldLen = 0;
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = sample[i];
+    if (inQuotes) {
+      if (ch === quoteChar) {
+        if (i + 1 < len && sample[i + 1] === quoteChar) {
+          fieldLen++;
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        fieldLen++;
+      }
+    } else if (ch === quoteChar && atFieldStart) {
+      inQuotes = true;
+      fieldWasQuoted = true;
+      atFieldStart = false;
+    } else if (ch === sep) {
+      finishField();
+      if (hasQuotedEmpty && hasUnquotedField) return true;
+    } else if (ch === '\r' || ch === '\n') {
+      finishField();
+      if (hasQuotedEmpty && hasUnquotedField) return true;
+      if (ch === '\r' && i + 1 < len && sample[i + 1] === '\n') i++;
+    } else {
+      fieldLen++;
+      if (atFieldStart && !(i === 0 && ch === '\uFEFF')) atFieldStart = false;
+    }
+  }
+  if (!inQuotes && (fieldWasQuoted || fieldLen > 0)) finishField();
+  return hasQuotedEmpty && hasUnquotedField;
 }
 
 export function normalizeLineTerminator(eol?: string | null): '\r\n' | '\n' | '\r' {
@@ -86,13 +763,16 @@ function resolveDialect(base: CsvDialect, override?: Partial<CsvDialect>): CsvDi
   return {
     ...merged,
     delimiter: normalizeDelimiter(merged.delimiter),
+    quoteChar: merged.quoteChar !== undefined ? normalizeQuoteChar(merged.quoteChar) : base.quoteChar,
     escapeMode: normalizeEscapeMode(merged.escapeMode),
+    nullToken: merged.nullToken !== undefined ? normalizeNullToken(merged.nullToken) : (base.nullToken ?? ''),
+    commentChar: merged.commentChar !== undefined ? normalizeCommentChar(merged.commentChar) : (base.commentChar ?? ''),
     lineTerminator: normalizeLineTerminator(merged.lineTerminator),
   };
 }
 
-const unescapeChar = (ch: string) =>
-  ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch;
+const unescapeCChar = (ch: string) =>
+  ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch === '0' ? '\0' : ch;
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -138,6 +818,34 @@ function decodeHtmlEntities(str: string): string {
     }
     return match;
   });
+}
+
+const GB18030_MAX_BMP_PTR = 39419;            // 0x84 0x31 0xA4 0x39 -> U+FFFF
+const GB18030_SUPP_BASE_PTR = 189000;         // 0x90 0x30 0x81 0x30 -> U+10000
+const GB18030_MIN_EVIDENCE_SUPP_PTR = 250440; // U+1F000 (Emoji/Symbols + CJK Ext B-I)
+const GB18030_MAX_EVIDENCE_SUPP_PTR = 385607; // U+3FFFF
+const GB18030_MAX_SUPP_PTR = 1237575;         // 0xE3 0x32 0x9A 0x35 -> U+10FFFF
+const GB18030_FFFD_PTR = 39417;               // 0x84 0x31 0xA4 0x37 -> U+FFFD
+
+function writeGb18030Pointer(out: Uint8Array, pos: number, ptr: number): number {
+  let n = ptr;
+  const b3 = (n % 10) + 0x30; n = (n / 10) | 0;
+  const b2 = (n % 126) + 0x81; n = (n / 126) | 0;
+  const b1 = (n % 10) + 0x30; n = (n / 10) | 0;
+  out[pos] = n + 0x81;
+  out[pos + 1] = b1;
+  out[pos + 2] = b2;
+  out[pos + 3] = b3;
+  return pos + 4;
+}
+
+function packGb18030Pointer(ptr: number): number {
+  let n = ptr;
+  const b3 = (n % 10) + 0x30; n = (n / 10) | 0;
+  const b2 = (n % 126) + 0x81; n = (n / 126) | 0;
+  const b1 = (n % 10) + 0x30; n = (n / 10) | 0;
+  const b0 = n + 0x81;
+  return (((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) >>> 0);
 }
 
 export class EncodingDetector {
@@ -230,61 +938,92 @@ export class EncodingDetector {
     if (highBytes === 0 || utf8Invalid === 0) return 'utf-8';
 
     // 3. Non-UTF-8 Heuristic Classification (Shift-JIS, GB18030/GBK, Windows-1251, Windows-1252)
-    const scanDbcs = (
-      isLead: (b: number) => boolean,
-      trailMax: number,
-      isSingle: ((b: number) => boolean) | null,
-      onPair: (b0: number, b1: number) => void
-    ) => {
-      let pairsCount = 0;
-      let invalid = 0;
-      for (let i = 0; i < len;) {
-        const b0 = bytes[i];
-        if (b0 < 0x80 || isSingle?.(b0)) {
-          i++;
-        } else if (isLead(b0)) {
-          if (i + 1 >= len) {
-            if (!isTruncatedSample) invalid++;
-            break;
-          }
-          const b1 = bytes[i + 1];
-          if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= trailMax)) {
-            pairsCount++;
-            onPair(b0, b1);
-            i += 2;
-          } else {
-            invalid++;
-            i++;
-          }
-        } else {
-          invalid++;
-          i++;
-        }
-      }
-      return { pairs: pairsCount, invalid };
-    };
-
+    let sjisPairs = 0;
+    let sjisInvalid = 0;
     let sjisLowLeadPairs = 0;
     let sjisHighTrailPairs = 0;
     let win1252SmartPunctPairs = 0;
-    const sjis = scanDbcs(
-      (b) => (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xEF),
-      0xFC,
-      (b) => b >= 0xA1 && b <= 0xDF,
-      (b0, b1) => {
-        if (b0 <= 0x9F) sjisLowLeadPairs++;
-        if (b1 >= 0x80) sjisHighTrailPairs++;
-        else if (b0 >= 0x91 && b0 <= 0x97) win1252SmartPunctPairs++;
+    for (let i = 0; i < len;) {
+      const b0 = bytes[i];
+      if (b0 < 0x80 || (b0 >= 0xA1 && b0 <= 0xDF)) {
+        i++;
+      } else if ((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xEF)) {
+        if (i + 1 >= len) {
+          if (!isTruncatedSample) sjisInvalid++;
+          break;
+        }
+        const b1 = bytes[i + 1];
+        if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFC)) {
+          sjisPairs++;
+          if (b0 <= 0x9F) sjisLowLeadPairs++;
+          if (b1 >= 0x80) sjisHighTrailPairs++;
+          else if (b0 >= 0x91 && b0 <= 0x97) win1252SmartPunctPairs++;
+          i += 2;
+        } else {
+          sjisInvalid++;
+          i++;
+        }
+      } else {
+        sjisInvalid++;
+        i++;
       }
-    );
+    }
 
+    let gbPairs = 0;
     let gb2312CorePairs = 0;
-    const gbk = scanDbcs(
-      (b) => b >= 0x81 && b <= 0xFE,
-      0xFE,
-      null,
-      (b0, b1) => { if (b0 >= 0xA1 && b0 <= 0xD7 && b1 >= 0xA1) gb2312CorePairs++; }
-    );
+    let gb4ByteCount = 0;
+    let gb4ByteEvidence = 0;
+    let gbInvalid = 0;
+    for (let i = 0; i < len;) {
+      const b0 = bytes[i];
+      if (b0 <= 0x80) {
+        // ASCII 0x00..0x7F plus GBK/GB18030 single-byte Euro alias 0x80
+        i++;
+      } else if (b0 <= 0xFE) {
+        if (i + 1 >= len) {
+          if (!isTruncatedSample) gbInvalid++;
+          break;
+        }
+        const b1 = bytes[i + 1];
+        if ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFE)) {
+          gbPairs++;
+          if (b0 >= 0xA1 && b0 <= 0xD7 && b1 >= 0xA1) gb2312CorePairs++;
+          i += 2;
+        } else if (b1 >= 0x30 && b1 <= 0x39) {
+          if (i + 3 >= len) {
+            if (
+              !isTruncatedSample ||
+              b0 > 0xE3 || (b0 > 0x84 && b0 < 0x90) ||
+              (i + 2 < len && (bytes[i + 2] < 0x81 || bytes[i + 2] > 0xFE))
+            ) {
+              gbInvalid++;
+            }
+            break;
+          }
+          const b2 = bytes[i + 2];
+          const b3 = bytes[i + 3];
+          if (b2 >= 0x81 && b2 <= 0xFE && b3 >= 0x30 && b3 <= 0x39) {
+            const ptr = (((b0 - 0x81) * 10 + (b1 - 0x30)) * 126 + (b2 - 0x81)) * 10 + (b3 - 0x30);
+            if (ptr <= GB18030_MAX_BMP_PTR || (ptr >= GB18030_SUPP_BASE_PTR && ptr <= GB18030_MAX_SUPP_PTR)) {
+              gb4ByteCount++;
+              if (ptr <= GB18030_MAX_BMP_PTR || (ptr >= GB18030_MIN_EVIDENCE_SUPP_PTR && ptr <= GB18030_MAX_EVIDENCE_SUPP_PTR)) {
+                gb4ByteEvidence++;
+              }
+              i += 4;
+              continue;
+            }
+          }
+          gbInvalid++;
+          i++;
+        } else {
+          gbInvalid++;
+          i++;
+        }
+      } else {
+        gbInvalid++;
+        i++;
+      }
+    }
 
     const isCyrillicUpper = (b: number) => (b >= 0xC0 && b <= 0xDF) || b === 0xA8;
     const isCyrillicLower = (b: number) => (b >= 0xE0 && b <= 0xFF) || b === 0xB8;
@@ -311,21 +1050,21 @@ export class EncodingDetector {
     }
 
     if (
-      sjis.invalid === 0 &&
+      sjisInvalid === 0 &&
       sjisLowLeadPairs > 0 &&
-      (sjisHighTrailPairs > 0 || (sjis.pairs >= 2 && win1252SmartPunctPairs === 0)) &&
-      sjis.pairs * 2 >= highBytes * 0.5
+      (sjisHighTrailPairs > 0 || (sjisPairs >= 2 && win1252SmartPunctPairs === 0)) &&
+      sjisPairs * 2 >= highBytes * 0.5
     ) {
       return 'shift_jis';
     }
     if (
       cyrillicWordRuns > 0 &&
       cyrillicBytes >= highBytes * 0.75 &&
-      (gbk.invalid > 0 || gb2312CorePairs === 0 || cyrillicLowerBytes >= cyrillicBytes * 0.5)
+      (gbInvalid > 0 || (gb2312CorePairs === 0 && gb4ByteCount === 0) || (gb4ByteCount === 0 && cyrillicLowerBytes >= cyrillicBytes * 0.5))
     ) {
       return 'windows-1251';
     }
-    if (gbk.invalid === 0 && gb2312CorePairs > 0 && gbk.pairs > 0) {
+    if (gbInvalid === 0 && ((gb2312CorePairs > 0 && gbPairs > 0) || gb4ByteEvidence > 0)) {
       return 'gb18030';
     }
 
@@ -357,26 +1096,92 @@ export class EncodingDetector {
   }
 }
 
-export class SeparatorDetector {
-  private static readonly CANDIDATES = [',', '\t', ';', '|'];
-  private static readonly SAMPLE_LIMIT = 2000;
+const DEFAULT_DELIMITERS: readonly string[] = [',', '\t', ';', '|', '\x01'];
 
-  static detect(sample: string, candidates: readonly string[] = SeparatorDetector.CANDIDATES): string {
-    if (!sample || typeof sample !== 'string') return ',';
-    const text = sample.length > SeparatorDetector.SAMPLE_LIMIT ? sample.slice(0, SeparatorDetector.SAMPLE_LIMIT) : sample;
-    const counts = new Array<number>(candidates.length).fill(0);
-    let inQuotes = false;
+function scanUnquotedSample(
+  sample: string,
+  limit: number,
+  quoteChar: string,
+  delimiters: readonly string[],
+  onDelimiter?: (idx: number) => void,
+  onEol?: (eol: '\r\n' | '\n' | '\r') => void,
+  commentChar = ''
+): void {
+  const len = Math.min(sample.length, limit);
+  const hasQuote = quoteChar.length > 0;
+  const singleDelim = delimiters.length === 1 ? delimiters[0] : '';
+  const tabIsDelimiter = singleDelim ? singleDelim === '\t' : delimiters.includes('\t');
+  let inQuotes = false;
+  let atFieldStart = true;
+  let atLineStart = true;
 
-    for (let i = 0, len = text.length; i < len; i++) {
-      const char = text[i];
-      if (char === '"') {
-        if (inQuotes && i + 1 < len && text[i + 1] === '"') i++;
-        else inQuotes = !inQuotes;
-      } else if (!inQuotes) {
-        const idx = candidates.indexOf(char);
-        if (idx !== -1) counts[idx]++;
+  for (let i = 0; i < len; i++) {
+    if (commentChar && !inQuotes && atLineStart) {
+      let checkIdx = i;
+      if (checkIdx === 0 && sample.charCodeAt(0) === 0xFEFF) checkIdx++;
+      while (checkIdx < len && (sample[checkIdx] === ' ' || (sample[checkIdx] === '\t' && !tabIsDelimiter))) checkIdx++;
+      if (checkIdx < len && sample.startsWith(commentChar, checkIdx)) {
+        i = checkIdx + commentChar.length;
+        while (i < len && sample[i] !== '\n' && sample[i] !== '\r') i++;
+        if (i < len && sample[i] === '\r' && i + 1 < len && sample[i + 1] === '\n') i++;
+        atFieldStart = true;
+        atLineStart = true;
+        continue;
       }
     }
+
+    const ch = sample[i];
+    if (inQuotes) {
+      if (ch === quoteChar) {
+        if (i + 1 < len && sample[i + 1] === quoteChar) i++;
+        else inQuotes = false;
+      }
+    } else if (hasQuote && ch === quoteChar && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+      atLineStart = false;
+    } else if (ch === '\r') {
+      if (i + 1 < len && sample[i + 1] === '\n') {
+        onEol?.('\r\n');
+        i++;
+      } else if (i + 1 < sample.length && sample[i + 1] === '\n') {
+        onEol?.('\r\n');
+        break;
+      } else {
+        onEol?.('\r');
+      }
+      atFieldStart = true;
+      atLineStart = true;
+    } else if (ch === '\n') {
+      onEol?.('\n');
+      atFieldStart = true;
+      atLineStart = true;
+    } else {
+      atLineStart = false;
+      const idx = singleDelim ? (ch === singleDelim ? 0 : -1) : delimiters.indexOf(ch);
+      if (idx !== -1) {
+        onDelimiter?.(idx);
+        atFieldStart = true;
+      } else if (atFieldStart && ch !== ' ' && !(ch === '\t' && !tabIsDelimiter) && !(i === 0 && ch === '\uFEFF')) {
+        atFieldStart = false;
+      }
+    }
+  }
+}
+
+export class SeparatorDetector {
+  private static readonly CANDIDATES = DEFAULT_DELIMITERS;
+  private static readonly SAMPLE_LIMIT = 2000;
+
+  static detect(
+    sample: string,
+    candidates: readonly string[] = SeparatorDetector.CANDIDATES,
+    quoteChar = '"',
+    commentChar = ''
+  ): string {
+    if (!sample || typeof sample !== 'string') return ',';
+    const counts = new Array<number>(candidates.length).fill(0);
+    scanUnquotedSample(sample, SeparatorDetector.SAMPLE_LIMIT, quoteChar, candidates, (idx) => { counts[idx]++; }, undefined, commentChar);
 
     let maxCount = 0, dominantIndex = 0;
     for (let j = 0; j < counts.length; j++) {
@@ -392,33 +1197,15 @@ export class SeparatorDetector {
 export class LineTerminatorDetector {
   private static readonly SAMPLE_LIMIT = 8192;
 
-  static detect(sample: string, quoteChar = '"'): '\r\n' | '\n' | '\r' | null {
+  static detect(sample: string, quoteChar = '"', delimiter?: string, commentChar = ''): '\r\n' | '\n' | '\r' | null {
     if (!sample || typeof sample !== 'string') return null;
-    const len = Math.min(sample.length, LineTerminatorDetector.SAMPLE_LIMIT);
-    let inQuotes = false;
     let crlf = 0, lf = 0, cr = 0;
-
-    for (let i = 0; i < len; i++) {
-      const ch = sample[i];
-      if (ch === quoteChar) {
-        if (inQuotes && i + 1 < len && sample[i + 1] === quoteChar) i++;
-        else inQuotes = !inQuotes;
-      } else if (!inQuotes) {
-        if (ch === '\r') {
-          if (i + 1 < len && sample[i + 1] === '\n') {
-            crlf++;
-            i++;
-          } else if (i + 1 < sample.length && sample[i + 1] === '\n') {
-            crlf++;
-            break;
-          } else {
-            cr++;
-          }
-        } else if (ch === '\n') {
-          lf++;
-        }
-      }
-    }
+    const delimiters = delimiter ? [delimiter] : DEFAULT_DELIMITERS;
+    scanUnquotedSample(sample, LineTerminatorDetector.SAMPLE_LIMIT, quoteChar, delimiters, undefined, (eol) => {
+      if (eol === '\r\n') crlf++;
+      else if (eol === '\n') lf++;
+      else cr++;
+    }, commentChar);
 
     if (crlf === 0 && lf === 0 && cr === 0) return null;
     if (crlf >= lf && crlf >= cr) return '\r\n';
@@ -439,8 +1226,17 @@ export interface EncodeResult {
 export interface StreamingTextDecoder {
   readonly encoding: string;
   readonly hasBom: boolean;
+  readonly isConfirmed: boolean;
   decode(bytes: Uint8Array, isFinal: boolean): string;
   decodeSlice(bytes: Uint8Array, isFinal?: boolean): string;
+}
+
+function growByteBuffer(out: Uint8Array, pos: number, needed: number): Uint8Array<ArrayBuffer> {
+  let nextLen = Math.max(16, out.length * 2);
+  while (nextLen < pos + needed) nextLen *= 2;
+  const grown = new Uint8Array(nextLen);
+  grown.set(out.subarray(0, pos));
+  return grown;
 }
 
 function makeUtf8EncodeResult(
@@ -518,6 +1314,30 @@ export class TextCodec {
           map.set(cp, pairs[i]);
         }
       }
+
+      if (encoding === 'gb18030') {
+        const count = GB18030_MAX_BMP_PTR + 1;
+        const buf4 = new Uint8Array(count * 5);
+        let p4 = 0;
+        for (let ptr = 0; ptr < count; ptr++) {
+          p4 = writeGb18030Pointer(buf4, p4, ptr);
+          buf4[p4++] = 0x0A;
+        }
+        let lines4: string[];
+        try {
+          lines4 = new TextDecoder('gb18030', { fatal: true }).decode(buf4).split('\n');
+        } catch {
+          lines4 = dec.decode(buf4).split('\n');
+        }
+        for (let ptr = 0; ptr < count; ptr++) {
+          const s = lines4[ptr];
+          if (!s || (s === '\uFFFD' && ptr !== GB18030_FFFD_PTR)) continue;
+          const cp = s.codePointAt(0)!;
+          if (s.length === (cp > 0xFFFF ? 2 : 1) && !map.has(cp)) {
+            map.set(cp, packGb18030Pointer(ptr));
+          }
+        }
+      }
     } else {
       const upperBytes = new Uint8Array(128);
       for (let i = 0; i < 128; i++) upperBytes[i] = i + 128;
@@ -575,27 +1395,60 @@ export class TextCodec {
       return makeUtf8EncodeResult(text, false, true);
     }
 
-    const isMultiByte = encoding === 'shift_jis' || encoding === 'gb18030';
-    const out = new Uint8Array(isMultiByte ? text.length * 2 : text.length);
+    const isGb18030 = encoding === 'gb18030';
+    let out = new Uint8Array((encoding === 'shift_jis' || isGb18030) ? text.length * 2 : text.length);
     let pos = 0;
 
-    for (let i = 0, len = text.length; i < len; i++) {
-      const c0 = text.charCodeAt(i);
-      if (c0 < 0x80) {
-        out[pos++] = c0;
-        continue;
+    if (isGb18030) {
+      for (let i = 0, len = text.length; i < len; i++) {
+        const c0 = text.charCodeAt(i);
+        if (c0 < 0x80) {
+          if (pos >= out.length) out = growByteBuffer(out, pos, 1);
+          out[pos++] = c0;
+          continue;
+        }
+        const cp = text.codePointAt(i)!;
+        if (cp > 0xFFFF) {
+          i++;
+          if (pos + 4 > out.length) out = growByteBuffer(out, pos, 4);
+          pos = writeGb18030Pointer(out, pos, cp - 0x10000 + GB18030_SUPP_BASE_PTR);
+          continue;
+        }
+        const encoded = map.get(cp);
+        if (encoded === undefined) {
+          return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
+        }
+        if (encoded > 0xFFFF) {
+          if (pos + 4 > out.length) out = growByteBuffer(out, pos, 4);
+          out[pos++] = (encoded >>> 24) & 0xFF;
+          out[pos++] = (encoded >>> 16) & 0xFF;
+          out[pos++] = (encoded >>> 8) & 0xFF;
+          out[pos++] = encoded & 0xFF;
+        } else {
+          if (pos + 2 > out.length) out = growByteBuffer(out, pos, 2);
+          out[pos++] = (encoded >>> 8) & 0xFF;
+          out[pos++] = encoded & 0xFF;
+        }
       }
-      const cp = text.codePointAt(i)!;
-      if (cp > 0xFFFF) i++;
-      const encoded = map.get(cp);
-      if (encoded === undefined) {
-        return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
-      }
-      if (encoded > 0xFF) {
-        out[pos++] = (encoded >> 8) & 0xFF;
-        out[pos++] = encoded & 0xFF;
-      } else {
-        out[pos++] = encoded;
+    } else {
+      for (let i = 0, len = text.length; i < len; i++) {
+        const c0 = text.charCodeAt(i);
+        if (c0 < 0x80) {
+          out[pos++] = c0;
+          continue;
+        }
+        const cp = text.codePointAt(i)!;
+        if (cp > 0xFFFF) i++;
+        const encoded = map.get(cp);
+        if (encoded === undefined) {
+          return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
+        }
+        if (encoded > 0xFF) {
+          out[pos++] = (encoded >> 8) & 0xFF;
+          out[pos++] = encoded & 0xFF;
+        } else {
+          out[pos++] = encoded;
+        }
       }
     }
 
@@ -616,9 +1469,10 @@ export class TextCodec {
     const fatalExplicit = Boolean(options?.fatalExplicit);
     let encoding = explicit ? String(options!.encoding).toLowerCase() : 'utf-8';
     let hasBom = false;
-    let bomDetected = false;
+    let confirmed = explicit && !fatalExplicit;
     let initialized = false;
     let decoder: TextDecoder | null = null;
+    let decoderFatal = false;
     let utf8Tail: Uint8Array | null = null;
 
     const ensureInit = (bytes: Uint8Array) => {
@@ -631,23 +1485,33 @@ export class TextCodec {
         encoding = EncodingDetector.detect(bytes);
         hasBom = bomEnc !== null;
       }
-      bomDetected = hasBom;
+      if (hasBom || encoding !== 'utf-8') {
+        confirmed = true;
+      }
     };
 
-    const isFatalUtf8 = () => (!explicit || fatalExplicit) && !bomDetected && encoding === 'utf-8';
+    const isFatalUtf8 = () => (!explicit || fatalExplicit) && !confirmed && encoding === 'utf-8';
 
     return {
       get encoding() { return encoding; },
       get hasBom() { return hasBom; },
+      get isConfirmed() { return confirmed; },
       decode(bytes: Uint8Array, isFinal: boolean): string {
         if (bytes.length === 0 && !initialized) return '';
         ensureInit(bytes);
-        decoder ||= new TextDecoder(encoding, { fatal: isFatalUtf8() });
+        if (!decoder) {
+          decoderFatal = isFatalUtf8();
+          decoder = new TextDecoder(encoding, { fatal: decoderFatal });
+        }
         try {
+          const prevTailLen = utf8Tail ? utf8Tail.length : 0;
           const text = decoder.decode(bytes, { stream: !isFinal });
-          utf8Tail = (isFatalUtf8() && !isFinal)
+          utf8Tail = (decoderFatal && !isFinal)
             ? EncodingDetector.getIncompleteUtf8Tail(bytes)
             : null;
+          if (!confirmed && text.length > 0 && text.length < prevTailLen + bytes.byteLength - (utf8Tail ? utf8Tail.length : 0)) {
+            confirmed = true;
+          }
           return text;
         } catch {
           let fullBytes = bytes;
@@ -659,6 +1523,8 @@ export class TextCodec {
           }
           hasBom = false;
           encoding = EncodingDetector.detectFallback(fullBytes);
+          confirmed = true;
+          decoderFatal = false;
           decoder = new TextDecoder(encoding, { fatal: false });
           return decoder.decode(fullBytes, { stream: !isFinal });
         }
@@ -667,11 +1533,19 @@ export class TextCodec {
         if (bytes.length === 0) return '';
         ensureInit(bytes);
         try {
-          return new TextDecoder(encoding, { fatal: isFatalUtf8() }).decode(bytes, { stream: !isFinal });
+          const text = new TextDecoder(encoding, { fatal: isFatalUtf8() }).decode(bytes, { stream: !isFinal });
+          if (!confirmed && text.length > 0) {
+            const nextTail = isFinal ? null : EncodingDetector.getIncompleteUtf8Tail(bytes);
+            if (text.length < bytes.byteLength - (nextTail ? nextTail.length : 0)) {
+              confirmed = true;
+            }
+          }
+          return text;
         } catch {
           hasBom = false;
           encoding = EncodingDetector.detectFallback(bytes);
-          return new TextDecoder(encoding, { fatal: false }).decode(bytes);
+          confirmed = true;
+          return new TextDecoder(encoding, { fatal: false }).decode(bytes, { stream: !isFinal });
         }
       },
     };
@@ -682,14 +1556,20 @@ export class CsvParser {
   private dialect: CsvDialect;
   private buffer = '';
   private streamDecoder: StreamingTextDecoder | null = null;
+  private _endedInQuotes = false;
 
   constructor(dialect?: Partial<CsvDialect>) {
     this.dialect = resolveDialect(DEFAULT_CSV_DIALECT, dialect);
   }
 
+  get endedInQuotes(): boolean {
+    return this._endedInQuotes;
+  }
+
   reset(): void {
     this.buffer = '';
     this.streamDecoder = null;
+    this._endedInQuotes = false;
   }
 
   parseChunk(chunk: string | Uint8Array, isLastChunk: boolean): string[][] {
@@ -713,15 +1593,19 @@ export class CsvParser {
     const len = text.length;
     const {
       delimiter: sep,
-      quoteChar: quote,
       commentChar = '',
       trimUnquotedWhitespace: trimUnquoted = false,
       preserveQuotedEmpty = false,
+      nullToken = '',
     } = this.dialect;
-    const isBackslashEscape = this.dialect.escapeMode === 'backslash';
+    const quote = this.dialect.quoteChar ?? '"';
+    const hasQuote = quote.length > 0;
+    const isBackslashEscape = this.dialect.escapeMode === 'backslash' || this.dialect.escapeMode === 'backslash_c';
+    const isCEscape = this.dialect.escapeMode === 'backslash_c';
+    const hasNullToken = nullToken.length > 0;
 
     let parsedRows: string[][] = [];
-    let i = 0, inQuotes = false, cellWasQuoted = false, quoteClosed = false;
+    let i = 0, inQuotes = false, cellWasQuoted = false, quoteClosed = false, atFieldStart = true, cellHadEscape = false;
     let currentCell = '', currentRow: string[] = [];
     let lastSafeIndex = 0, segmentStart = 0;
 
@@ -736,9 +1620,16 @@ export class CsvParser {
         currentCell = currentCell.slice(0, -1);
       }
       const cellVal = (!cellWasQuoted && trimUnquoted) ? currentCell.trim() : currentCell;
-      currentRow.push((preserveQuotedEmpty && cellWasQuoted && cellVal === '') ? QUOTED_EMPTY_CELL : cellVal);
+      if (hasNullToken && !cellWasQuoted && !cellHadEscape && cellVal === nullToken) {
+        currentRow.push('');
+      } else if (preserveQuotedEmpty && cellVal === '' && (cellWasQuoted || (hasNullToken && !cellHadEscape))) {
+        currentRow.push(QUOTED_EMPTY_CELL);
+      } else {
+        currentRow.push(cellVal);
+      }
       currentCell = '';
-      cellWasQuoted = quoteClosed = false;
+      cellWasQuoted = quoteClosed = cellHadEscape = false;
+      atFieldStart = true;
     };
 
     while (i < len) {
@@ -747,26 +1638,53 @@ export class CsvParser {
       if (commentChar && !inQuotes && currentRow.length === 0 && currentCell === '' && i === segmentStart) {
         let checkIdx = i;
         while (checkIdx < len && text[checkIdx] !== sep && (text[checkIdx] === ' ' || text[checkIdx] === '\t')) checkIdx++;
-        if (checkIdx < len && text.startsWith(commentChar, checkIdx)) {
-          i = checkIdx;
-          while (i < len && text[i] !== '\n' && text[i] !== '\r') i++;
-          if (i < len) {
-            i += (text[i] === '\r' && i + 1 < len && text[i + 1] === '\n') ? 2 : 1;
-            lastSafeIndex = segmentStart = i;
-          } else {
-            if (!isLastChunk) break;
-            lastSafeIndex = segmentStart = i;
+        if (checkIdx < len) {
+          if (!isLastChunk && commentChar.length > 1 && checkIdx + commentChar.length > len && commentChar.startsWith(text.slice(checkIdx))) {
+            break;
           }
-          continue;
+          if (text.startsWith(commentChar, checkIdx)) {
+            i = checkIdx;
+            while (i < len && text[i] !== '\n' && text[i] !== '\r') i++;
+            if (i < len) {
+              i += (text[i] === '\r' && i + 1 < len && text[i + 1] === '\n') ? 2 : 1;
+              lastSafeIndex = segmentStart = i;
+            } else {
+              if (!isLastChunk) break;
+              lastSafeIndex = segmentStart = i;
+            }
+            continue;
+          }
         }
       }
 
       if (inQuotes) {
         if (isBackslashEscape && c === '\\') {
           if (i + 1 < len) {
-            if (i > segmentStart) currentCell += text.slice(segmentStart, i);
-            currentCell += unescapeChar(text[i + 1]);
-            segmentStart = i += 2;
+            const next = text[i + 1];
+            if (next === quote || next === '\\') {
+              if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+              currentCell += next;
+              cellHadEscape = true;
+              segmentStart = i += 2;
+            } else if (next === '\n' || next === '\r') {
+              if (next === '\r' && i + 2 >= len && !isLastChunk) break;
+              if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+              if (next === '\r' && i + 2 < len && text[i + 2] === '\n') {
+                currentCell += '\r\n';
+                segmentStart = i += 3;
+              } else {
+                currentCell += next;
+                segmentStart = i += 2;
+              }
+              cellHadEscape = true;
+            } else if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+              if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+              currentCell += unescapeCChar(next);
+              cellHadEscape = true;
+              segmentStart = i += 2;
+            } else {
+              i++;
+            }
           } else if (isLastChunk) i++;
           else break;
         } else if (c === quote) {
@@ -786,19 +1704,39 @@ export class CsvParser {
         }
       } else if (isBackslashEscape && c === '\\') {
         if (i + 1 < len) {
+          atFieldStart = false;
           const next = text[i + 1];
-          if (next === sep || next === quote || next === '\\' || next === 'n' || next === 'r' || next === 't') {
+          if (next === sep || (hasQuote && next === quote) || next === '\\') {
             if (i > segmentStart) currentCell += text.slice(segmentStart, i);
-            currentCell += unescapeChar(next);
+            currentCell += next;
+            cellHadEscape = true;
+            segmentStart = i += 2;
+          } else if (next === '\n' || next === '\r') {
+            if (next === '\r' && i + 2 >= len && !isLastChunk) break;
+            if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+            if (next === '\r' && i + 2 < len && text[i + 2] === '\n') {
+              currentCell += '\r\n';
+              segmentStart = i += 3;
+            } else {
+              currentCell += next;
+              segmentStart = i += 2;
+            }
+            cellHadEscape = true;
+          } else if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+            if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+            currentCell += unescapeCChar(next);
+            cellHadEscape = true;
             segmentStart = i += 2;
           } else i++;
-        } else if (isLastChunk) i++;
-        else break;
-      } else if (c === quote) {
-        if (i > segmentStart) currentCell += text.slice(segmentStart, i);
-        if (trimUnquoted && currentCell.trim() === '') currentCell = '';
+        } else if (isLastChunk) {
+          atFieldStart = false;
+          i++;
+        } else break;
+      } else if (hasQuote && c === quote && atFieldStart) {
+        currentCell = '';
         inQuotes = cellWasQuoted = true;
         quoteClosed = false;
+        atFieldStart = false;
         segmentStart = ++i;
       } else if (c === sep) {
         flushCell(false);
@@ -812,6 +1750,7 @@ export class CsvParser {
         lastSafeIndex = segmentStart = i;
       } else {
         if (quoteClosed && c !== ' ' && c !== '\t') quoteClosed = false;
+        if (atFieldStart && (!trimUnquoted || (c !== ' ' && c !== '\t'))) atFieldStart = false;
         i++;
       }
     }
@@ -823,11 +1762,13 @@ export class CsvParser {
         parsedRows = [];
       }
     } else {
+      const endedUnclosed = inQuotes;
       if (cellWasQuoted || i > segmentStart || currentCell.length > 0 || currentRow.length > 0) {
         flushCell(true);
         parsedRows.push(currentRow);
       }
       this.reset();
+      this._endedInQuotes = endedUnclosed;
     }
 
     return parsedRows;
@@ -1014,37 +1955,64 @@ export class CsvSerializer {
   serialize(matrix: readonly (readonly CellValue[])[], dialect?: Partial<CsvDialect>, rowOffset = 0): string {
     const opts = resolveDialect(this.dialect, dialect);
     const sep = opts.delimiter;
-    const quote = opts.quoteChar || '"';
-    const emptyQuoted = `${quote}${quote}`;
+    const quote = opts.quoteChar ?? '"';
+    const hasQuote = quote.length > 0;
+    const emptyQuoted = hasQuote ? `${quote}${quote}` : '';
     const fw = opts.fixedWidth ?? 0;
     const spaces = fw > 0 ? ' '.repeat(fw) : '';
     const disallowNewlines = opts.allowNewlinesOnSave === false;
     const lineTerm = opts.lineTerminator ?? '\r\n';
-    const isBackslash = opts.escapeMode === 'backslash';
+    const isBackslash = opts.escapeMode === 'backslash' || opts.escapeMode === 'backslash_c';
+    const isCEscape = opts.escapeMode === 'backslash_c';
+    const nullToken = opts.nullToken ?? '';
+    const hasNullToken = nullToken.length > 0;
 
-    return matrix.map((row, r) => row.map((val, c) => {
+    const body = matrix.map((row, r) => row.map((val, c) => {
       if (val === QUOTED_EMPTY_CELL) {
-        if (!opts.preserveQuotedEmpty && !opts.quoteAlways) return fw > 0 ? spaces : '';
+        if (!opts.preserveQuotedEmpty && !opts.quoteAlways) {
+          const out = hasNullToken ? nullToken : '';
+          return fw > out.length ? (spaces + out).slice(-fw) : out;
+        }
         return fw > emptyQuoted.length ? (spaces + emptyQuoted).slice(-fw) : emptyQuoted;
       }
       let cellStr = normalizeCellValue(val);
+      if (hasNullToken && cellStr === '') {
+        return fw > nullToken.length ? (spaces + nullToken).slice(-fw) : nullToken;
+      }
       if (disallowNewlines && (cellStr.includes('\n') || cellStr.includes('\r'))) {
         throw new Error(`Line return in value is not authorized on save (Row ${rowOffset + r + 1}, Col ${c + 1}): save aborted`);
       }
-      let requiresQuote = opts.quoteAlways ?? false;
+      let requiresQuote = hasQuote && (opts.quoteAlways ?? false);
+      const needsNullDisambig = hasNullToken && cellStr === nullToken;
 
       if (isBackslash && cellStr.includes('\\')) cellStr = cellStr.replaceAll('\\', '\\\\');
-      if (cellStr.includes(quote)) {
+      if (isCEscape) {
+        if (cellStr.includes('\r')) cellStr = cellStr.replaceAll('\r', '\\r');
+        if (cellStr.includes('\n')) cellStr = cellStr.replaceAll('\n', '\\n');
+        if (cellStr.includes('\t')) cellStr = cellStr.replaceAll('\t', '\\t');
+        if (cellStr.includes('\0')) cellStr = cellStr.replaceAll('\0', '\\0');
+      }
+      if (hasQuote && cellStr.includes(quote)) {
         requiresQuote = true;
         cellStr = cellStr.replaceAll(quote, isBackslash ? `\\${quote}` : emptyQuoted);
       }
-      if (!requiresQuote && (cellStr.includes(sep) || cellStr.includes('\n') || cellStr.includes('\r'))) {
-        requiresQuote = true;
+      if (!hasQuote) {
+        if (isBackslash && cellStr.includes(sep)) cellStr = cellStr.replaceAll(sep, `\\${sep}`);
+        if (isBackslash && !isCEscape && (cellStr.includes('\n') || cellStr.includes('\r'))) {
+          cellStr = cellStr.replace(/\r\n|\r|\n/g, '\\$&');
+        }
+      } else {
+        if (needsNullDisambig && !isBackslash) requiresQuote = true;
+        if (!requiresQuote && (cellStr.includes(sep) || cellStr.includes('\n') || cellStr.includes('\r'))) {
+          requiresQuote = true;
+        }
+        if (requiresQuote) cellStr = `${quote}${cellStr}${quote}`;
       }
-      if (requiresQuote) cellStr = `${quote}${cellStr}${quote}`;
       if (fw > cellStr.length) cellStr = (spaces + cellStr).slice(-fw);
       return cellStr;
     }).join(sep)).join(lineTerm);
+
+    return (opts.trailingNewline && matrix.length > 0) ? `${body}${lineTerm}` : body;
   }
 
   serializeJson(matrix: readonly (readonly CellValue[])[], options?: { hasHeader?: boolean; pretty?: boolean }): string {
@@ -1207,8 +2175,13 @@ export class CsvChunkWriter {
     const isFirst = Boolean(options?.isFirst);
     if (isFirst) this.rowsEncoded = 0;
     const lineTerm = this.dialect.lineTerminator ?? '\r\n';
-    const serialized = rows.length > 0 ? this.serializer.serialize(rows, this.dialect, this.rowsEncoded) : '';
-    const chunkText = (!isFirst && rows.length > 0) ? `${lineTerm}${serialized}` : serialized;
+    const serialized = rows.length > 0
+      ? this.serializer.serialize(rows, { trailingNewline: false }, this.rowsEncoded)
+      : '';
+    let chunkText = (!isFirst && rows.length > 0) ? `${lineTerm}${serialized}` : serialized;
+    if (options?.isLast && this.dialect.trailingNewline && (this.rowsEncoded + rows.length > 0)) {
+      chunkText += lineTerm;
+    }
     const emitBom = Boolean(isFirst && this.activeHasBom);
     const encoded = TextCodec.encode(chunkText, this.activeEncoding, emitBom);
 

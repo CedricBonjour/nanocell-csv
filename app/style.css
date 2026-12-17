@@ -1812,6 +1812,13 @@ ui-input:has([aria-invalid="true"]) .ctrl-badge {
   text-align: left;
 }
 
+.setting-text-input {
+  width: 176px;
+  flex-shrink: 0;
+  font-family: var(--font-family-mono);
+  text-align: center;
+}
+
 .setting-help-backdrop {
   position: fixed;
   inset: 0;
@@ -2296,7 +2303,8 @@ ui-tabs[disabled] {
 }
 
 .file-info-row ui-list,
-.file-info-row ui-num {
+.file-info-row ui-num,
+.file-info-row .setting-text-input {
   width: 168px;
   height: 28px;
   flex-shrink: 0;

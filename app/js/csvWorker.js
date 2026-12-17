@@ -1,4 +1,19 @@
-import { CsvParser, CsvChunkWriter, SeparatorDetector, TextCodec, LineTerminatorDetector, normalizeDelimiter, normalizeEscapeMode } from '../core/Csv.ts';
+import {
+  CsvParser,
+  CsvChunkWriter,
+  SeparatorDetector,
+  TextCodec,
+  LineTerminatorDetector,
+  normalizeDelimiter,
+  normalizeQuoteChar,
+  normalizeEscapeMode,
+  normalizeNullToken,
+  normalizeCommentChar,
+  normalizePreserveQuotedEmptyMode,
+  parseSepDirectiveLine,
+  detectMetadataHeaderPrefix,
+  detectQuotedEmptyStrings,
+} from '../core/Csv.ts';
 import { PREVIEW_GAP_CELL } from '../core/Dataframe.ts';
 import { deriveRemoteFileName, parseContentDispositionFilename, parseContentRange } from './utils.js';
 
@@ -90,27 +105,6 @@ function computeExpectedColCount(rows) {
   return bestCols;
 }
 
-function endsInQuotes(text, startInQuotes = false, escapeMode = 'rfc') {
-  const isBackslashEscape = normalizeEscapeMode(escapeMode) === 'backslash';
-  let inQuotes = startInQuotes;
-  for (let i = 0, len = text.length; i < len; i++) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (isBackslashEscape && ch === '\\') {
-        i++;
-      } else if (ch === '"') {
-        if (i + 1 < len && text[i + 1] === '"') i++;
-        else inQuotes = false;
-      }
-    } else if (isBackslashEscape && ch === '\\') {
-      i++;
-    } else if (ch === '"') {
-      inQuotes = true;
-    }
-  }
-  return inQuotes;
-}
-
 function scorePreviewCandidate(rows, expectedCols, isEndOfFile) {
   const evalRows = isEndOfFile
     ? rows.slice(1)
@@ -130,36 +124,45 @@ function scorePreviewCandidate(rows, expectedCols, isEndOfFile) {
 function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, rowsPerChunk) {
   const baseText = trimLeadingPartialLine(text);
   if (!baseText) return [];
-  const parse = (src) => new CsvParser(parserOpts).parseChunk(src, true);
-  const rowsA = parse(baseText);
-  if (!baseText.includes('"')) return rowsA;
+  const quote = parserOpts.quoteChar !== undefined ? normalizeQuoteChar(parserOpts.quoteChar) : '"';
+  const runParse = (src) => {
+    const parser = new CsvParser(parserOpts);
+    return { rows: parser.parseChunk(src, true), unbalanced: parser.endedInQuotes };
+  };
+  const resA = runParse(baseText);
+  if (!quote || !baseText.includes(quote)) return resA.rows;
 
-  const esc = parserOpts.escapeMode ?? 'rfc';
-  const scoreA = scorePreviewCandidate(rowsA, expectedCols, isEndOfFile);
-  const unbalancedA = isEndOfFile ? endsInQuotes(baseText, false, esc) : false;
+  const scoreA = scorePreviewCandidate(resA.rows, expectedCols, isEndOfFile);
+  const unbalancedA = isEndOfFile ? resA.unbalanced : false;
+  const brokenLeadRow = isEndOfFile
+    && expectedCols > 1
+    && resA.rows.length > 1
+    && resA.rows[0].length !== expectedCols
+    && resA.rows[0].some((cell) => cell.includes(quote));
 
   if (
     !unbalancedA
+    && !brokenLeadRow
     && expectedCols > 1
     && scoreA.evalCount >= Math.min(rowsPerChunk, 3)
     && scoreA.matchRatio >= 0.9
   ) {
-    return rowsA;
+    return resA.rows;
   }
 
-  const rowsB = parse('"' + baseText);
-  if (rowsB.length <= 1) return rowsA;
+  const resB = runParse(quote + baseText);
+  if (resB.rows.length <= 1) return resA.rows;
 
-  const scoreB = scorePreviewCandidate(rowsB, expectedCols, isEndOfFile);
-  const unbalancedB = isEndOfFile ? endsInQuotes(baseText, true, esc) : false;
+  const scoreB = scorePreviewCandidate(resB.rows, expectedCols, isEndOfFile);
+  const unbalancedB = isEndOfFile ? resB.unbalanced : false;
 
   const preferB =
-    (isEndOfFile && unbalancedA && !unbalancedB && scoreB.matchRatio >= scoreA.matchRatio)
+    (isEndOfFile && (unbalancedA || brokenLeadRow) && !unbalancedB && scoreB.matchRatio >= scoreA.matchRatio)
     || (scoreB.matchRatio > scoreA.matchRatio + 0.15)
     || (scoreB.matchRatio >= scoreA.matchRatio && scoreB.exactMatches > scoreA.exactMatches * 1.5 && scoreB.exactMatches >= 2);
 
-  if (!preferB) return rowsA;
-  return isEndOfFile ? rowsB.slice(1) : rowsB;
+  if (!preferB) return resA.rows;
+  return isEndOfFile ? resB.rows.slice(1) : resB.rows;
 }
 
 function concatUint8Arrays(chunks, totalBytes) {
@@ -440,9 +443,11 @@ async function readSliceBytes(slice) {
 function buildParserOpts(sep, encoding, opts = {}) {
   return {
     delimiter: sep,
+    quoteChar: opts.quoteChar !== undefined ? normalizeQuoteChar(opts.quoteChar) : '"',
     trimUnquotedWhitespace: Boolean(opts.trimUnquoted),
     preserveQuotedEmpty: Boolean(opts.preserveQuotedEmpty),
-    commentChar: opts.commentChar ?? '',
+    commentChar: normalizeCommentChar(opts.commentChar),
+    nullToken: normalizeNullToken(opts.nullToken),
     escapeMode: normalizeEscapeMode(opts.escapeMode),
     encoding,
   };
@@ -477,9 +482,21 @@ function emitNetworkError(postFn, readId, url, err, fallbackMsg, activeArchiveTy
 function createStreamAssembler(data, postFn) {
   const { readId, encodingOverride = null, delimiterOverride = null } = data;
   const hasExplicitDelimiter = Boolean(delimiterOverride);
+  const quoteChar = data.quoteChar !== undefined ? normalizeQuoteChar(data.quoteChar) : '"';
+  const escapeMode = normalizeEscapeMode(data.escapeMode);
+  const commentChar = normalizeCommentChar(data.commentChar);
+  const parseSepDirective = Boolean(data.parseSepDirective);
+  const skipMetadataHeaders = Boolean(data.skipMetadataHeaders);
+  const preserveMode = normalizePreserveQuotedEmptyMode(data.preserveQuotedEmptyMode ?? data.preserveQuotedEmpty);
   const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
   let sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : ',';
   let sepDetected = hasExplicitDelimiter;
+  let preserveQuotedEmpty = preserveMode === 'on';
+  let preserveResolved = preserveMode !== 'auto';
+  let firstTextChecked = false;
+  let preambleBuf = '';
+  let preambleLines = 0;
+  let metadataRowsSkipped = 0;
   let eol = null;
   let eolDetected = false;
   let parser = null;
@@ -492,7 +509,7 @@ function createStreamAssembler(data, postFn) {
   let firstChunkEmitted = false;
   let completionEmitted = false;
 
-  const createParser = () => new CsvParser(buildParserOpts(sep, decoder.encoding, data));
+  const createParser = () => new CsvParser(buildParserOpts(sep, decoder.encoding, { ...data, quoteChar, commentChar, preserveQuotedEmpty }));
 
   const compact = () => {
     if (pendingOffset >= pendingRows.length) {
@@ -522,6 +539,8 @@ function createStreamAssembler(data, postFn) {
       encoding: decoder.encoding,
       hasBom: decoder.hasBom,
       eol,
+      preserveQuotedEmpty,
+      ...(isFirst && metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
       rowCount: totalRowsEmitted,
       ...(extra || {}),
     };
@@ -530,15 +549,65 @@ function createStreamAssembler(data, postFn) {
   };
 
   const feed = (bytes, isFinal) => {
-    const rawText = decoder.decode(bytes, isFinal);
+    let rawText = decoder.decode(bytes, isFinal);
+    if (!firstTextChecked) {
+      if (skipMetadataHeaders) {
+        if (rawText.length > 0) {
+          preambleBuf += rawText;
+          for (let k = 0; k < rawText.length; k++) {
+            const c = rawText.charCodeAt(k);
+            if (c === 10 || (c === 13 && rawText.charCodeAt(k + 1) !== 10)) preambleLines++;
+          }
+        }
+        if (!isFinal && preambleBuf.length < 16384 && preambleLines < 20) {
+          return;
+        }
+        rawText = preambleBuf;
+        preambleBuf = '';
+      }
+      if (rawText.length > 0 || isFinal) {
+        firstTextChecked = true;
+        if (parseSepDirective && rawText.length > 0) {
+          const dir = parseSepDirectiveLine(rawText);
+          if (dir) {
+            if (!hasExplicitDelimiter) {
+              sep = dir.delimiter;
+              sepDetected = true;
+            }
+            rawText = rawText.slice(dir.bodyStart);
+          }
+        }
+        if (skipMetadataHeaders && rawText.length > 0) {
+          const meta = detectMetadataHeaderPrefix(rawText, {
+            delimiter: sepDetected ? sep : null,
+            quoteChar,
+            escapeMode,
+            commentChar,
+          });
+          if (meta.skippedRows > 0) {
+            metadataRowsSkipped = meta.skippedRows;
+            rawText = rawText.slice(meta.bodyStart);
+          }
+          if (!sepDetected && meta.detectedDelimiter) {
+            sep = meta.detectedDelimiter;
+            sepDetected = true;
+          }
+        }
+      }
+    }
     if (rawText.length > 0) {
       if (!sepDetected) {
-        sep = SeparatorDetector.detect(rawText);
+        sep = SeparatorDetector.detect(rawText, undefined, quoteChar, commentChar);
         sepDetected = true;
         if (parser) parser = createParser();
       }
+      if (!preserveResolved) {
+        preserveQuotedEmpty = detectQuotedEmptyStrings(rawText, sep, quoteChar);
+        preserveResolved = true;
+        if (parser) parser = createParser();
+      }
       if (!eolDetected) {
-        const detectedEol = LineTerminatorDetector.detect(rawText);
+        const detectedEol = LineTerminatorDetector.detect(rawText, quoteChar, sep, commentChar);
         if (detectedEol) {
           eol = detectedEol;
           eolDetected = true;
@@ -591,6 +660,10 @@ function createStreamAssembler(data, postFn) {
     get firstChunkEmitted() { return firstChunkEmitted; },
     feed,
     forceFlushParser() {
+      if (!firstTextChecked && preambleBuf.length > 0) {
+        feed(new Uint8Array(0), true);
+        return;
+      }
       if (!parser) return;
       const forced = parser.parseChunk('', true);
       for (let r = 0; r < forced.length; r++) pendingRows.push(forced[r]);
@@ -632,15 +705,45 @@ function computeSampleWindow(iteration, totalChunks, fileSize, windowSize, encod
 function decodeSampleSlice(bytes, startOffset, endOffset, fileSize, decoder, sep, expectedCols, rowsPerChunk, parserData) {
   const sliceBytes = (startOffset > 0 && decoder.encoding === 'utf-8') ? skipUtf8ContinuationBytes(bytes) : bytes;
   const isEndOfFile = endOffset >= fileSize;
-  const text = decoder.decodeSlice(sliceBytes, isEndOfFile);
-  const resolvedSep = sep ?? (text ? SeparatorDetector.detect(text) : ',');
-  const eol = text ? LineTerminatorDetector.detect(text) : null;
-  if (!text) return { sep: resolvedSep, eol, matrix: [] };
-  const parserOpts = buildParserOpts(resolvedSep, decoder.encoding, parserData);
+  let text = decoder.decodeSlice(sliceBytes, isEndOfFile);
+  const quoteChar = parserData.quoteChar !== undefined ? normalizeQuoteChar(parserData.quoteChar) : '"';
+  const commentChar = normalizeCommentChar(parserData.commentChar);
+  let resolvedSep = sep;
+  let metadataRowsSkipped = 0;
+  if (startOffset === 0 && parserData.parseSepDirective && text) {
+    const dir = parseSepDirectiveLine(text);
+    if (dir) {
+      if (resolvedSep === null || resolvedSep === undefined) resolvedSep = dir.delimiter;
+      text = text.slice(dir.bodyStart);
+    }
+  }
+  if (startOffset === 0 && parserData.skipMetadataHeaders && text) {
+    const meta = detectMetadataHeaderPrefix(text, {
+      delimiter: resolvedSep,
+      quoteChar,
+      escapeMode: normalizeEscapeMode(parserData.escapeMode),
+      commentChar,
+    });
+    if (meta.skippedRows > 0) {
+      metadataRowsSkipped = meta.skippedRows;
+      text = text.slice(meta.bodyStart);
+    }
+    if ((resolvedSep === null || resolvedSep === undefined) && meta.detectedDelimiter) {
+      resolvedSep = meta.detectedDelimiter;
+    }
+  }
+  resolvedSep = resolvedSep ?? (text ? SeparatorDetector.detect(text, undefined, quoteChar, commentChar) : ',');
+  const preserveMode = normalizePreserveQuotedEmptyMode(parserData.preserveQuotedEmptyMode ?? parserData.preserveQuotedEmpty);
+  const preserveQuotedEmpty = (startOffset === 0 && preserveMode === 'auto')
+    ? detectQuotedEmptyStrings(text, resolvedSep, quoteChar)
+    : (preserveMode === 'on');
+  const eol = text ? LineTerminatorDetector.detect(text, quoteChar, resolvedSep, commentChar) : null;
+  if (!text) return { sep: resolvedSep, eol, preserveQuotedEmpty, metadataRowsSkipped, matrix: [] };
+  const parserOpts = buildParserOpts(resolvedSep, decoder.encoding, { ...parserData, quoteChar, commentChar, preserveQuotedEmpty });
   const matrix = startOffset > 0
     ? parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, rowsPerChunk)
     : new CsvParser(parserOpts).parseChunk(text, true);
-  return { sep: resolvedSep, eol, matrix };
+  return { sep: resolvedSep, eol, preserveQuotedEmpty, metadataRowsSkipped, matrix };
 }
 
 function trimSampleChunk(matrix, iteration, totalChunks, rowsPerChunk, fallbackCols = 1) {
@@ -695,16 +798,28 @@ async function runSampledPreview(opts) {
   const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
   const explicitSep = delimiterOverride ? normalizeDelimiter(delimiterOverride) : null;
   const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
+  let encoding = decoder.encoding;
+  let encodingConfirmed = decoder.isConfirmed;
   let sep = explicitSep ?? ',';
   let eol = null;
+  let resolvedPreserveEmpty = normalizePreserveQuotedEmptyMode(data.preserveQuotedEmptyMode ?? data.preserveQuotedEmpty) === 'on';
+  let metadataRowsSkipped = 0;
   let expectedCols = 1;
   let totalRowsEmitted = 0;
 
   const parse = (isFirst) => (bytes, s, e) => {
-    const sliceDecoder = (!isFirst && concurrency > 1)
-      ? TextCodec.createDecoder({ encoding: decoder.encoding })
-      : decoder;
-    return decodeSampleSlice(bytes, s, e, fileSize, sliceDecoder, isFirst ? explicitSep : sep, expectedCols, rowsPerChunk, data);
+    const sliceDecoder = isFirst
+      ? decoder
+      : TextCodec.createDecoder({ encoding, fatalExplicit: !encodingConfirmed });
+    const sliceData = isFirst
+      ? data
+      : { ...data, preserveQuotedEmpty: resolvedPreserveEmpty, preserveQuotedEmptyMode: resolvedPreserveEmpty ? 'on' : 'off' };
+    const parsed = decodeSampleSlice(bytes, s, e, fileSize, sliceDecoder, isFirst ? explicitSep : sep, expectedCols, rowsPerChunk, sliceData);
+    if (isFirst || (!encodingConfirmed && sliceDecoder.isConfirmed)) {
+      encoding = sliceDecoder.encoding;
+      encodingConfirmed = sliceDecoder.isConfirmed;
+    }
+    return parsed;
   };
 
   const emitChunk = (chunkId, rows) => {
@@ -714,17 +829,21 @@ async function runSampledPreview(opts) {
     postFn({
       cmd: 'chunk_loaded', readId, status: chunkId / totalChunks, chunk: rows, chunkId,
       isFirstChunk: isFirst, isComplete: chunkId === totalChunks, viewOnly: true,
-      sep, encoding: decoder.encoding, hasBom: decoder.hasBom, eol,
+      sep, encoding, hasBom: encoding === 'utf-8' ? decoder.hasBom : false, eol,
+      preserveQuotedEmpty: resolvedPreserveEmpty,
+      ...(isFirst && metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
       rowCount: trackRowCount ? totalRowsEmitted : 0,
       sampledChunks: chunkId, totalChunks, dividerCount: isFirst ? 0 : 1,
       ...(buildExtra ? buildExtra() : null),
     });
   };
 
-  const first = await readWindow(1, totalChunks, rowsPerChunk, decoder.encoding, parse(true));
+  const first = await readWindow(1, totalChunks, rowsPerChunk, encoding, parse(true));
   if (!first || first.stop || runToken !== activeRunToken) return first?.result ?? { handled: true };
 
   ({ sep, eol } = first.parsed);
+  resolvedPreserveEmpty = Boolean(first.parsed.preserveQuotedEmpty);
+  metadataRowsSkipped = Number(first.parsed.metadataRowsSkipped) || 0;
   expectedCols = computeExpectedColCount(first.parsed.matrix);
   const firstRows = trimSampleChunk(first.parsed.matrix, 1, totalChunks, rowsPerChunk);
   const headerColCount = firstRows[0]?.length || 1;
@@ -740,7 +859,7 @@ async function runSampledPreview(opts) {
     while (pendingQueue.length > 0 && runToken === activeRunToken && !failedErr) {
       const iter = pendingQueue.shift();
       try {
-        const res = await readWindow(iter, totalChunks, rowsPerChunk, decoder.encoding, parse(false));
+        const res = await readWindow(iter, totalChunks, rowsPerChunk, encoding, parse(false));
         if (!res || res.stop || runToken !== activeRunToken || failedErr) return;
         completed.set(iter, trimSampleChunk(res.parsed.matrix, iter, totalChunks, rowsPerChunk, headerColCount));
         while (completed.has(nextToEmit) && runToken === activeRunToken) {
@@ -1438,10 +1557,93 @@ async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalT
 }
 
 function parseIndexedRangeBytes(bytes, session) {
-  const dec = TextCodec.createDecoder({ encoding: session.encoding });
+  const dec = TextCodec.createDecoder({
+    encoding: session.encoding,
+    fatalExplicit: !session.encodingConfirmed,
+  });
   const text = dec.decodeSlice(bytes, true);
+  if (!session.encodingConfirmed && dec.isConfirmed) {
+    session.encoding = dec.encoding;
+    session.hasBom = dec.encoding === 'utf-8' ? session.hasBom : false;
+    session.encodingConfirmed = true;
+  }
   if (!text) return [];
   return new CsvParser(buildParserOpts(session.sep, session.encoding, session)).parseChunk(text, true);
+}
+
+function advanceByteOffsetByRecords(bytes, startByte, recordCount, encoding, quoteChar, escapeMode, sep) {
+  if (recordCount <= 0 || startByte >= bytes.byteLength) return startByte;
+  const isUtf16 = encoding === 'utf-16le' || encoding === 'utf-16be';
+  const isLE = encoding === 'utf-16le';
+  const unitSize = isUtf16 ? 2 : 1;
+  const quoteCode = quoteChar ? quoteChar.charCodeAt(0) : -1;
+  const sepCode = sep ? sep.charCodeAt(0) : 0x2C;
+  const isBackslash = escapeMode === 'backslash' || escapeMode === 'backslash_c';
+  const len = bytes.byteLength;
+  let inQuotes = false;
+  let atFieldStart = true;
+  let escaped = false;
+  let pendingCR = false;
+  let pendingEscapedCR = false;
+  let rowsDone = 0;
+
+  for (let i = startByte; i + unitSize <= len; i += unitSize) {
+    const code = isUtf16
+      ? (isLE ? (bytes[i] | (bytes[i + 1] << 8)) : ((bytes[i] << 8) | bytes[i + 1]))
+      : bytes[i];
+    if (pendingCR) {
+      pendingCR = false;
+      if (code === 0x0A) {
+        if (rowsDone >= recordCount) return i + unitSize;
+        continue;
+      }
+      if (rowsDone >= recordCount) return i;
+    }
+    if (pendingEscapedCR) {
+      pendingEscapedCR = false;
+      if (code === 0x0A) continue;
+    }
+    if (inQuotes) {
+      if (escaped) { escaped = false; continue; }
+      if (isBackslash && code === 0x5C) { escaped = true; continue; }
+      if (code === quoteCode) {
+        const nextPos = i + unitSize;
+        if (nextPos + unitSize <= len) {
+          const nextCode = isUtf16
+            ? (isLE ? (bytes[nextPos] | (bytes[nextPos + 1] << 8)) : ((bytes[nextPos] << 8) | bytes[nextPos + 1]))
+            : bytes[nextPos];
+          if (nextCode === quoteCode) { i += unitSize; continue; }
+        }
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      if (code === 0x0D) pendingEscapedCR = true;
+      continue;
+    }
+    if (isBackslash && code === 0x5C) {
+      escaped = true;
+      atFieldStart = false;
+    } else if (quoteCode >= 0 && code === quoteCode && atFieldStart) {
+      inQuotes = true;
+      atFieldStart = false;
+    } else if (code === sepCode) {
+      atFieldStart = true;
+    } else if (code === 0x0A || code === 0x0D) {
+      rowsDone++;
+      atFieldStart = true;
+      if (code === 0x0D) {
+        pendingCR = true;
+      } else if (rowsDone >= recordCount) {
+        return i + unitSize;
+      }
+    } else {
+      atFieldStart = false;
+    }
+  }
+  return len;
 }
 
 async function indexLocalCsv(data, postFn = postWorkerMessage) {
@@ -1449,10 +1651,21 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const runToken = activeRunToken;
   const {
     file, readId, stride: rawStride = DEFAULT_INDEX_STRIDE,
-    trimUnquoted, preserveQuotedEmpty = false, escapeMode: rawEscapeMode = 'rfc',
+    trimUnquoted, preserveQuotedEmpty: rawPreserveQuotedEmpty = false,
+    preserveQuotedEmptyMode: rawPreserveMode,
+    escapeMode: rawEscapeMode = 'rfc',
+    quoteChar: rawQuoteChar,
+    nullToken: rawNullToken = '',
+    commentChar: rawCommentChar = '',
+    parseSepDirective = false,
+    skipMetadataHeaders = false,
     encodingOverride = null, delimiterOverride = null,
   } = data || {};
   const escapeMode = normalizeEscapeMode(rawEscapeMode);
+  const quoteChar = rawQuoteChar !== undefined ? normalizeQuoteChar(rawQuoteChar) : '"';
+  const nullToken = normalizeNullToken(rawNullToken);
+  const commentChar = normalizeCommentChar(rawCommentChar);
+  const preserveMode = normalizePreserveQuotedEmptyMode(rawPreserveMode ?? rawPreserveQuotedEmpty);
   const fileSize = file?.size || 0;
   const stride = Math.max(1, Math.floor(Number(rawStride) || DEFAULT_INDEX_STRIDE));
   const hasExplicitDelimiter = Boolean(delimiterOverride);
@@ -1460,13 +1673,14 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
 
   if (!file || fileSize === 0) {
     const encoding = encodingOverride ? String(encodingOverride).toLowerCase() : 'utf-8';
-    const base = { readId, sep, encoding, hasBom: false, eol: null, totalRows: 1, colCount: 1, indexedBlocks: 1 };
+    const preserveQuotedEmpty = preserveMode === 'on';
+    const base = { readId, sep, encoding, hasBom: false, eol: null, preserveQuotedEmpty, totalRows: 1, colCount: 1, indexedBlocks: 1 };
     postFn({ cmd: 'index_ready', ...base, stride, firstBlockRows: [['']], status: 1.0, isComplete: true });
     postFn({ cmd: 'index_complete', ...base });
     return;
   }
 
-  // Read slice 0 to detect encoding, BOM length, delimiter, and EOL
+  // Read slice 0 to detect encoding, BOM length, sep= directive, delimiter, and EOL
   const firstEnd = Math.min(fileSize, INDEX_SLICE_BYTES);
   const firstBytes = await readSliceBytes(file.slice(0, firstEnd));
   if (runToken !== activeRunToken) return;
@@ -1474,28 +1688,79 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const sampleDecoder = TextCodec.createDecoder({ encoding: encodingOverride });
   const sampleLen = Math.min(firstBytes.byteLength, 65536);
   const sampleText = sampleDecoder.decodeSlice(firstBytes.subarray(0, sampleLen), firstEnd >= fileSize && sampleLen >= firstBytes.byteLength);
-  const encoding = sampleDecoder.encoding;
-  const hasBom = sampleDecoder.hasBom;
-  sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : SeparatorDetector.detect(sampleText);
-  const eol = LineTerminatorDetector.detect(sampleText);
+  let encoding = sampleDecoder.encoding;
+  let hasBom = sampleDecoder.hasBom;
+  const encodingConfirmed = sampleDecoder.isConfirmed;
   const bomBytes = hasBom
     ? (encoding === 'utf-8' ? 3 : ((encoding === 'utf-16le' || encoding === 'utf-16be') ? 2 : 0))
     : 0;
 
+  let contentStartByte = bomBytes;
+  let sampleBody = sampleText;
+  let sepFromDirective = null;
+  if (parseSepDirective && sampleText) {
+    const dir = parseSepDirectiveLine(sampleText);
+    if (dir) {
+      sepFromDirective = dir.delimiter;
+      const bomCharOffset = sampleText.charCodeAt(0) === 0xFEFF ? 1 : 0;
+      const dirLineStr = sampleText.slice(bomCharOffset, dir.bodyStart);
+      contentStartByte = bomBytes + TextCodec.encode(dirLineStr, encoding, false).bytes.byteLength;
+      sampleBody = sampleText.slice(dir.bodyStart);
+    }
+  }
+
+  let metadataRowsSkipped = 0;
+  let sepFromMeta = null;
+  if (skipMetadataHeaders && sampleBody) {
+    const explicitOrDirSep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : sepFromDirective;
+    const meta = detectMetadataHeaderPrefix(sampleBody, {
+      delimiter: explicitOrDirSep,
+      quoteChar,
+      escapeMode,
+      commentChar,
+    });
+    if (meta.skippedRows > 0) {
+      metadataRowsSkipped = meta.skippedRows;
+      const bodyBomOff = sampleBody.charCodeAt(0) === 0xFEFF ? 1 : 0;
+      const skippedStr = sampleBody.slice(bodyBomOff, meta.bodyStart);
+      const encRes = TextCodec.encode(skippedStr, encoding, false);
+      if (!encRes.fallbackUsed && !skippedStr.includes('\uFFFD')) {
+        contentStartByte += encRes.bytes.byteLength;
+      } else {
+        const byteSep = explicitOrDirSep ?? meta.detectedDelimiter ?? ',';
+        contentStartByte = advanceByteOffsetByRecords(firstBytes, contentStartByte, metadataRowsSkipped, encoding, quoteChar, escapeMode, byteSep);
+      }
+      sampleBody = sampleBody.slice(meta.bodyStart);
+    }
+    if (!explicitOrDirSep && meta.detectedDelimiter) {
+      sepFromMeta = meta.detectedDelimiter;
+    }
+  }
+
+  sep = hasExplicitDelimiter
+    ? normalizeDelimiter(delimiterOverride)
+    : (sepFromDirective ?? sepFromMeta ?? SeparatorDetector.detect(sampleBody, undefined, quoteChar, commentChar));
+  const eol = LineTerminatorDetector.detect(sampleBody, quoteChar, sep, commentChar);
+  const preserveQuotedEmpty = preserveMode === 'auto'
+    ? detectQuotedEmptyStrings(sampleBody, sep, quoteChar)
+    : (preserveMode === 'on');
+
   const isUtf16 = encoding === 'utf-16le' || encoding === 'utf-16be';
   const isLE = encoding === 'utf-16le';
-  const isShiftJis = encoding === 'shift_jis';
-  const isGb18030 = encoding === 'gb18030';
+  let isShiftJis = encoding === 'shift_jis';
+  let isGb18030 = encoding === 'gb18030';
   const unitSize = isUtf16 ? 2 : 1;
-  const quoteCode = 0x22;
+  const quoteCode = quoteChar ? quoteChar.charCodeAt(0) : -1;
   const backslashCode = 0x5C;
-  const isBackslashEscape = escapeMode === 'backslash';
+  const isBackslashEscape = escapeMode === 'backslash' || escapeMode === 'backslash_c';
+  const trimUnquotedFlag = Boolean(trimUnquoted);
   const sepCode = sep.charCodeAt(0);
+  const commentCodes = commentChar ? Array.from(commentChar, c => c.charCodeAt(0)) : null;
 
   let cpCap = 1024;
   let checkpoints = new Float64Array(cpCap);
   let cpCount = 1;
-  checkpoints[0] = bomBytes;
+  checkpoints[0] = Math.min(contentStartByte, fileSize);
 
   const pushCheckpoint = (bytePos) => {
     if (cpCount >= cpCap) {
@@ -1513,12 +1778,16 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     file,
     fileSize,
     sep,
+    quoteChar,
+    nullToken,
+    commentChar,
     encoding,
     hasBom,
+    encodingConfirmed,
     eol,
     bomBytes,
     trimUnquoted: Boolean(trimUnquoted),
-    preserveQuotedEmpty: Boolean(preserveQuotedEmpty),
+    preserveQuotedEmpty,
     escapeMode,
     stride,
     isComplete: false,
@@ -1528,8 +1797,14 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   activeIndexSession = session;
 
   let inQuotes = false;
+  let pendingQuote = false;
+  let atFieldStart = true;
+  let atLineStart = true;
+  let inCommentLine = false;
+  let commentMatchIdx = 0;
   let escaped = false;
   let pendingCR = false;
+  let pendingEscapedCR = false;
   let hasContentOnRow = false;
   let colsInRow = 1;
   let maxCols = 1;
@@ -1549,47 +1824,188 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         return;
       }
     }
-    if (inQuotes) {
-      hasContentOnRow = true;
-      if (escaped) {
-        escaped = false;
-      } else if (isBackslashEscape && code === backslashCode) {
-        escaped = true;
-      } else if (code === quoteCode) {
-        inQuotes = false;
+    if (pendingEscapedCR) {
+      pendingEscapedCR = false;
+      if (code === 0x0A) return;
+    }
+    if (commentCodes) {
+      if (inCommentLine) {
+        if (code === 0x0A || code === 0x0D) {
+          inCommentLine = false;
+          atLineStart = true;
+          atFieldStart = true;
+          hasContentOnRow = false;
+          if (code === 0x0D) pendingCR = true;
+        }
+        return;
       }
-      return;
+      if (atLineStart && !inQuotes && !escaped) {
+        if (commentMatchIdx === 0 && (code === 0x20 || (code === 0x09 && sepCode !== 0x09))) {
+          hasContentOnRow = true;
+          if (!trimUnquotedFlag) atFieldStart = false;
+          return;
+        }
+        if (code === commentCodes[commentMatchIdx]) {
+          commentMatchIdx++;
+          if (commentMatchIdx === commentCodes.length) {
+            inCommentLine = true;
+            atLineStart = false;
+            commentMatchIdx = 0;
+            hasContentOnRow = false;
+          }
+          return;
+        }
+        if (commentMatchIdx > 0) {
+          // Previously matched partial comment prefix (e.g. single '/' when commentChar='//') was actual cell content
+          commentMatchIdx = 0;
+          hasContentOnRow = true;
+          atFieldStart = false;
+        }
+        atLineStart = false;
+      }
+    }
+    if (inQuotes) {
+      if (!pendingQuote) {
+        if (escaped) {
+          escaped = false;
+          return;
+        }
+        if (code !== quoteCode) {
+          if (isBackslashEscape && code === backslashCode) escaped = true;
+          return;
+        }
+        pendingQuote = true;
+        return;
+      }
+      pendingQuote = false;
+      if (code === quoteCode) return;
+      inQuotes = false;
     }
     if (escaped) {
       escaped = false;
-      if (code === sepCode || code === quoteCode || code === backslashCode) {
+      if (code === sepCode || (quoteCode >= 0 && code === quoteCode) || code === backslashCode || code === 0x0A || code === 0x0D) {
         hasContentOnRow = true;
+        if (code === 0x0D) pendingEscapedCR = true;
         return;
       }
     }
     if (isBackslashEscape && code === backslashCode) {
       escaped = true;
       hasContentOnRow = true;
-    } else if (code === quoteCode) {
+      atFieldStart = false;
+      atLineStart = false;
+    } else if (quoteCode >= 0 && code === quoteCode && atFieldStart) {
       inQuotes = true;
+      atFieldStart = false;
+      atLineStart = false;
       hasContentOnRow = true;
     } else if (code === sepCode) {
       colsInRow++;
       hasContentOnRow = true;
+      atFieldStart = true;
+      atLineStart = false;
     } else if (code === 0x0A || code === 0x0D) {
       totalRows++;
       if (colsInRow > maxCols) maxCols = colsInRow;
       colsInRow = 1;
       hasContentOnRow = false;
+      atFieldStart = true;
+      atLineStart = true;
       if (code === 0x0D) pendingCR = true;
       if (totalRows % stride === 0) pushCheckpoint(absPos + unitSize);
     } else {
       hasContentOnRow = true;
+      atLineStart = false;
+      if (atFieldStart && (!trimUnquotedFlag || (code !== 0x20 && code !== 0x09))) {
+        atFieldStart = false;
+      }
     }
   }
 
-  const scanSlice = (bytes, sliceStartOffset) => {
-    let i = sliceStartOffset === 0 ? bomBytes : 0;
+  let probeDecoder = null;
+  let hasPendingProbe = false;
+
+  const syncSessionEncoding = () => {
+    if (encoding === session.encoding && hasBom === session.hasBom) return;
+    encoding = session.encoding;
+    hasBom = session.hasBom;
+    isShiftJis = encoding === 'shift_jis';
+    isGb18030 = encoding === 'gb18030';
+  };
+
+  const probeBytesFrom = (bytes, startIdx, isEof) => {
+    probeDecoder ||= TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    const probeEnd = Math.min(bytes.byteLength, startIdx + 16384);
+    const probeIsFinal = isEof && probeEnd >= bytes.byteLength;
+    probeDecoder.decode(bytes.subarray(startIdx, probeEnd), probeIsFinal);
+    if (probeDecoder.isConfirmed) {
+      session.encoding = probeDecoder.encoding;
+      session.hasBom = probeDecoder.encoding === 'utf-8' ? session.hasBom : false;
+      session.encodingConfirmed = true;
+      probeDecoder = null;
+      hasPendingProbe = false;
+    } else {
+      hasPendingProbe = true;
+    }
+  };
+
+  const scanShiftJis = (bytes, sliceStartOffset, startIdx) => {
+    const len = bytes.byteLength;
+    for (let i = startIdx; i < len; i++) {
+      const b = bytes[i];
+      if (mbState === 1) {
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+        if ((b >= 0x40 && b <= 0x7E) || (b >= 0x80 && b <= 0xFC)) continue;
+      }
+      if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+        mbState = 1;
+        mbLeadPos = sliceStartOffset + i;
+        continue;
+      }
+      processUnit(b, sliceStartOffset + i);
+    }
+  };
+
+  const scanGb18030 = (bytes, sliceStartOffset, startIdx) => {
+    const len = bytes.byteLength;
+    for (let i = startIdx; i < len; i++) {
+      const b = bytes[i];
+      if (mbState === 1) {
+        if (b >= 0x40 && b <= 0xFE && b !== 0x7F) {
+          mbState = 0;
+          processUnit(0xFFFD, mbLeadPos);
+          continue;
+        }
+        if (b >= 0x30 && b <= 0x39) {
+          mbState = 2;
+          continue;
+        }
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+      } else if (mbState === 2) {
+        if (b >= 0x81 && b <= 0xFE) {
+          mbState = 3;
+          continue;
+        }
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+      } else if (mbState === 3) {
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+        if (b >= 0x30 && b <= 0x39) continue;
+      }
+      if (b >= 0x81 && b <= 0xFE) {
+        mbState = 1;
+        mbLeadPos = sliceStartOffset + i;
+        continue;
+      }
+      processUnit(b, sliceStartOffset + i);
+    }
+  };
+
+  const scanSlice = (bytes, sliceStartOffset, isEof) => {
+    let i = sliceStartOffset === 0 ? Math.min(contentStartByte, bytes.byteLength) : 0;
     const len = bytes.byteLength;
 
     if (isUtf16) {
@@ -1610,63 +2026,62 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       return;
     }
 
-    if (isShiftJis) {
-      for (; i < len; i++) {
-        const b = bytes[i];
-        if (mbState === 1) {
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-          if ((b >= 0x40 && b <= 0x7E) || (b >= 0x80 && b <= 0xFC)) continue;
-        }
-        if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
-          mbState = 1;
-          mbLeadPos = sliceStartOffset + i;
-          continue;
-        }
-        processUnit(b, sliceStartOffset + i);
-      }
-      return;
-    }
+    if (isShiftJis) { scanShiftJis(bytes, sliceStartOffset, i); return; }
+    if (isGb18030) { scanGb18030(bytes, sliceStartOffset, i); return; }
 
-    if (isGb18030) {
-      for (; i < len; i++) {
-        const b = bytes[i];
-        if (mbState === 1) {
-          if (b >= 0x40 && b <= 0xFE && b !== 0x7F) {
-            mbState = 0;
-            processUnit(0xFFFD, mbLeadPos);
-            continue;
+    while (i < len) {
+      const checkHigh = !session.encodingConfirmed && !hasPendingProbe;
+      if (inQuotes && !pendingQuote && !escaped) {
+        if (checkHigh) {
+          if (isBackslashEscape) {
+            while (i < len) {
+              const b = bytes[i];
+              if (b >= 0x80 || b === quoteCode || b === backslashCode) break;
+              i++;
+            }
+          } else {
+            while (i < len) {
+              const b = bytes[i];
+              if (b >= 0x80 || b === quoteCode) break;
+              i++;
+            }
           }
-          if (b >= 0x30 && b <= 0x39) {
-            mbState = 2;
-            continue;
+        } else if (isBackslashEscape) {
+          while (i < len) {
+            const b = bytes[i];
+            if (b === quoteCode || b === backslashCode) break;
+            i++;
           }
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-        } else if (mbState === 2) {
-          if (b >= 0x81 && b <= 0xFE) {
-            mbState = 3;
-            continue;
-          }
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-        } else if (mbState === 3) {
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-          if (b >= 0x30 && b <= 0x39) continue;
+        } else {
+          while (i < len && bytes[i] !== quoteCode) i++;
         }
-        if (b >= 0x81 && b <= 0xFE) {
-          mbState = 1;
-          mbLeadPos = sliceStartOffset + i;
-          continue;
+        if (i >= len) return;
+      } else if (!inQuotes && !atFieldStart && !pendingCR && !pendingEscapedCR && !escaped && !isBackslashEscape && !inCommentLine && !atLineStart) {
+        if (checkHigh) {
+          while (i < len) {
+            const b = bytes[i];
+            if (b >= 0x80 || b === sepCode || b === 0x0A || b === 0x0D) break;
+            i++;
+          }
+        } else {
+          while (i < len) {
+            const b = bytes[i];
+            if (b === sepCode || b === 0x0A || b === 0x0D) break;
+            i++;
+          }
         }
-        processUnit(b, sliceStartOffset + i);
+        if (i >= len) return;
       }
-      return;
-    }
 
-    for (; i < len; i++) {
-      processUnit(bytes[i], sliceStartOffset + i);
+      const b = bytes[i];
+      if (checkHigh && b >= 0x80) {
+        probeBytesFrom(bytes, i, isEof);
+        syncSessionEncoding();
+        if (isShiftJis) { scanShiftJis(bytes, sliceStartOffset, i); return; }
+        if (isGb18030) { scanGb18030(bytes, sliceStartOffset, i); return; }
+      }
+      processUnit(b, sliceStartOffset + i);
+      i++;
     }
   };
 
@@ -1687,15 +2102,20 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       offset = nextEnd;
     }
 
-    scanSlice(bytes, sliceStart);
     const isEof = offset >= fileSize;
+    if (!session.encodingConfirmed && hasPendingProbe) {
+      probeBytesFrom(bytes, 0, isEof);
+    }
+    syncSessionEncoding();
+
+    scanSlice(bytes, sliceStart, isEof);
 
     if (isEof) {
       if (mbState !== 0) {
         mbState = 0;
         processUnit(0xFFFD, mbLeadPos);
       }
-      if (hasContentOnRow) {
+      if (!inCommentLine && (hasContentOnRow || commentMatchIdx > 0)) {
         totalRows++;
         if (colsInRow > maxCols) maxCols = colsInRow;
       }
@@ -1714,6 +2134,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         : await readSliceBytes(file.slice(checkpoints[0], block0End));
       if (runToken !== activeRunToken) return;
       let firstBlockRows = parseIndexedRangeBytes(block0Bytes, session);
+      syncSessionEncoding();
       if (firstBlockRows.length === 0) firstBlockRows = [['']];
       for (let r = 0; r < firstBlockRows.length; r++) {
         if (firstBlockRows[r].length > maxCols) maxCols = firstBlockRows[r].length;
@@ -1723,9 +2144,11 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         cmd: 'index_ready',
         readId,
         sep,
-        encoding,
-        hasBom,
+        encoding: session.encoding,
+        hasBom: session.hasBom,
         eol,
+        preserveQuotedEmpty: session.preserveQuotedEmpty,
+        ...(metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
         stride,
         firstBlockRows,
         totalRows: Math.max(totalRows, firstBlockRows.length),
@@ -1746,6 +2169,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
           colCount: maxCols,
           indexedBlocks: Math.max(1, cpCount - 1),
           status: Math.min(0.99, offset / fileSize),
+          encoding: session.encoding,
+          hasBom: session.hasBom,
         });
       }
     }
@@ -1760,9 +2185,11 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     colCount: maxCols,
     indexedBlocks: cpCount,
     sep,
-    encoding,
-    hasBom,
+    encoding: session.encoding,
+    hasBom: session.hasBom,
     eol,
+    preserveQuotedEmpty: session.preserveQuotedEmpty,
+    ...(metadataRowsSkipped > 0 ? { metadataRowsSkipped } : null),
   });
 }
 
@@ -1788,6 +2215,8 @@ async function fetchIndexedBlock(data, postFn = postWorkerMessage) {
     blockIndex,
     startRow: blockIndex * session.stride,
     rows,
+    encoding: session.encoding,
+    hasBom: session.hasBom,
   });
 }
 

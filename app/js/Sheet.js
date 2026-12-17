@@ -543,6 +543,7 @@ export class Sheet extends HTMLElement {
       }
       const effDialect = getCsvHandle()?.getEffectiveDialect?.();
       const activeSep = effDialect?.delimiter || ',';
+      const activeQuoteChar = effDialect?.quoteChar ?? '"';
       const activeEscapeMode = effDialect?.escapeMode || 'rfc';
       const firstGapRow = this.viewOnly ? this.getFirstPreviewGapRow() : -1;
       for (let x = 0; x < this.width; x++) this.renderColHeader(x);
@@ -554,7 +555,7 @@ export class Sheet extends HTMLElement {
         rowEl?.classList.toggle('is-gap-row', isGap);
         this.renderRowHeader(y, actualY, isGap, firstGapRow);
         for (let x = 0; x < this.width; x++) {
-          this.renderCell(rowEl.cells[x + 1], this.baseX + x, actualY, activeSep, isGap, activeEscapeMode);
+          this.renderCell(rowEl.cells[x + 1], this.baseX + x, actualY, activeSep, isGap, activeEscapeMode, activeQuoteChar);
         }
       }
       const activeCell = this.getActiveCellElement();
@@ -601,7 +602,8 @@ export class Sheet extends HTMLElement {
     y,
     activeSep = getCsvHandle()?.getEffectiveDialect?.()?.delimiter || ',',
     isGap = false,
-    activeEscapeMode = getCsvHandle()?.getEffectiveDialect?.()?.escapeMode || 'rfc'
+    activeEscapeMode = getCsvHandle()?.getEffectiveDialect?.()?.escapeMode || 'rfc',
+    activeQuoteChar = getCsvHandle()?.getEffectiveDialect?.()?.quoteChar ?? '"'
   ) {
     const contentDiv = cellEl?.firstChild;
     if (!contentDiv) return;
@@ -625,6 +627,7 @@ export class Sheet extends HTMLElement {
 
     contentDiv.className = classifyCell(value, {
       activeSep,
+      quoteChar: activeQuoteChar,
       escapeMode: activeEscapeMode,
       highlightNonCompliant: Boolean(settings.highlightNonCompliant),
     });

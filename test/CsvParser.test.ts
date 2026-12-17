@@ -1,5 +1,13 @@
 import assert from 'node:assert';
-import { CsvParser, CsvSerializer, TextCodec } from '../app/core/Csv.ts';
+import {
+  CsvParser,
+  CsvSerializer,
+  TextCodec,
+  parseSepDirectiveLine,
+  detectMetadataHeaderPrefix,
+  detectQuotedEmptyStrings,
+  parseCustomDelimiter,
+} from '../app/core/Csv.ts';
 import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.ts';
 
 export function runCsvParserTests(): { passed: number; failed: number } {
@@ -375,12 +383,18 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     ]);
   });
 
-  test('Dialect Setting: escapeMode backslash decodes \\n and \\t escapes', () => {
-    const parser = new CsvParser({ escapeMode: 'backslash' });
-    const res = parser.parse('1,"line1\\nline2","col1\\tcol2"');
-    assert.deepStrictEqual(res, [
-      ['1', 'line1\nline2', 'col1\tcol2']
-    ]);
+  test('Dialect Setting: escapeMode backslash_c decodes \\n, \\r, \\t, \\0 escapes while structural backslash preserves Windows paths', () => {
+    const cParser = new CsvParser({ escapeMode: 'backslash_c' });
+    assert.deepStrictEqual(
+      cParser.parse('1,"line1\\nline2","col1\\tcol2","a\\rb","z\\0w"'),
+      [['1', 'line1\nline2', 'col1\tcol2', 'a\rb', 'z\0w']]
+    );
+
+    const sparkParser = new CsvParser({ escapeMode: 'backslash' });
+    assert.deepStrictEqual(
+      sparkParser.parse('1,"C:\\new_reports\\table.csv",C:\\temp\\notes,"He said \\"Hi\\""'),
+      [['1', 'C:\\new_reports\\table.csv', 'C:\\temp\\notes', 'He said "Hi"']]
+    );
   });
 
   test('Dialect Setting: RFC 4180 standard escapeMode rfc preserves literal backslashes', () => {
@@ -926,8 +940,8 @@ export function runCsvParserTests(): { passed: number; failed: number } {
   // =========================================================================
   // 17. Streaming Backslash Escapes & TextCodec BOM / Fallback Integrity
   // =========================================================================
-  test('Streaming Chunks (escapeMode=backslash): Split mid-escape across \\", \\\\, \\n, and unquoted \\, boundaries', () => {
-    const parser = new CsvParser({ escapeMode: 'backslash' });
+  test('Streaming Chunks (escapeMode=backslash_c): Split mid-escape across \\", \\\\, \\n, and unquoted \\, boundaries', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash_c' });
     const chunks = [
       'id,path,note\n1,"Dir \\',
       '"C:\\',
@@ -992,6 +1006,574 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     const out = dec.decode(c1, false) + dec.decode(c2, true);
     assert.strictEqual(dec.encoding, 'windows-1252');
     assert.strictEqual(out, 'a,Ã b\n');
+  });
+
+  test('TextCodec.createDecoder: isConfirmed distinguishes tentative ASCII-only UTF-8 from confirmed UTF-8, BOM, fallback, and explicit overrides', () => {
+    const enc = new TextEncoder();
+
+    // 1. Pure ASCII remains tentative (isConfirmed === false) across decode and decodeSlice
+    const asciiStream = TextCodec.createDecoder();
+    assert.strictEqual(asciiStream.isConfirmed, false);
+    assert.strictEqual(asciiStream.decode(enc.encode('city,name\nBoston,John\n'), false), 'city,name\nBoston,John\n');
+    assert.strictEqual(asciiStream.encoding, 'utf-8');
+    assert.strictEqual(asciiStream.isConfirmed, false);
+
+    const asciiSlice = TextCodec.createDecoder();
+    assert.strictEqual(asciiSlice.decodeSlice(enc.encode('city,name\nBoston,John\n'), false), 'city,name\nBoston,John\n');
+    assert.strictEqual(asciiSlice.encoding, 'utf-8');
+    assert.strictEqual(asciiSlice.isConfirmed, false);
+
+    // 2. Decoding valid multi-byte UTF-8 confirms utf-8 and locks subsequent decodeSlice against stray corrupt bytes
+    const utf8Slice = TextCodec.createDecoder();
+    assert.strictEqual(utf8Slice.decodeSlice(enc.encode('city\ncafé\n'), false), 'city\ncafé\n');
+    assert.strictEqual(utf8Slice.encoding, 'utf-8');
+    assert.strictEqual(utf8Slice.isConfirmed, true);
+    const corrupt = new Uint8Array([0x31, 0x2c, 0xff, 0x0a]);
+    assert.strictEqual(utf8Slice.decodeSlice(corrupt, true), '1,\uFFFD\n');
+    assert.strictEqual(utf8Slice.encoding, 'utf-8');
+
+    // 3. UTF-8 BOM confirms utf-8 immediately even when payload is pure ASCII
+    const bomDec = TextCodec.createDecoder();
+    const bomAscii = new Uint8Array([0xef, 0xbb, 0xbf, ...enc.encode('a,b\n1,2\n')]);
+    bomDec.decodeSlice(bomAscii, true);
+    assert.strictEqual(bomDec.encoding, 'utf-8');
+    assert.strictEqual(bomDec.hasBom, true);
+    assert.strictEqual(bomDec.isConfirmed, true);
+
+    // 4. Incomplete trailing UTF-8 lead byte (0xC3) keeps isConfirmed=false until next chunk resolves
+    const splitUtf8 = TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    assert.strictEqual(splitUtf8.isConfirmed, false);
+    assert.strictEqual(splitUtf8.decode(new Uint8Array([0x61, 0x2c, 0xc3]), false), 'a,');
+    assert.strictEqual(splitUtf8.isConfirmed, false);
+    assert.strictEqual(splitUtf8.decode(new Uint8Array([0xa9, 0x0a]), true), 'é\n');
+    assert.strictEqual(splitUtf8.encoding, 'utf-8');
+    assert.strictEqual(splitUtf8.isConfirmed, true);
+
+    const splitWin = TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    assert.strictEqual(splitWin.decode(new Uint8Array([0x61, 0x2c, 0xc3]), false), 'a,');
+    assert.strictEqual(splitWin.isConfirmed, false);
+    assert.strictEqual(splitWin.decode(new Uint8Array([0x20, 0x62, 0x0a]), true), 'Ã b\n');
+    assert.strictEqual(splitWin.encoding, 'windows-1252');
+    assert.strictEqual(splitWin.isConfirmed, true);
+
+    // 5. Explicit encoding override starts confirmed (no auto-fallback), while fatalExplicit=true starts tentative
+    const winBytes = TextCodec.encode('Montréal,150.00 €\n', 'windows-1252', false).bytes;
+    const explicitUtf8 = TextCodec.createDecoder({ encoding: 'utf-8' });
+    assert.strictEqual(explicitUtf8.isConfirmed, true);
+    assert.ok(explicitUtf8.decodeSlice(winBytes, true).includes('\uFFFD'));
+    assert.strictEqual(explicitUtf8.encoding, 'utf-8');
+
+    const tentativeUtf8 = TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    assert.strictEqual(tentativeUtf8.isConfirmed, false);
+    assert.strictEqual(tentativeUtf8.decodeSlice(winBytes, true), 'Montréal,150.00 €\n');
+    assert.strictEqual(tentativeUtf8.encoding, 'windows-1252');
+    assert.strictEqual(tentativeUtf8.isConfirmed, true);
+  });
+
+  // =========================================================================
+  // 18. Unquoted Mid-Field Quotes (RFC 4180 Field-Start Quoting)
+  // =========================================================================
+  test('Unquoted Quotes: TSV with inch marks (15" Monitor, 27" Display) preserves quotes and never swallows rows', () => {
+    const tsv = [
+      'item_id\tproduct_name\tprice',
+      'A1\t15" MacBook Sleeve\t29.99',
+      'A2\t27" 4K Studio Monitor\t499.00',
+      'A3\tUSB-C Cable\t12.00',
+    ].join('\n');
+
+    for (const trimUnquotedWhitespace of [false, true]) {
+      const parser = new CsvParser({ delimiter: '\t', trimUnquotedWhitespace });
+      assert.deepStrictEqual(parser.parse(tsv), [
+        ['item_id', 'product_name', 'price'],
+        ['A1', '15" MacBook Sleeve', '29.99'],
+        ['A2', '27" 4K Studio Monitor', '499.00'],
+        ['A3', 'USB-C Cable', '12.00'],
+      ], `Failed for trimUnquotedWhitespace=${trimUnquotedWhitespace}`);
+    }
+  });
+
+  test('Unquoted Quotes: Single unpaired mid-field quote never swallows remaining 1,000 rows', () => {
+    const lines = ['id\tname\tprice', 'A1\t15" MacBook Sleeve\t29.99'];
+    for (let i = 2; i <= 1001; i++) {
+      lines.push(`A${i}\tCable ${i}\t${i}.00`);
+    }
+    const parsed = new CsvParser({ delimiter: '\t' }).parse(lines.join('\r\n'));
+    assert.strictEqual(parsed.length, 1002);
+    assert.deepStrictEqual(parsed[1], ['A1', '15" MacBook Sleeve', '29.99']);
+    assert.deepStrictEqual(parsed[2], ['A2', 'Cable 2', '2.00']);
+    assert.deepStrictEqual(parsed[1001], ['A1001', 'Cable 1001', '1001.00']);
+    assert.ok(parsed.every(r => r.length === 3), 'Every row must have exactly 3 columns');
+  });
+
+  test('Unquoted Quotes: Multiple mid-field quotes, end-of-cell quotes, and all delimiters/EOLs', () => {
+    // Multiple unquoted quotes in same cell (must NOT strip quotes or collapse "")
+    assert.deepStrictEqual(
+      new CsvParser({ delimiter: '\t' }).parse('A1\t27" x 15" Frame\tShe said "hello" today\t5\'10""'),
+      [['A1', '27" x 15" Frame', 'She said "hello" today', '5\'10""']]
+    );
+
+    // Quote at the very end of unquoted cell immediately before delimiter, LF, CRLF, CR, and EOF
+    for (const [sep, eol] of [[',', '\n'], ['\t', '\r\n'], [';', '\r'], ['|', '\n']] as const) {
+      const input = `A1${sep}Monitor 15"${sep}29.99${eol}A2${sep}Display 27"${eol}A3${sep}Box 12"`;
+      const parsed = new CsvParser({ delimiter: sep }).parse(input);
+      assert.deepStrictEqual(parsed, [
+        ['A1', 'Monitor 15"', '29.99'],
+        ['A2', 'Display 27"'],
+        ['A3', 'Box 12"'],
+      ], `End-of-cell quote failed for sep=${JSON.stringify(sep)} eol=${JSON.stringify(eol)}`);
+    }
+  });
+
+  test('Unquoted Quotes: Mix of unquoted inch marks, RFC-quoted fields, stray quotes after closing quote, and leading spaces', () => {
+    // Same row mixes unquoted inch mark + RFC quoted field with "" and embedded newline + empty quoted ""
+    const mixed = 'A1,15" Sleeve,"27"" Monitor, 4K\nLine 2",""\r\nA2,24" Stand,"Simple",ok';
+    assert.deepStrictEqual(new CsvParser().parse(mixed), [
+      ['A1', '15" Sleeve', '27" Monitor, 4K\nLine 2', ''],
+      ['A2', '24" Stand', 'Simple', 'ok'],
+    ]);
+
+    // Stray quote AFTER a closing quote in the same cell must stay literal and never re-enter inQuotes
+    const afterClose = '"Pro" 15" Monitor,next\n"foo" "bar",end';
+    assert.deepStrictEqual(new CsvParser({ trimUnquotedWhitespace: false }).parse(afterClose), [
+      ['Pro 15" Monitor', 'next'],
+      ['foo "bar"', 'end'],
+    ]);
+    assert.deepStrictEqual(new CsvParser({ trimUnquotedWhitespace: true }).parse('"Pro" 15" Monitor  ,  next\n"foo" "bar"  ,  end'), [
+      ['Pro 15" Monitor', 'next'],
+      ['foo "bar"', 'end'],
+    ]);
+
+    // Leading space before quote: strict RFC 4180 when trimUnquotedWhitespace=false vs trimmed quoted when true
+    assert.deepStrictEqual(
+      new CsvParser({ trimUnquotedWhitespace: false }).parse('1, "hello",  15" Monitor  '),
+      [['1', ' "hello"', '  15" Monitor  ']]
+    );
+    assert.deepStrictEqual(
+      new CsvParser({ trimUnquotedWhitespace: true }).parse('1, "hello",  15" Monitor  '),
+      [['1', 'hello', '15" Monitor']]
+    );
+
+    // preserveQuotedEmpty=true distinguishes "" from unquoted inch marks
+    assert.deepStrictEqual(
+      new CsvParser({ preserveQuotedEmpty: true, trimUnquotedWhitespace: true }).parse('15" Monitor,"",  ""  ,'),
+      [['15" Monitor', QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL, '']]
+    );
+  });
+
+  test('Unquoted Quotes: Backslash escape mode, commentChar lines, streaming chunk boundaries, and serializer round-trip', () => {
+    // Backslash + C mode: unquoted inch marks, escaped quotes, and unquoted \n before " (must NOT open quote mode!)
+    const bsTrimParser = new CsvParser({ escapeMode: 'backslash_c', trimUnquotedWhitespace: true });
+    assert.deepStrictEqual(
+      bsTrimParser.parse('A1,15" Sleeve,"He said \\"hi\\"",\\n"literal"\nA2,27" Monitor,ok,done'),
+      [
+        ['A1', '15" Sleeve', 'He said "hi"', '"literal"'],
+        ['A2', '27" Monitor', 'ok', 'done'],
+      ]
+    );
+    const bsRawParser = new CsvParser({ escapeMode: 'backslash_c', trimUnquotedWhitespace: false });
+    assert.deepStrictEqual(
+      bsRawParser.parse('A1,15" Sleeve,\\n"literal"'),
+      [['A1', '15" Sleeve', '\n"literal"']]
+    );
+
+    // commentChar immediately after an unquoted inch-mark row is still skipped cleanly
+    const cmtParser = new CsvParser({ delimiter: '\t', commentChar: '#' });
+    assert.deepStrictEqual(
+      cmtParser.parse('A1\t15" Sleeve\t29.99\n# comment row\nA2\t27" Monitor\t499.00'),
+      [
+        ['A1', '15" Sleeve', '29.99'],
+        ['A2', '27" Monitor', '499.00'],
+      ]
+    );
+
+    // Streaming parseChunk split right before ", right after ", mid-cell, and across CRLF after "
+    const full = 'A1\t15" MacBook\t29.99\r\nA2\tMonitor 27"\r\nA3\t"Quoted ""15"""\t10\r\n';
+    for (const splitPos of [5, 6, 7, 15, 32, 33, 34, 48]) {
+      const sp = new CsvParser({ delimiter: '\t' });
+      const rows = [
+        ...sp.parseChunk(full.slice(0, splitPos), false),
+        ...sp.parseChunk(full.slice(splitPos), true),
+      ];
+      assert.deepStrictEqual(rows, [
+        ['A1', '15" MacBook', '29.99'],
+        ['A2', 'Monitor 27"'],
+        ['A3', 'Quoted "15"', '10'],
+      ], `Streaming split failed at index ${splitPos}`);
+    }
+
+    // Lossless round-trip via CsvSerializer (both RFC and Backslash modes)
+    const parsed = new CsvParser({ delimiter: '\t' }).parse('A1\t15" MacBook Sleeve\t29.99\nA2\t27" Monitor\t499.00');
+    for (const escapeMode of ['rfc', 'backslash'] as const) {
+      const serialized = new CsvSerializer({ delimiter: '\t', escapeMode }).serialize(parsed);
+      assert.deepStrictEqual(new CsvParser({ delimiter: '\t', escapeMode }).parse(serialized), parsed);
+    }
+
+    // CsvParser.endedInQuotes reflects genuine unclosed field-start quotes, never mid-field inch marks
+    const qCheck = new CsvParser({ delimiter: '\t' });
+    qCheck.parse('A1\t15" MacBook Sleeve\t29.99');
+    assert.strictEqual(qCheck.endedInQuotes, false);
+    qCheck.parse('A1\t"unclosed quoted field');
+    assert.strictEqual(qCheck.endedInQuotes, true);
+    qCheck.parse('A1\t"properly closed"');
+    assert.strictEqual(qCheck.endedInQuotes, false);
+  });
+
+  // =========================================================================
+  // 19. Big-Data & Database Dialects (MySQL, Hive, Snowflake, Spark, Excel, Pandas)
+  // =========================================================================
+  test('MySQL / Hive: Unquoted backslash-EOL continuations (\\<LF> and \\<CRLF>) across streaming chunk boundaries', () => {
+    for (const escapeMode of ['backslash', 'backslash_c'] as const) {
+      const input = '1,line1\\\nline2,ok\r\n2,win1\\\r\nwin2,done\r\n';
+      const expected = [
+        ['1', 'line1\nline2', 'ok'],
+        ['2', 'win1\r\nwin2', 'done'],
+      ];
+      assert.deepStrictEqual(new CsvParser({ escapeMode }).parse(input), expected);
+
+      // Split right after \, right after \r, and mid-cell
+      for (const splitPos of [8, 9, 25, 26, 27]) {
+        const sp = new CsvParser({ escapeMode });
+        const rows = [
+          ...sp.parseChunk(input.slice(0, splitPos), false),
+          ...sp.parseChunk(input.slice(splitPos), true),
+        ];
+        assert.deepStrictEqual(rows, expected, `Failed ${escapeMode} split at ${splitPos}`);
+      }
+    }
+  });
+
+  test('MySQL / Hive nullToken=\\N: Unquoted \\N reads as empty NULL while quoted "\\N" and escaped \\\\N stay literal', () => {
+    const pBasic = new CsvParser({ escapeMode: 'backslash_c', nullToken: '\\N' });
+    assert.deepStrictEqual(
+      pBasic.parse('1,\\N,"\\N",\\\\N,hello\n2,a,\\N,b,'),
+      [
+        ['1', '', '\\N', '\\N', 'hello'],
+        ['2', 'a', '', 'b', ''],
+      ]
+    );
+
+    // With preserveQuotedEmpty=true and nullToken='\N', unquoted empty ,, is preserved as QUOTED_EMPTY_CELL distinct from \N NULL
+    const pPreserve = new CsvParser({ escapeMode: 'backslash_c', nullToken: '\\N', preserveQuotedEmpty: true });
+    assert.deepStrictEqual(
+      pPreserve.parse('1,\\N,,""\n'),
+      [['1', '', QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL]]
+    );
+
+    // Works in RFC mode too (unquoted \N -> '', quoted "\N" -> '\N')
+    const pRfc = new CsvParser({ escapeMode: 'rfc', nullToken: '\\N' });
+    assert.deepStrictEqual(pRfc.parse('1,\\N,"\\N"'), [['1', '', '\\N']]);
+  });
+
+  test('Snowflake quoteChar="\'": Single-quoted fields in RFC (\'\') and Backslash (\\\') modes', () => {
+    const sfRfc = new CsvParser({ quoteChar: "'", escapeMode: 'rfc' });
+    assert.deepStrictEqual(
+      sfRfc.parse("1,'O''Brien, Jr.','He said \"hi\"'\n2,'line1\nline2',''"),
+      [
+        ['1', "O'Brien, Jr.", 'He said "hi"'],
+        ['2', 'line1\nline2', ''],
+      ]
+    );
+
+    const sfBs = new CsvParser({ quoteChar: "'", escapeMode: 'backslash' });
+    assert.deepStrictEqual(
+      sfBs.parse("1,'O\\'Brien, Jr.','C:\\new\\file.txt'\n"),
+      [['1', "O'Brien, Jr.", 'C:\\new\\file.txt']]
+    );
+  });
+
+  test('Hive quoteChar="" (None) + Ctrl-A (\\x01): Quotes stay literal and never swallow rows', () => {
+    const hive = new CsvParser({ delimiter: '\x01', quoteChar: '', escapeMode: 'backslash_c', nullToken: '\\N' });
+    const raw = '1\x01"unclosed quote\x01\\N\x01line1\\nline2\n2\x01\'single\x01a\\\x01b\x01ok\n';
+    assert.deepStrictEqual(hive.parse(raw), [
+      ['1', '"unclosed quote', '', 'line1\nline2'],
+      ['2', "'single", 'a\x01b', 'ok'],
+    ]);
+    assert.strictEqual(hive.endedInQuotes, false);
+  });
+
+  test('Multi-char commentChar (// and --): Skips comment lines across streaming chunk boundaries', () => {
+    for (const commentChar of ['//', '--'] as const) {
+      const raw = `${commentChar} header comment\na,b\n  ${commentChar} indented comment\n1,2\n${commentChar[0]}notcomment,3\n`;
+      const expected = [['a', 'b'], ['1', '2'], [`${commentChar[0]}notcomment`, '3']];
+      assert.deepStrictEqual(new CsvParser({ commentChar }).parse(raw), expected);
+
+      // Split right between the two characters of // or --
+      const sp = new CsvParser({ commentChar });
+      const rows = [
+        ...sp.parseChunk(raw.slice(0, 1), false),
+        ...sp.parseChunk(raw.slice(1, 22), false),
+        ...sp.parseChunk(raw.slice(22), true),
+      ];
+      assert.deepStrictEqual(rows, expected, `Failed streaming split for commentChar=${commentChar}`);
+    }
+  });
+
+  test('Helpers: parseSepDirectiveLine, detectQuotedEmptyStrings, and parseCustomDelimiter', () => {
+    assert.deepStrictEqual(parseSepDirectiveLine('sep=;\r\na;b\r\n1;2'), { delimiter: ';', bodyStart: 7 });
+    assert.deepStrictEqual(parseSepDirectiveLine('\uFEFFsep=|\na|b'), { delimiter: '|', bodyStart: 7 });
+    assert.deepStrictEqual(parseSepDirectiveLine('sep=\t\na\tb'), { delimiter: '\t', bodyStart: 6 });
+    assert.strictEqual(parseSepDirectiveLine('sep=ab\na,b'), null);
+    assert.strictEqual(parseSepDirectiveLine('id,name\n1,Alice'), null);
+
+    // PostgreSQL mixed unquoted + "" -> true
+    assert.strictEqual(detectQuotedEmptyStrings('id,a,b\n1,,""\n2,foo,bar\n', ',', '"'), true);
+    // QUOTE_ALL where every field is quoted -> false (avoids false positives)
+    assert.strictEqual(detectQuotedEmptyStrings('"id","a","b"\n"1","","x"\n"2","y","z"\n', ',', '"'), false);
+    // No quote char -> false
+    assert.strictEqual(detectQuotedEmptyStrings('1\x01""\x01x\n', '\x01', ''), false);
+
+    assert.strictEqual(parseCustomDelimiter('\\x1F'), '\x1F');
+    assert.strictEqual(parseCustomDelimiter('\\x01'), '\x01');
+    assert.strictEqual(parseCustomDelimiter('SOH'), '\x01');
+    assert.strictEqual(parseCustomDelimiter('TAB'), '\t');
+    assert.strictEqual(parseCustomDelimiter('^'), '^');
+    assert.strictEqual(parseCustomDelimiter('\n'), ',');
+  });
+
+  // =========================================================================
+  // 20. Metadata Header Row Auto-Detection (detectMetadataHeaderPrefix)
+  // =========================================================================
+  test('Metadata Headers: Unpadded report banners, key-value preambles, decorative rules, and BOM/EOL variants', () => {
+    // 1. Standard report title + date + key-value + blank row above comma table
+    const report = [
+      'Monthly Sales Report',
+      'Generated: 2026-04-01',
+      'Account:,Acme Corp',
+      '',
+      'Date,Order ID,Customer,Amount',
+      '2026-04-01,1001,Alice,150.00',
+      '2026-04-02,1002,Bob,230.00',
+    ].join('\n');
+    const r1 = detectMetadataHeaderPrefix(report);
+    assert.strictEqual(r1.skippedRows, 4);
+    assert.strictEqual(r1.detectedDelimiter, ',');
+    assert.ok(report.slice(r1.bodyStart).startsWith('Date,Order ID,Customer,Amount'));
+
+    // 2. Decorative separator lines + UTF-8 BOM + CRLF / CR
+    for (const eol of ['\r\n', '\n', '\r'] as const) {
+      const dec = '\uFEFF' + ['Sales Summary', '================', '----', 'id,name,total', '1,Alice,100', '2,Bob,200'].join(eol);
+      const res = detectMetadataHeaderPrefix(dec);
+      assert.strictEqual(res.skippedRows, 3, `Failed for EOL ${JSON.stringify(eol)}`);
+      assert.ok(dec.slice(res.bodyStart).startsWith('id,name,total'));
+    }
+
+    // 3. Multi-row 2-col key-value metadata block above a short 2-row 5-col table (with and without blank line)
+    for (const withBlank of [true, false]) {
+      const lines = [
+        'Report,Monthly Sales',
+        'Author,Jane Doe',
+        'Period,2026-Q1',
+        ...(withBlank ? [''] : []),
+        'Date,Order,Customer,Amount,Status',
+        '2026-01-01,1001,Alice,150.00,Paid',
+      ];
+      const raw = lines.join('\n');
+      const res = detectMetadataHeaderPrefix(raw);
+      assert.strictEqual(res.skippedRows, withBlank ? 4 : 3, `Failed kv block withBlank=${withBlank}`);
+      assert.ok(raw.slice(res.bodyStart).startsWith('Date,Order,Customer,Amount,Status'));
+    }
+
+    // 4. 2-column table behind 1-column title banner
+    const twoCol = 'Quarterly Revenue\nQuarter,Amount\nQ1,1000\nQ2,1200\n';
+    const r2 = detectMetadataHeaderPrefix(twoCol);
+    assert.strictEqual(r2.skippedRows, 1);
+    assert.ok(twoCol.slice(r2.bodyStart).startsWith('Quarter,Amount'));
+
+    // 5. Blank row between header and body still stops cleanly at the table header
+    const blankAfterHeader = 'Report Banner\n\nid,name,val\n\n1,Alice,10\n2,Bob,20\n';
+    const rBlank = detectMetadataHeaderPrefix(blankAfterHeader);
+    assert.strictEqual(rBlank.skippedRows, 2);
+    assert.ok(blankAfterHeader.slice(rBlank.bodyStart).startsWith('id,name,val'));
+  });
+
+  test('Metadata Headers: Delimiter-poisoned preambles (; / | / TAB / Ctrl-A) and sep= directive lines', () => {
+    // European ';' bank statement whose preamble contains commas ("Acme, Inc.", "Jan 1, 2026")
+    const euBank = [
+      'Account Statement - Acme, Inc.',
+      'Period: Jan 1, 2026 - Jan 31, 2026',
+      'Contact: finance@acme.com, billing@acme.com',
+      '',
+      'Date;Description;Amount;Balance',
+      '2026-01-05;Coffee;4,50;995,50',
+      '2026-01-06;Lunch;12,00;983,50',
+    ].join('\r\n');
+    const euRes = detectMetadataHeaderPrefix(euBank);
+    assert.strictEqual(euRes.detectedDelimiter, ';');
+    assert.strictEqual(euRes.skippedRows, 4);
+    assert.ok(euBank.slice(euRes.bodyStart).startsWith('Date;Description;Amount;Balance'));
+
+    // Pipe, Tab, and Hive Ctrl-A (\x01) tables behind banners
+    for (const [sep, quoteChar] of [['|', '"'], ['\t', '"'], ['\x01', '']] as const) {
+      const sample = [
+        'System Export, v2.1',
+        'Generated on Apr 1, 2026',
+        `id${sep}name${sep}score`,
+        `1${sep}Alice${sep}95`,
+        `2${sep}Bob${sep}88`,
+      ].join('\n');
+      const res = detectMetadataHeaderPrefix(sample, { quoteChar });
+      assert.strictEqual(res.detectedDelimiter, sep, `Expected sep ${JSON.stringify(sep)}`);
+      assert.strictEqual(res.skippedRows, 2);
+      assert.ok(sample.slice(res.bodyStart).startsWith(`id${sep}name${sep}score`));
+    }
+
+    // Explicit delimiter override is respected
+    const explicitRes = detectMetadataHeaderPrefix('Title\nid;name;val\n1;a;2\n2;b;3', { delimiter: ';' });
+    assert.strictEqual(explicitRes.skippedRows, 1);
+
+    // sep=; line stripped even when parseSepDirective is OFF (both 3-col and 2-col all-text tables)
+    const sep3 = 'sep=;\nid;name;city\n1;Alice;Paris\n2;Bob;Lyon\n';
+    assert.strictEqual(detectMetadataHeaderPrefix(sep3).skippedRows, 1);
+    const sep2AllText = 'sep=;\nfirst;last\nAlice;Smith\nBob;Jones\n';
+    const rSep2 = detectMetadataHeaderPrefix(sep2AllText);
+    assert.strictEqual(rSep2.detectedDelimiter, ';');
+    assert.strictEqual(rSep2.skippedRows, 1);
+    assert.ok(sep2AllText.slice(rSep2.bodyStart).startsWith('first;last'));
+  });
+
+  test('Metadata Headers: Excel-padded trailing-comma banners (with and without blank separator row)', () => {
+    // 1. Padded banner + key-value + padded blank row above 5-col table
+    const paddedBlank = [
+      'Monthly Sales Report,,,,',
+      'Generated: 2026-04-01,,,,',
+      'Account:,Acme Corp,,,',
+      ',,,,',
+      'Date,Order ID,Customer,Amount,Status',
+      '2026-04-01,1001,Alice,150.00,Paid',
+      '2026-04-02,1002,Bob,230.00,Pending',
+    ].join('\r\n');
+    const r1 = detectMetadataHeaderPrefix(paddedBlank);
+    assert.strictEqual(r1.skippedRows, 4);
+    assert.ok(paddedBlank.slice(r1.bodyStart).startsWith('Date,Order ID,Customer,Amount,Status'));
+
+    // 2. Padded banner + key-value WITHOUT colon and WITHOUT blank row above typed header
+    const paddedNoBlank = [
+      'Monthly Sales Report,,,,',
+      'Generated,2026-04-01,,,',
+      'Date,Order ID,Customer,Amount,Status',
+      '2026-04-01,1001,Alice,150.00,Paid',
+      '2026-04-02,1002,Bob,230.00,Pending',
+    ].join('\n');
+    const r2 = detectMetadataHeaderPrefix(paddedNoBlank);
+    assert.strictEqual(r2.skippedRows, 2);
+    assert.ok(paddedNoBlank.slice(r2.bodyStart).startsWith('Date,Order ID,Customer,Amount,Status'));
+
+    // 3. Padded explicit-label banner directly above an all-text table
+    const paddedAllText = [
+      'Report: Monthly Directory,,,',
+      'First,Last,Dept,City',
+      'Alice,Smith,Engineering,Paris',
+      'Bob,Jones,Design,Lyon',
+    ].join('\n');
+    const r3 = detectMetadataHeaderPrefix(paddedAllText);
+    assert.strictEqual(r3.skippedRows, 1);
+    assert.ok(paddedAllText.slice(r3.bodyStart).startsWith('First,Last,Dept,City'));
+
+    // 4. Padded title above 2-column typed table
+    const padded2Col = 'Monthly Sales Report,\nRegion,Sales\nUS,100\nEU,200\n';
+    const r4 = detectMetadataHeaderPrefix(padded2Col);
+    assert.strictEqual(r4.skippedRows, 1);
+    assert.ok(padded2Col.slice(r4.bodyStart).startsWith('Region,Sales'));
+  });
+
+  test('Metadata Headers: Comment preambles (#, ##, //, --), VCF headers, 1-column files, and empty result sets', () => {
+    // 1. Pandas '#' comments including one whose commas match table width
+    const pandas = [
+      '# Exported from Analytics v4.2',
+      '# Generated Jan 1, 2026, Acme',
+      'id,name,revenue',
+      '1,Alice,1200',
+      '2,Bob,950',
+    ].join('\n');
+    const rPandas = detectMetadataHeaderPrefix(pandas);
+    assert.strictEqual(rPandas.skippedRows, 2);
+    assert.ok(pandas.slice(rPandas.bodyStart).startsWith('id,name,revenue'));
+
+    // 2. VCF bioinformatics TSV: strips ## metadata lines, preserves #CHROM table header
+    const vcf = [
+      '##fileformat=VCFv4.2',
+      '##INFO=<ID=DP,Number=1,Type=Integer,Description="Total Depth">',
+      '#CHROM\tPOS\tID\tREF\tALT',
+      'chr1\t100\trs1\tA\tG',
+      'chr1\t200\trs2\tC\tT',
+    ].join('\n');
+    const rVcf = detectMetadataHeaderPrefix(vcf);
+    assert.strictEqual(rVcf.detectedDelimiter, '\t');
+    assert.strictEqual(rVcf.skippedRows, 2);
+    assert.ok(vcf.slice(rVcf.bodyStart).startsWith('#CHROM\tPOS\tID\tREF\tALT'));
+
+    // 3. Mixed //, --, #, and blank preambles
+    const mixedComments = [
+      '// Export job #91',
+      '-- Source: warehouse.orders',
+      '# Region: EMEA',
+      '',
+      'order_id,total,currency',
+      '101,49.99,EUR',
+      '102,75.00,EUR',
+    ].join('\n');
+    const rMixed = detectMetadataHeaderPrefix(mixedComments);
+    assert.strictEqual(rMixed.skippedRows, 4);
+    assert.ok(mixedComments.slice(rMixed.bodyStart).startsWith('order_id,total,currency'));
+
+    // 4. 1-column file with '#' comment + blank row preamble
+    const oneCol = '# Customer Emails\n\nemail\nalice@example.com\nbob@example.com\n';
+    const rOne = detectMetadataHeaderPrefix(oneCol);
+    assert.strictEqual(rOne.skippedRows, 2);
+    assert.ok(oneCol.slice(rOne.bodyStart).startsWith('email\n'));
+
+    // 5. Header-only (empty result set) export behind '#' comments
+    const headerOnly = '# Exported from DB\n# 0 rows matched\nid,name,amount\n';
+    const rEmptyRes = detectMetadataHeaderPrefix(headerOnly);
+    assert.strictEqual(rEmptyRes.skippedRows, 2);
+    assert.ok(headerOnly.slice(rEmptyRes.bodyStart).startsWith('id,name,amount'));
+  });
+
+  test('Metadata Headers: False-positive guards never strip valid data, special headers, multiline quotes, or ragged text', () => {
+    const mustNotStrip: [string, string, Record<string, unknown>?][] = [
+      ['clean header + data CSV', 'id,name,age\n1,Alice,30\n2,Bob,25\n'],
+      ['clean headerless numeric CSV', '1,Alice,30\n2,Bob,25\n3,Carol,40\n'],
+      ['headerless sparse numeric row 0', '1,Alice,,,\n2,Bob,bob@x.com,555,VIP\n3,Carol,c@x.com,556,OK\n'],
+      ['headerless sparse single-word all-text row 0', 'Alice,,,,\nBob,Eng,Sr,NYC,OK\nCarol,Des,Stf,SF,OK\n'],
+      ['headerless sparse two-word all-text row 0', 'Alice Smith,,,\nBob Jones,Eng,NYC,Active\nCarol Lee,Des,SF,Active\n'],
+      ['literal # column header', '#,Name,Price\n1,Apple,2.50\n2,Banana,1.20\n'],
+      ['#id column header without space', '#id,name,age\n1,Alice,30\n2,Bob,25\n'],
+      ['Excel #N/A in col 0', '#N/A,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #VALUE! in col 0', '#VALUE!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #REF! in col 0', '#REF!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #DIV/0! in col 0', '#DIV/0!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #NAME? in col 0', '#NAME?,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #NUM! in col 0', '#NUM!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['Excel #NULL! in col 0', '#NULL!,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['quoted # cell 0', '"#1 Best Seller",100,200\n"#2 Runner Up",80,150\n'],
+      ['protocol-relative URL in col 0', '//cdn.example.com/a.js,100,200\n//cdn.example.com/b.js,200,300\n'],
+      ['literal -- dash placeholder in col 0', '--,Alice,100\n2,Bob,200\n3,Carol,300\n'],
+      ['1-column hashtag list', '#music\n#coding\n#dev\n'],
+      ['quoted multiline header', '"Full\nName",Age,City\nAlice,30,Paris\nBob,25,Lyon\n'],
+      ['unquoted inch mark in row 0', 'A1\t15" Monitor\t299\nA2\t27" Display\t499\nA3\tCable\t12\n'],
+      ['Snowflake single-quoted multiline header', "'Full\nName',Age,City\nAlice,30,Paris\nBob,25,Lyon\n", { quoteChar: "'" }],
+      ['backslash escaped multiline header', 'line1\\\nline2,Age,City\nAlice,30,Paris\nBob,25,Lyon\n', { escapeMode: 'backslash' }],
+      ['clean CSV with trailing 2-col summary footer', 'id,name,amt,tax\n1,Alice,100,20\n2,Bob,200,40\n3,Carol,300,60\nTotal,600\n'],
+      ['single-row CSV', 'a,b,c\n'],
+      ['empty input', ''],
+      ['BOM-only input', '\uFEFF'],
+      ['all-blank rows', '\n\n,,,\n\n'],
+      ['all-comment rows', '# line 1\n# line 2\n'],
+      ['genuinely ragged prose', 'one\na,b,c\nx,y\np,q,r,s,t\nz\n1,2,3,4\n'],
+    ];
+
+    for (const [label, input, opts] of mustNotStrip) {
+      const res = detectMetadataHeaderPrefix(input, opts as any);
+      assert.strictEqual(res.skippedRows, 0, `False positive on "${label}": skipped ${res.skippedRows} rows`);
+      assert.strictEqual(res.bodyStart, 0, `False positive bodyStart on "${label}"`);
+    }
+
+    // maxPreambleRows safety cap is respected
+    const manyBanners = Array.from({ length: 12 }, (_, idx) => `Meta Line ${idx + 1}`).join('\n')
+      + '\nid,name,val\n1,Alice,10\n2,Bob,20\n';
+    assert.strictEqual(detectMetadataHeaderPrefix(manyBanners, { maxPreambleRows: 15 }).skippedRows, 12);
+    // When cap (5) is smaller than preamble length (12), no dense table sits within cap so nothing is mis-sliced mid-banner
+    assert.strictEqual(detectMetadataHeaderPrefix(manyBanners, { maxPreambleRows: 5 }).skippedRows, 0);
   });
 
   return { passed, failed };

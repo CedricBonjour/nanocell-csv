@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { EncodingDetector } from '../app/core/Csv.ts';
+import { EncodingDetector, TextCodec } from '../app/core/Csv.ts';
 
 function encodeLatin1(str: string): Uint8Array {
   const out = new Uint8Array(str.length);
@@ -268,6 +268,60 @@ export function runEncodingDetectorTests(): { passed: number; failed: number } {
     const decoded = new TextDecoder('gb18030').decode(gbBytes);
     assert.ok(decoded.includes('姓名,年龄,城市'));
     assert.ok(decoded.includes('张三,30,北京'));
+  });
+
+  test('Detects GB18030 with 4-byte BMP/supplementary characters, GBK 0x80 Euro, and 8192-byte sample splits without false positives', () => {
+    // 1. Mixed 2-byte Hanzi + 4-byte BMP (™, ©, £, ¥, 䶵) + 4-byte supplementary (𠮷, 🚀) + 2-byte €/—
+    const mixedCsv = '姓名,品牌,金额,备注\r\n张三,Acme™,€150—¥200,䶵𠮷🚀©\r\n李四,Test®,£99,正常\r\n';
+    const mixedEnc = TextCodec.encode(mixedCsv, 'gb18030', false);
+    assert.strictEqual(mixedEnc.fallbackUsed, false);
+    assert.strictEqual(EncodingDetector.detect(mixedEnc.bytes), 'gb18030');
+    assert.strictEqual(new TextDecoder('gb18030', { fatal: true }).decode(mixedEnc.bytes), mixedCsv);
+
+    // 2. Chinese GBK/GB18030 CSV using legacy single-byte 0x80 Euro (e.g. from Chinese Excel)
+    const gbkWith0x80Euro = new Uint8Array([
+      0xd0, 0xd5, 0xc3, 0xfb, 0x2c, 0xbc, 0xdb, 0xb8, 0xf1, 0x0a, // 姓名,价格\n
+      0xd5, 0xc5, 0xc8, 0xfd, 0x2c, 0x80, 0x31, 0x30, 0x30, 0x0a, // 张三,€100\n
+    ]);
+    assert.strictEqual(EncodingDetector.detect(gbkWith0x80Euro), 'gb18030');
+    assert.strictEqual(new TextDecoder('gb18030', { fatal: true }).decode(gbkWith0x80Euro), '姓名,价格\n张三,€100\n');
+
+    // 3. 4-byte-only GB18030 (ASCII + 4-byte BMP & supplementary, zero 2-byte Hanzi)
+    const fourByteOnlyCsv = 'id,sym,han,emoji\n1,©™,䶵,🚀\n2,£¥,𠮷,📊\n';
+    const fourByteOnlyEnc = TextCodec.encode(fourByteOnlyCsv, 'gb18030', false);
+    assert.strictEqual(fourByteOnlyEnc.fallbackUsed, false);
+    assert.strictEqual(EncodingDetector.detect(fourByteOnlyEnc.bytes), 'gb18030');
+
+    // 4. Short Chinese CSV whose 2-byte bytes fall in Cyrillic range + 4-byte emoji must still detect as gb18030
+    const shortMixed = TextCodec.encode('中文,🚀\n', 'gb18030', false).bytes;
+    assert.strictEqual(EncodingDetector.detect(shortMixed), 'gb18030');
+
+    // 5. 4-byte GB18030 sequence split across byte 8192 sample boundary (start indices 8189, 8190, 8191)
+    const rocket4 = TextCodec.encode('🚀', 'gb18030', false).bytes; // 4 bytes: 94 39 FC 38
+    assert.strictEqual(rocket4.length, 4);
+    const hanzi2 = TextCodec.encode('中文', 'gb18030', false).bytes;
+    for (const pos of [8189, 8190, 8191]) {
+      const buf = new Uint8Array(8198).fill(0x61);
+      buf.set(hanzi2, 0);
+      buf.set(rocket4, pos);
+      assert.strictEqual(EncodingDetector.detect(buf), 'gb18030', `4-byte GB18030 split at ${pos} must remain gb18030`);
+    }
+
+    // 6. Invalid 4-byte pointer gaps (0x85..0x8F and > 0xE3 0x32 0x9A 0x35) and incomplete EOF 4-byte sequences are rejected
+    const gapInvalid = new Uint8Array([0xd6, 0xd0, 0x2c, 0x85, 0x30, 0x81, 0x30, 0x0a]);
+    assert.strictEqual(EncodingDetector.detect(gapInvalid), 'windows-1252');
+    const aboveMaxInvalid = new Uint8Array([0xd6, 0xd0, 0x2c, 0xe4, 0x30, 0x81, 0x30, 0x0a]);
+    assert.strictEqual(EncodingDetector.detect(aboveMaxInvalid), 'windows-1252');
+    const truncatedEof = new Uint8Array([0xd6, 0xd0, 0x2c, 0x81, 0x30, 0x81]);
+    assert.strictEqual(EncodingDetector.detect(truncatedEof), 'windows-1252');
+
+    // 7. Windows-1252 non-false-positive guards (single 0x80 Euro, currency pairs, smart-quoted digits, unassigned plane coincidences)
+    assert.strictEqual(EncodingDetector.detect(new Uint8Array([0x80, 0x31, 0x30, 0x30, 0x0a])), 'windows-1252'); // €100
+    assert.strictEqual(EncodingDetector.detect(encodeLatin1('a,b\n\xa35,\xa30\n')), 'windows-1252'); // £5,£0
+    assert.strictEqual(EncodingDetector.detect(encodeLatin1('a\n\xa35\xa30\n')), 'windows-1252'); // £5£0 (unassigned plane 4)
+    assert.strictEqual(EncodingDetector.detect(encodeLatin1('a\n\xe21\xe22\n')), 'windows-1252'); // â1â2 (plane 16)
+    assert.strictEqual(EncodingDetector.detect(new Uint8Array([0x93, 0x31, 0x94, 0x32, 0x0a])), 'windows-1252'); // “1”2
+    assert.strictEqual(EncodingDetector.detect(new Uint8Array([0x91, 0x31, 0x92, 0x32, 0x0a])), 'windows-1252'); // ‘1’2
   });
 
   return { passed, failed };

@@ -531,6 +531,135 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     }
   });
 
+  test('TextCodec + CsvChunkWriter (GB18030): Lossless 4-byte BMP & supplementary encoding without UTF-8 fallback', () => {
+    // 1. Round-trip 2-byte Hanzi + €/— + 4-byte BMP (™, ©, ®, £, ¥, ñ, 䶵, U+E7C7, U+FFFD) + 4-byte supplementary (𠮷, 𠀀, 🚀, 📊, U+10FFFF)
+    const sample = '姓名,符号,罕见字,Emoji\r\n张三,€—™©®£¥ñ,䶵\uE7C7\uFFFD𠮷𠀀,🚀📊\u{10FFFF}\r\n';
+    const encoded = TextCodec.encode(sample, 'gb18030', false);
+    assert.strictEqual(encoded.fallbackUsed, false, 'GB18030 must encode all 4-byte characters without UTF-8 fallback');
+    assert.strictEqual(encoded.encoding, 'gb18030');
+    assert.strictEqual(encoded.hasBom, false);
+    const decoded = new TextDecoder('gb18030', { fatal: true }).decode(encoded.bytes);
+    assert.strictEqual(decoded, sample, 'Fatal gb18030 decode must match original string 100%');
+
+    // Verify specific 4-byte BMP and supplementary lengths
+    assert.strictEqual(TextCodec.encode('™', 'gb18030', false).bytes.length, 4);
+    assert.strictEqual(TextCodec.encode('䶵', 'gb18030', false).bytes.length, 4);
+    assert.strictEqual(TextCodec.encode('𠮷', 'gb18030', false).bytes.length, 4);
+    assert.strictEqual(TextCodec.encode('🚀', 'gb18030', false).bytes.length, 4);
+    // Verify 2-byte GBK mappings still take precedence over 4-byte alternatives
+    assert.deepStrictEqual(Array.from(TextCodec.encode('€', 'gb18030', false).bytes), [0xa2, 0xe3]);
+    assert.deepStrictEqual(Array.from(TextCodec.encode('—', 'gb18030', false).bytes), [0xa1, 0xaa]);
+
+    // 2. Buffer growth stress test: 100% 4-byte BMP payload (1 UTF-16 code unit -> 4 bytes, exceeding 2x initial capacity)
+    const fourByteHeavy = '©™£¥䶵'.repeat(200); // 1,000 UTF-16 code units -> 4,000 GB18030 bytes
+    const heavyEnc = TextCodec.encode(fourByteHeavy, 'gb18030', false);
+    assert.strictEqual(heavyEnc.fallbackUsed, false);
+    assert.strictEqual(heavyEnc.bytes.byteLength, 4000);
+    assert.strictEqual(new TextDecoder('gb18030', { fatal: true }).decode(heavyEnc.bytes), fourByteHeavy);
+
+    // 3. CsvChunkWriter multi-chunk GB18030 save with 4-byte characters never triggers fallback or restart
+    const writer = new CsvChunkWriter({ encoding: 'gb18030', lineTerminator: '\r\n' }, { preferBinaryUtf8: true });
+    const c1 = writer.encodeChunk([['姓名', '价格', '备注'], ['张三', '€150', '品牌™']], { isFirst: true, isLast: false });
+    const c2 = writer.encodeChunk([['𠮷田', '¥200', '🚀 䶵 — 正常']], { isFirst: false, isLast: true });
+    assert.strictEqual(c1.fallbackUsed, false);
+    assert.strictEqual(c1.needsRestart, false);
+    assert.strictEqual(c1.appliedEncoding, 'gb18030');
+    assert.strictEqual(c2.fallbackUsed, false);
+    assert.strictEqual(c2.needsRestart, false);
+    assert.strictEqual(c2.appliedEncoding, 'gb18030');
+
+    const b1 = c1.payload as Uint8Array;
+    const b2 = c2.payload as Uint8Array;
+    const merged = new Uint8Array(b1.byteLength + b2.byteLength);
+    merged.set(b1, 0);
+    merged.set(b2, b1.byteLength);
+    assert.strictEqual(
+      new TextDecoder('gb18030', { fatal: true }).decode(merged),
+      '姓名,价格,备注\r\n张三,€150,品牌™\r\n𠮷田,¥200,🚀 䶵 — 正常'
+    );
+  });
+
+  // =========================================================================
+  // 13. Big-Data & Database Ecosystem Serialization (MySQL, Hive, Snowflake, POSIX EOF)
+  // =========================================================================
+  test('MySQL round-trip: nullToken=\\N + escapeMode=backslash_c + preserveQuotedEmpty distinguishes NULL, literal \\N, and ""', () => {
+    const dialect = {
+      delimiter: ',',
+      quoteChar: '"',
+      escapeMode: 'backslash_c' as const,
+      nullToken: '\\N',
+      preserveQuotedEmpty: true,
+      lineTerminator: '\n' as const,
+    };
+    const rows = [
+      ['id', 'nullable_col', 'empty_str', 'literal_token', 'multiline'],
+      ['1', '', QUOTED_EMPTY_CELL, '\\N', 'line1\nline2\ttab'],
+    ];
+    const serialized = new CsvSerializer(dialect).serialize(rows);
+    assert.strictEqual(
+      serialized,
+      'id,nullable_col,empty_str,literal_token,multiline\n1,\\N,"",\\\\N,line1\\nline2\\ttab'
+    );
+    assert.deepStrictEqual(new CsvParser(dialect).parse(serialized), rows);
+
+    // RFC mode with nullToken='\N' quotes literal '\N' so it round-trips distinctly from unquoted \N NULL
+    const rfcDialect = { delimiter: ',', escapeMode: 'rfc' as const, nullToken: '\\N', lineTerminator: '\n' as const };
+    const rfcRows = [['1', '', '\\N']];
+    const rfcCsv = new CsvSerializer(rfcDialect).serialize(rfcRows);
+    assert.strictEqual(rfcCsv, '1,\\N,"\\N"');
+    assert.deepStrictEqual(new CsvParser(rfcDialect).parse(rfcCsv), rfcRows);
+  });
+
+  test('Hive Ctrl-A (\\x01) + quoteChar="" (None) + backslash_c + nullToken=\\N round-trips losslessly', () => {
+    const dialect = {
+      delimiter: '\x01',
+      quoteChar: '',
+      escapeMode: 'backslash_c' as const,
+      nullToken: '\\N',
+      lineTerminator: '\n' as const,
+    };
+    const rows = [
+      ['1', '15" Monitor', '', 'a\x01b', 'line1\nline2\ttab', '\\N'],
+    ];
+    const out = new CsvSerializer(dialect).serialize(rows);
+    assert.strictEqual(out, '1\x0115" Monitor\x01\\N\x01a\\\x01b\x01line1\\nline2\\ttab\x01\\\\N');
+    assert.deepStrictEqual(new CsvParser(dialect).parse(out), rows);
+  });
+
+  test('Snowflake single-quote (quoteChar="\'"): Round-trips in both rfc and backslash escape modes', () => {
+    for (const escapeMode of ['rfc', 'backslash'] as const) {
+      const dialect = { delimiter: ',', quoteChar: "'", escapeMode, lineTerminator: '\n' as const };
+      const rows = [
+        ['1', "O'Brien, Jr.", 'He said "hi"', 'C:\\new\\file.txt'],
+      ];
+      const out = new CsvSerializer(dialect).serialize(rows);
+      assert.deepStrictEqual(new CsvParser(dialect).parse(out), rows, `Snowflake round-trip failed for ${escapeMode}`);
+    }
+  });
+
+  test('POSIX trailingNewline=true: CsvSerializer and multi-chunk CsvChunkWriter emit exactly one EOF newline and round-trip cleanly', () => {
+    const rows = [['a', 'b'], ['1', '2'], ['3', '4']];
+    const lfOut = new CsvSerializer({ lineTerminator: '\n', trailingNewline: true }).serialize(rows);
+    assert.strictEqual(lfOut, 'a,b\n1,2\n3,4\n');
+    assert.deepStrictEqual(new CsvParser().parse(lfOut), rows);
+
+    const crlfOut = new CsvSerializer({ lineTerminator: '\r\n', trailingNewline: true }).serialize(rows);
+    assert.strictEqual(crlfOut, 'a,b\r\n1,2\r\n3,4\r\n');
+    assert.deepStrictEqual(new CsvParser().parse(crlfOut), rows);
+
+    // Multi-chunk CsvChunkWriter writes trailing newline strictly once on isLast
+    const writer = new CsvChunkWriter({ lineTerminator: '\n', trailingNewline: true }, { preferBinaryUtf8: false });
+    const p1 = writer.encodeChunk([['a', 'b'], ['1', '2']], { isFirst: true, isLast: false }).payload as string;
+    const p2 = writer.encodeChunk([['3', '4']], { isFirst: false, isLast: true }).payload as string;
+    assert.strictEqual(p1 + p2, 'a,b\n1,2\n3,4\n');
+
+    // Single-column empty last row preserves row count on round-trip with trailingNewline=true
+    const oneCol = [['header'], ['val'], ['']];
+    const oneColOut = new CsvSerializer({ lineTerminator: '\n', trailingNewline: true }).serialize(oneCol);
+    assert.strictEqual(oneColOut, 'header\nval\n\n');
+    assert.deepStrictEqual(new CsvParser().parse(oneColOut), oneCol);
+  });
+
   return { passed, failed };
 }
 

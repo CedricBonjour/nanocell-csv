@@ -119,7 +119,7 @@ const SETTING_HELP = {
     description: 'Displays keyboard shortcut badges on tooltips and UI controls.',
   },
   highlightNonCompliant: {
-    description: 'Highlights cells in warning color when their text contains the active delimiter, double quotes ("), embedded line returns, or (in Backslash mode) backslashes (\\).',
+    description: 'Highlights cells in warning color when their text contains the active delimiter, active quote character, embedded line returns, or (in Backslash modes) backslashes (\\).',
     useCase: 'Helps spot values that require quoting or could break naive line-by-line scripts and legacy CSV importers.',
     example: 'Widget, Pro  |  He said "Hi"  |  Line 1\\nLine 2',
   },
@@ -128,23 +128,47 @@ const SETTING_HELP = {
     useCase: 'Keep UTF-8 for modern tools, or set Windows-1252 / Shift-JIS / GB18030 if you routinely create files for legacy regional software.',
   },
   delimiter: {
-    description: 'Default column separator for new sheets. Opened files auto-detect and keep their own delimiter in File Info (Ctrl+I).',
-    useCase: 'Use Semicolon (;) for European Excel locales, Tab (TAB) for TSV pipelines, or Pipe (|) when text frequently contains commas.',
-    example: 'Comma: a,b,c  |  Semicolon: a;b;c  |  Pipe: a|b|c',
+    description: 'Default column separator for new sheets. Opened files auto-detect and keep their own delimiter (including Ctrl-A \\x01 for Hive) in File Info (Ctrl+I).',
+    useCase: 'Use Comma (,) for RFC 4180, Semicolon (;) for European Excel, Tab (TAB) for TSV, Pipe (|) / Caret (^) / Tilde (~) / Colon (:) for ETL dumps, Ctrl-A (\\x01) for Apache Hive, or Custom... for any 1-byte/hex separator.',
+    example: 'Comma: a,b,c  |  Pipe: a|b|c  |  Hive Ctrl-A: a\\x01b\\x01c',
+  },
+  customDelimiter: {
+    description: 'Custom single-character separator or hex control code (\\xHH, e.g. \\x1F Unit Separator) used when Default delimiter is set to Custom....',
+    useCase: 'Ideal for legacy ERP, mainframe, or proprietary data warehouse dumps using non-standard field separators.',
+    example: '\\x1F (ASCII Unit Separator)  |  #  |  $',
+  },
+  quoteChar: {
+    description: 'Default quote character used to wrap fields containing delimiters or line breaks. Can be changed per file in File Info (Ctrl+I).',
+    useCase: 'Keep Double (") for RFC 4180, Excel, PostgreSQL, and Pandas. Use Single (\') for Snowflake/SQL exports with FIELD_OPTIONALLY_ENCLOSED_BY=\'\\\'\', or None for unquoted Hive/Hadoop Ctrl-A dumps.',
+    example: 'Double: "Hello, world"  |  Single: \'Hello, world\'  |  None: raw text',
   },
   escapeMode: {
-    description: 'Default escape character standard for both reading and writing quotes. Can be changed per file in File Info (Ctrl+I).',
-    useCase: 'Use RFC 4180 for Excel, PostgreSQL, Pandas, DuckDB, and BigQuery. Use Backslash for MySQL LOAD DATA INFILE, Hive/Spark, or C-style exports.',
-    example: 'RFC 4180:  "He said ""Hi"""   (C:\\Temp stays literal)\nBackslash: "He said \\"Hi\\""   (C:\\\\Temp escapes \\)',
+    description: 'Default escape character standard for both reading and writing quotes and special characters. Explicit and predictable; can be changed per file in File Info (Ctrl+I).',
+    useCase: 'Use RFC 4180 ("") for Excel, PostgreSQL, Pandas, DuckDB, and BigQuery. Use Backslash (\\" \\\\) for Apache Spark and Snowflake (preserves Windows paths like C:\\new\\table). Use Backslash + C (\\n \\t) for MySQL SELECT INTO OUTFILE and Apache Hive where \\n, \\r, \\t, \\0 are decoded.',
+    example: 'RFC 4180:      "He said ""Hi"""  (C:\\new stays literal)\nBackslash:     "He said \\"Hi\\""  (C:\\new stays literal)\nBackslash + C: "Line 1\\nLine 2"  (\\n -> newline, \\t -> tab)',
+  },
+  nullToken: {
+    description: 'Explicit string token representing SQL NULL on read and empty cells on write. Can be changed per file in File Info (Ctrl+I).',
+    useCase: 'Keep Empty (,,) for RFC 4180, Excel, and PostgreSQL. Set \\N for MySQL LOAD DATA / SELECT INTO OUTFILE and Apache Hive/Trino dumps so unquoted \\N reads as empty NULL while quoted "\\N" stays literal text.',
+    example: '1,\\N,"\\N"  ->  1, [empty NULL], literal "\\N"',
   },
   preserveQuotedEmpty: {
-    description: 'When On, distinguishes unquoted empty fields (,,) from quoted empty strings (,"",) on read, display, macros, and save. Can be toggled per file in File Info (Ctrl+I).',
-    useCase: 'Enable for PostgreSQL COPY WITH (FORMAT csv) where ,, means SQL NULL and "" means an empty string (\'\'). Keep Off for standard RFC 4180 and QUOTE_ALL exports.',
+    description: 'Controls whether unquoted empty fields (,,) are kept distinct from quoted empty strings (,"",) on read, display, macros, and save. Can be toggled per file in File Info (Ctrl+I).',
+    useCase: 'Keep Off for RFC 4180 and QUOTE_ALL exports. Set Auto (detect "") for PostgreSQL COPY CSV workflows (automatically activates when a file mixes unquoted fields with ,"") or On to always preserve "".',
     example: '1,,""  ->  col 2 = blank (NULL), col 3 = empty string ("")',
+  },
+  commentChar: {
+    description: 'Skips lines beginning with this prefix (ignoring leading spaces) during CSV parsing and large-file indexing. Can be changed per file in File Info (Ctrl+I).',
+    useCase: 'Keep None for RFC 4180. Set # for Pandas / scientific metadata headers, or // / -- for annotated ETL and SQL exports.',
+    example: '# Generated 2026-01-01\\nid,value\\n1,42  ->  starts at id,value',
   },
   lineTerminator: {
     description: 'Default row line ending for new sheets (CRLF or LF). Opened files preserve their detected line ending in File Info (Ctrl+I).',
-    useCase: 'Use CRLF (\\r\\n) for RFC 4180 and Windows tools; use LF (\\n) for Linux, macOS, Git, and Unix pipelines.',
+    useCase: 'Use CRLF (\\r\\n) for RFC 4180 and Windows tools; use LF (\\n) for Linux, macOS, Git, dbt, and Unix pipelines.',
+  },
+  trailingNewline: {
+    description: 'Appends a single final line ending after the last row when saving. Off by default per RFC 4180; can be toggled per file in File Info (Ctrl+I).',
+    useCase: 'Turn On for POSIX/Linux CLI tools (wc -l, cat, awk), Git diffs ("No newline at end of file"), and dbt seed CSVs.',
   },
   hasBom: {
     description: 'Prepends a UTF-8 or UTF-16 Byte Order Mark (BOM) when saving new sheets. Opened files preserve whether a BOM was present unless changed in File Info (Ctrl+I).',
@@ -176,6 +200,16 @@ const SETTING_HELP = {
     description: 'Strips leading and trailing spaces and tabs from unquoted fields when parsing a file. Off by default to preserve spaces verbatim per RFC 4180.',
     useCase: 'Turn On if you frequently open hand-typed or space-padded CSVs. Spaces inside quotes (" b ") are always preserved.',
     example: 'Off (RFC 4180): a, b ,c  ->  ["a", " b ", "c"]\nOn:             a, b ,c  ->  ["a", "b", "c"]',
+  },
+  parseSepDirective: {
+    description: 'Recognizes and strips an Excel sep=<char> directive on line 1 (e.g. sep=;) and uses that character as the file delimiter. Off by default per RFC 4180; can be toggled per file in File Info (Ctrl+I).',
+    useCase: 'Turn On when opening CSVs generated by SAP, Salesforce, or European BI tools that prepend sep=; for Microsoft Excel.',
+    example: 'sep=;\\nName;Amount\\nAlice;42  ->  opens with ; delimiter starting at Name;Amount',
+  },
+  skipMetadataHeaders: {
+    description: 'Automatically detects and removes leading metadata preamble rows on open — blank lines, comment lines (#, ##, //, --), and report title or key-value banners above the table — and prompts you to Confirm or Cancel (restore). Off by default per RFC 4180; can be toggled per file in File Info (Ctrl+I).',
+    useCase: 'Ideal for SAP, Salesforce, QuickBooks, bank statements, scientific/VCF files, and BI exports that prepend report titles or export dates above the column headers.',
+    example: 'Monthly Sales Report\\nGenerated: 2026-04-01\\n\\nDate,Customer,Amount\\n2026-04-01,Alice,150.00\\n  ->  starts cleanly at Date,Customer,Amount',
   },
   editMaxFileSize: {
     description: 'File size threshold (in MB) above which local and remote files open in fast Read-Only preview instead of loading fully into memory.',
@@ -276,6 +310,18 @@ export class SettingDialog {
           emitChange(input);
         },
       });
+    } else if (setting.type === 'text') {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'ctrl-input setting-text-input';
+      if (setting.maxLength) input.maxLength = setting.maxLength;
+      if (setting.placeholder) input.placeholder = setting.placeholder;
+      input.setAttribute('aria-label', setting.name);
+      input.value = settings[setting.key] ?? setting.defaultValue ?? '';
+      input.onchange = (e) => {
+        settings[setting.key] = e.target.value;
+        e.target.value = settings[setting.key];
+      };
     } else {
       if (setting.list) input = new ListInput(setting.list);
       else if (typeof setting.defaultValue === 'number') input = new NumInput(settings[setting.key] ?? setting.defaultValue, setting.min ?? 0, setting.max ?? Infinity, setting.stepMode);

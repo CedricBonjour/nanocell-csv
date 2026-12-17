@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { SeparatorDetector } from '../app/core/Csv.ts';
+import { SeparatorDetector, LineTerminatorDetector } from '../app/core/Csv.ts';
 
 export function runSeparatorDetectorTests(): { passed: number; failed: number } {
   let passed = 0;
@@ -112,6 +112,82 @@ export function runSeparatorDetectorTests(): { passed: number; failed: number } 
     assert.strictEqual(SeparatorDetector.detect(null as any), ',');
     assert.strictEqual(SeparatorDetector.detect(undefined as any), ',');
     assert.strictEqual(SeparatorDetector.detect(12345 as any), ',');
+  });
+
+  test('Unquoted mid-field quotes (15" inch marks) do not suppress tab, semicolon, or pipe detection', () => {
+    // Unpaired 15" in Row 1 followed by comma-containing descriptions must still detect '\t'
+    const tsv = [
+      'item_id\tproduct_name\tprice',
+      'A1\t15" MacBook Sleeve\t29.99',
+      'A2\tUSB-C Cable, 2m, braided\t12.00',
+      'A3\tHDMI Adapter, 4K, HDR\t19.00',
+      'A4\tPower Bank, 20000mAh\t45.00',
+    ].join('\n');
+    assert.strictEqual(SeparatorDetector.detect(tsv), '\t');
+
+    // Unpaired 15" in European semicolon CSV with decimal commas must still detect ';'
+    const semi = [
+      'id;name;price',
+      '1;15" Laptop;999,99',
+      '2;Cable;12,50',
+      '3;Mouse;24,90',
+    ].join('\n');
+    assert.strictEqual(SeparatorDetector.detect(semi), ';');
+
+    // Unpaired 15" in pipe-delimited CSV must still detect '|'
+    const pipe = 'id|name|price\n1|15" Screen|299.00\n2|Stand, Adjustable|49.00\n3|Dock, USB-C|89.00';
+    assert.strictEqual(SeparatorDetector.detect(pipe), '|');
+
+    // Leading UTF-8 BOM right before opening quote still treats first field as quoted
+    const bomQuoted = '\uFEFF"a,b,c,d";"e,f,g"\n1;2\n3;4';
+    assert.strictEqual(SeparatorDetector.detect(bomQuoted), ';');
+  });
+
+  test('LineTerminatorDetector: Unquoted mid-field quotes (15") do not swallow LF, CRLF, or CR line endings', () => {
+    // Headerless TSV with single unpaired 15" on row 0 must still detect '\n', '\r\n', and '\r'
+    assert.strictEqual(
+      LineTerminatorDetector.detect('A1\t15" MacBook Sleeve\t29.99\nA2\tUSB-C Cable\t12.00\n', '"', '\t'),
+      '\n'
+    );
+    assert.strictEqual(
+      LineTerminatorDetector.detect('A1\t15" MacBook Sleeve\t29.99\r\nA2\tUSB-C Cable\t12.00\r\n', '"', '\t'),
+      '\r\n'
+    );
+    assert.strictEqual(
+      LineTerminatorDetector.detect('A1\t15" MacBook Sleeve\t29.99\rA2\tUSB-C Cable\t12.00\r', '"', '\t'),
+      '\r'
+    );
+    // Embedded LF inside genuinely quoted field is still ignored so CRLF record terminator wins
+    assert.strictEqual(
+      LineTerminatorDetector.detect('\uFEFF"line 1\nline 2\nline 3",ok\r\n"a\nb",done\r\n', '"', ','),
+      '\r\n'
+    );
+  });
+
+  test('Auto-detects Apache Hive Ctrl-A (\\x01) delimiter without false-positives on :, ~, ^', () => {
+    const hive = 'id\x01name\x01amount\n1\x01Alice\x01100\n2\x01Bob\x01200\n';
+    assert.strictEqual(SeparatorDetector.detect(hive), '\x01');
+    assert.strictEqual(SeparatorDetector.detect(hive, undefined, ''), '\x01');
+
+    // Timestamps with colons and prose with ~ / ^ must NOT trigger colon/tilde/caret auto-detection
+    const timestamps = 'id,ts,note\n1,12:30:45,a~b^c\n2,14:05:10,x~y^z\n';
+    assert.strictEqual(SeparatorDetector.detect(timestamps), ',');
+    const singleColTimestamps = '12:30:45\n14:05:10\n16:20:00\n';
+    assert.strictEqual(SeparatorDetector.detect(singleColTimestamps), ',');
+  });
+
+  test('Respects commentChar preamble lines and single-quote quoteChar in delimiter and EOL detection', () => {
+    const commented = '# Generated: 2026-01-01, host=a,b,c\n# Columns: id;name;val\nid;name;val\n1;Alice;10\n2;Bob;20\n';
+    assert.strictEqual(SeparatorDetector.detect(commented, undefined, '"', '#'), ';');
+    assert.strictEqual(LineTerminatorDetector.detect(commented, '"', ';', '#'), '\n');
+
+    const sqlCommented = '-- note: a,b,c\r\nid|name\r\n1|Alice\r\n2|Bob\r\n';
+    assert.strictEqual(SeparatorDetector.detect(sqlCommented, undefined, '"', '--'), '|');
+    assert.strictEqual(LineTerminatorDetector.detect(sqlCommented, '"', '|', '--'), '\r\n');
+
+    // Snowflake single-quoted fields containing commas do not fool semicolon detector
+    const singleQuoted = "id;desc;qty\n1;'apple, banana, pear';5\n2;'orange, grape, kiwi';8\n";
+    assert.strictEqual(SeparatorDetector.detect(singleQuoted, undefined, "'"), ';');
   });
 
   return { passed, failed };

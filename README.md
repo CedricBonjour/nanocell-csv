@@ -35,16 +35,13 @@ CSV File Editor
 
 ## Install
 
-### Default (Recommended for all platforms)
-Open [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/) in Chrome, Edge, or Brave and click **Install** for an offline desktop app with native `.csv`/`.tsv` file associations (no admin rights required).
+**Recommended for all platforms**
 
-### Alternatives
-- **Windows**: Download [NanoCell CSV on the Microsoft Store](https://apps.microsoft.com/detail/9NCS78MC780R), or install via `winget`:
-  ```powershell
-  winget install 9NCS78MC780R
-  ```
+Open [nanocell-csv.com/app/](https://www.nanocell-csv.com/app/) in Chrome, Edge, or Brave and click **`Install`** for an offline desktop app with native `.csv`/`.tsv` file associations (no admin rights required).
 
-- **macOS** & **Linux**: Work in progress for executables and packaging for stores.
+> **Alternatives**
+> - **Windows**: Download [NanoCell CSV on the Microsoft Store](https://apps.microsoft.com/detail/9NCS78MC780R), or install using powershell via : `winget install 9NCS78MC780R`
+> - **macOS** & **Linux**: Work in progress for executables and packaging for stores.
 
 ## The Killer Feature
 After install, **double-click a 5 GB+ file to preview it instantly** using regular-interval sampling of the data (header, evenly spaced slices, and footer) without loading it into RAM. 

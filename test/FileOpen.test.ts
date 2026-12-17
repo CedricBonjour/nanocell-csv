@@ -2091,6 +2091,27 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
       lastChunkRows.every(r => r.length === 3 && !r[0].includes('\n')),
       'No rows in EOF preview chunk should be swallowed or corrupted by unpaired inch marks'
     );
+
+    // 5. EOF jumped preview landing 1 line before closing quote of a >500 KB multiline quoted field
+    //    followed by fewer intact rows than previewRows must still drop the broken trailing quote fragment
+    const hugeMultilineEof = 'id,bio,city\n'
+      + '1,normal,Boston\n'.repeat(1000)
+      + '2,"start\n' + 'x'.repeat(550000) + '\nend of bio",Paris\n'
+      + '3,Alice,London\n4,Bob,Berlin\n5,Carol,Madrid\n6,Dan,Rome\n7,Eve,Oslo\n';
+    const eofFragMsgs: any[] = [];
+    await loadCsvViewOnly(
+      { file: createTestFile(hugeMultilineEof, 'eof-multiline-frag.csv'), readId: 331, previewChunks: 2, previewRows: 8 },
+      (m: any) => { if (m.cmd === 'chunk_loaded') eofFragMsgs.push(m); }
+    );
+    assert.strictEqual(eofFragMsgs.length, 2);
+    assert.deepStrictEqual(eofFragMsgs[1].chunk, [
+      [PREVIEW_GAP_CELL, PREVIEW_GAP_CELL, PREVIEW_GAP_CELL],
+      ['3', 'Alice', 'London'],
+      ['4', 'Bob', 'Berlin'],
+      ['5', 'Carol', 'Madrid'],
+      ['6', 'Dan', 'Rome'],
+      ['7', 'Eve', 'Oslo'],
+    ]);
   });
 
   await test('Late non-UTF-8 detection (Issue #12): Remote O(1) Range Preview & Local View-Only auto-switch to Windows-1252 after pure ASCII prefix while respecting explicit UTF-8 override', async () => {

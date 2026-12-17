@@ -118,9 +118,15 @@ function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, ro
 
   const scoreA = scorePreviewCandidate(resA.rows, expectedCols, isEndOfFile);
   const unbalancedA = isEndOfFile ? resA.unbalanced : false;
+  const brokenLeadRow = isEndOfFile
+    && expectedCols > 1
+    && resA.rows.length > 1
+    && resA.rows[0].length !== expectedCols
+    && resA.rows[0].some((cell) => cell.includes('"'));
 
   if (
     !unbalancedA
+    && !brokenLeadRow
     && expectedCols > 1
     && scoreA.evalCount >= Math.min(rowsPerChunk, 3)
     && scoreA.matchRatio >= 0.9
@@ -135,7 +141,7 @@ function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, ro
   const unbalancedB = isEndOfFile ? resB.unbalanced : false;
 
   const preferB =
-    (isEndOfFile && unbalancedA && !unbalancedB && scoreB.matchRatio >= scoreA.matchRatio)
+    (isEndOfFile && (unbalancedA || brokenLeadRow) && !unbalancedB && scoreB.matchRatio >= scoreA.matchRatio)
     || (scoreB.matchRatio > scoreA.matchRatio + 0.15)
     || (scoreB.matchRatio >= scoreA.matchRatio && scoreB.exactMatches > scoreA.exactMatches * 1.5 && scoreB.exactMatches >= 2);
 
@@ -1551,23 +1557,21 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       }
     }
     if (inQuotes) {
-      hasContentOnRow = true;
-      if (pendingQuote) {
-        pendingQuote = false;
-        if (code === quoteCode) return;
-        inQuotes = false;
-      } else if (escaped) {
-        escaped = false;
-        return;
-      } else if (isBackslashEscape && code === backslashCode) {
-        escaped = true;
-        return;
-      } else if (code === quoteCode) {
+      if (!pendingQuote) {
+        if (escaped) {
+          escaped = false;
+          return;
+        }
+        if (code !== quoteCode) {
+          if (isBackslashEscape && code === backslashCode) escaped = true;
+          return;
+        }
         pendingQuote = true;
         return;
-      } else {
-        return;
       }
+      pendingQuote = false;
+      if (code === quoteCode) return;
+      inQuotes = false;
     }
     if (escaped) {
       escaped = false;
@@ -1604,7 +1608,89 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     }
   }
 
-  const scanSlice = (bytes, sliceStartOffset) => {
+  let probeDecoder = null;
+  let hasPendingProbe = false;
+
+  const syncSessionEncoding = () => {
+    if (encoding === session.encoding && hasBom === session.hasBom) return;
+    encoding = session.encoding;
+    hasBom = session.hasBom;
+    isShiftJis = encoding === 'shift_jis';
+    isGb18030 = encoding === 'gb18030';
+  };
+
+  const probeBytesFrom = (bytes, startIdx, isEof) => {
+    probeDecoder ||= TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    const probeEnd = Math.min(bytes.byteLength, startIdx + 16384);
+    const probeIsFinal = isEof && probeEnd >= bytes.byteLength;
+    probeDecoder.decode(bytes.subarray(startIdx, probeEnd), probeIsFinal);
+    if (probeDecoder.isConfirmed) {
+      session.encoding = probeDecoder.encoding;
+      session.hasBom = probeDecoder.encoding === 'utf-8' ? session.hasBom : false;
+      session.encodingConfirmed = true;
+      probeDecoder = null;
+      hasPendingProbe = false;
+    } else {
+      hasPendingProbe = true;
+    }
+  };
+
+  const scanShiftJis = (bytes, sliceStartOffset, startIdx) => {
+    const len = bytes.byteLength;
+    for (let i = startIdx; i < len; i++) {
+      const b = bytes[i];
+      if (mbState === 1) {
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+        if ((b >= 0x40 && b <= 0x7E) || (b >= 0x80 && b <= 0xFC)) continue;
+      }
+      if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
+        mbState = 1;
+        mbLeadPos = sliceStartOffset + i;
+        continue;
+      }
+      processUnit(b, sliceStartOffset + i);
+    }
+  };
+
+  const scanGb18030 = (bytes, sliceStartOffset, startIdx) => {
+    const len = bytes.byteLength;
+    for (let i = startIdx; i < len; i++) {
+      const b = bytes[i];
+      if (mbState === 1) {
+        if (b >= 0x40 && b <= 0xFE && b !== 0x7F) {
+          mbState = 0;
+          processUnit(0xFFFD, mbLeadPos);
+          continue;
+        }
+        if (b >= 0x30 && b <= 0x39) {
+          mbState = 2;
+          continue;
+        }
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+      } else if (mbState === 2) {
+        if (b >= 0x81 && b <= 0xFE) {
+          mbState = 3;
+          continue;
+        }
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+      } else if (mbState === 3) {
+        mbState = 0;
+        processUnit(0xFFFD, mbLeadPos);
+        if (b >= 0x30 && b <= 0x39) continue;
+      }
+      if (b >= 0x81 && b <= 0xFE) {
+        mbState = 1;
+        mbLeadPos = sliceStartOffset + i;
+        continue;
+      }
+      processUnit(b, sliceStartOffset + i);
+    }
+  };
+
+  const scanSlice = (bytes, sliceStartOffset, isEof) => {
     let i = sliceStartOffset === 0 ? bomBytes : 0;
     const len = bytes.byteLength;
 
@@ -1626,109 +1712,68 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       return;
     }
 
-    if (isShiftJis) {
-      for (; i < len; i++) {
-        const b = bytes[i];
-        if (mbState === 1) {
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-          if ((b >= 0x40 && b <= 0x7E) || (b >= 0x80 && b <= 0xFC)) continue;
-        }
-        if ((b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC)) {
-          mbState = 1;
-          mbLeadPos = sliceStartOffset + i;
-          continue;
-        }
-        processUnit(b, sliceStartOffset + i);
-      }
-      return;
-    }
+    if (isShiftJis) { scanShiftJis(bytes, sliceStartOffset, i); return; }
+    if (isGb18030) { scanGb18030(bytes, sliceStartOffset, i); return; }
 
-    if (isGb18030) {
-      for (; i < len; i++) {
-        const b = bytes[i];
-        if (mbState === 1) {
-          if (b >= 0x40 && b <= 0xFE && b !== 0x7F) {
-            mbState = 0;
-            processUnit(0xFFFD, mbLeadPos);
-            continue;
+    while (i < len) {
+      const checkHigh = !session.encodingConfirmed && !hasPendingProbe;
+      if (inQuotes && !pendingQuote && !escaped) {
+        if (checkHigh) {
+          if (isBackslashEscape) {
+            while (i < len) {
+              const b = bytes[i];
+              if (b >= 0x80 || b === quoteCode || b === backslashCode) break;
+              i++;
+            }
+          } else {
+            while (i < len) {
+              const b = bytes[i];
+              if (b >= 0x80 || b === quoteCode) break;
+              i++;
+            }
           }
-          if (b >= 0x30 && b <= 0x39) {
-            mbState = 2;
-            continue;
+        } else if (isBackslashEscape) {
+          while (i < len) {
+            const b = bytes[i];
+            if (b === quoteCode || b === backslashCode) break;
+            i++;
           }
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-        } else if (mbState === 2) {
-          if (b >= 0x81 && b <= 0xFE) {
-            mbState = 3;
-            continue;
-          }
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-        } else if (mbState === 3) {
-          mbState = 0;
-          processUnit(0xFFFD, mbLeadPos);
-          if (b >= 0x30 && b <= 0x39) continue;
+        } else {
+          while (i < len && bytes[i] !== quoteCode) i++;
         }
-        if (b >= 0x81 && b <= 0xFE) {
-          mbState = 1;
-          mbLeadPos = sliceStartOffset + i;
-          continue;
+        if (i >= len) return;
+      } else if (!inQuotes && !atFieldStart && !pendingCR && !escaped && !isBackslashEscape) {
+        if (checkHigh) {
+          while (i < len) {
+            const b = bytes[i];
+            if (b >= 0x80 || b === sepCode || b === 0x0A || b === 0x0D) break;
+            i++;
+          }
+        } else {
+          while (i < len) {
+            const b = bytes[i];
+            if (b === sepCode || b === 0x0A || b === 0x0D) break;
+            i++;
+          }
         }
-        processUnit(b, sliceStartOffset + i);
+        if (i >= len) return;
       }
-      return;
-    }
 
-    for (; i < len; i++) {
-      processUnit(bytes[i], sliceStartOffset + i);
+      const b = bytes[i];
+      if (checkHigh && b >= 0x80) {
+        probeBytesFrom(bytes, i, isEof);
+        syncSessionEncoding();
+        if (isShiftJis) { scanShiftJis(bytes, sliceStartOffset, i); return; }
+        if (isGb18030) { scanGb18030(bytes, sliceStartOffset, i); return; }
+      }
+      processUnit(b, sliceStartOffset + i);
+      i++;
     }
   };
 
   let offset = 0;
   let readyEmitted = false;
   let lastProgressAt = Date.now();
-  let probeDecoder = null;
-  let hasPendingProbe = false;
-
-  const syncSessionEncoding = () => {
-    if (encoding === session.encoding && hasBom === session.hasBom) return;
-    encoding = session.encoding;
-    hasBom = session.hasBom;
-    isShiftJis = encoding === 'shift_jis';
-    isGb18030 = encoding === 'gb18030';
-  };
-
-  const probeSliceEncoding = (bytes, isEof) => {
-    if (session.encodingConfirmed) return;
-    let startIdx = -1;
-    if (hasPendingProbe) {
-      startIdx = 0;
-    } else {
-      for (let i = 0; i < bytes.byteLength; i++) {
-        if (bytes[i] >= 0x80) {
-          startIdx = i;
-          break;
-        }
-      }
-    }
-    if (startIdx < 0) return;
-
-    probeDecoder ||= TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
-    const probeEnd = Math.min(bytes.byteLength, startIdx + 16384);
-    const probeIsFinal = isEof && probeEnd >= bytes.byteLength;
-    probeDecoder.decode(bytes.subarray(startIdx, probeEnd), probeIsFinal);
-    if (probeDecoder.isConfirmed) {
-      session.encoding = probeDecoder.encoding;
-      session.hasBom = probeDecoder.encoding === 'utf-8' ? session.hasBom : false;
-      session.encodingConfirmed = true;
-      probeDecoder = null;
-      hasPendingProbe = false;
-    } else {
-      hasPendingProbe = true;
-    }
-  };
 
   while (offset < fileSize && runToken === activeRunToken) {
     const sliceStart = offset;
@@ -1744,10 +1789,12 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     }
 
     const isEof = offset >= fileSize;
-    probeSliceEncoding(bytes, isEof);
+    if (!session.encodingConfirmed && hasPendingProbe) {
+      probeBytesFrom(bytes, 0, isEof);
+    }
     syncSessionEncoding();
 
-    scanSlice(bytes, sliceStart);
+    scanSlice(bytes, sliceStart, isEof);
 
     if (isEof) {
       if (mbState !== 0) {

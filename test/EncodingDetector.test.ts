@@ -315,11 +315,13 @@ export function runEncodingDetectorTests(): { passed: number; failed: number } {
     const truncatedEof = new Uint8Array([0xd6, 0xd0, 0x2c, 0x81, 0x30, 0x81]);
     assert.strictEqual(EncodingDetector.detect(truncatedEof), 'windows-1252');
 
-    // 7. Windows-1252 non-false-positive guards (single 0x80 Euro, currency pairs, unassigned plane coincidences)
+    // 7. Windows-1252 non-false-positive guards (single 0x80 Euro, currency pairs, smart-quoted digits, unassigned plane coincidences)
     assert.strictEqual(EncodingDetector.detect(new Uint8Array([0x80, 0x31, 0x30, 0x30, 0x0a])), 'windows-1252'); // €100
     assert.strictEqual(EncodingDetector.detect(encodeLatin1('a,b\n\xa35,\xa30\n')), 'windows-1252'); // £5,£0
     assert.strictEqual(EncodingDetector.detect(encodeLatin1('a\n\xa35\xa30\n')), 'windows-1252'); // £5£0 (unassigned plane 4)
     assert.strictEqual(EncodingDetector.detect(encodeLatin1('a\n\xe21\xe22\n')), 'windows-1252'); // â1â2 (plane 16)
+    assert.strictEqual(EncodingDetector.detect(new Uint8Array([0x93, 0x31, 0x94, 0x32, 0x0a])), 'windows-1252'); // “1”2
+    assert.strictEqual(EncodingDetector.detect(new Uint8Array([0x91, 0x31, 0x92, 0x32, 0x0a])), 'windows-1252'); // ‘1’2
   });
 
   return { passed, failed };

@@ -142,7 +142,8 @@ function decodeHtmlEntities(str: string): string {
 
 const GB18030_MAX_BMP_PTR = 39419;            // 0x84 0x31 0xA4 0x39 -> U+FFFF
 const GB18030_SUPP_BASE_PTR = 189000;         // 0x90 0x30 0x81 0x30 -> U+10000
-const GB18030_MAX_ASSIGNED_SUPP_PTR = 385607; // U+3FFFF (Planes 1-3: Emoji + CJK Ext B-I)
+const GB18030_MIN_EVIDENCE_SUPP_PTR = 250440; // U+1F000 (Emoji/Symbols + CJK Ext B-I)
+const GB18030_MAX_EVIDENCE_SUPP_PTR = 385607; // U+3FFFF
 const GB18030_MAX_SUPP_PTR = 1237575;         // 0xE3 0x32 0x9A 0x35 -> U+10FFFF
 const GB18030_FFFD_PTR = 39417;               // 0x84 0x31 0xA4 0x37 -> U+FFFD
 
@@ -325,7 +326,7 @@ export class EncodingDetector {
             const ptr = (((b0 - 0x81) * 10 + (b1 - 0x30)) * 126 + (b2 - 0x81)) * 10 + (b3 - 0x30);
             if (ptr <= GB18030_MAX_BMP_PTR || (ptr >= GB18030_SUPP_BASE_PTR && ptr <= GB18030_MAX_SUPP_PTR)) {
               gb4ByteCount++;
-              if (ptr <= GB18030_MAX_BMP_PTR || ptr <= GB18030_MAX_ASSIGNED_SUPP_PTR) {
+              if (ptr <= GB18030_MAX_BMP_PTR || (ptr >= GB18030_MIN_EVIDENCE_SUPP_PTR && ptr <= GB18030_MAX_EVIDENCE_SUPP_PTR)) {
                 gb4ByteEvidence++;
               }
               i += 4;
@@ -426,7 +427,8 @@ function scanUnquotedSample(
   onEol?: (eol: '\r\n' | '\n' | '\r') => void
 ): void {
   const len = Math.min(sample.length, limit);
-  const tabIsDelimiter = delimiters.includes('\t');
+  const singleDelim = delimiters.length === 1 ? delimiters[0] : '';
+  const tabIsDelimiter = singleDelim ? singleDelim === '\t' : delimiters.includes('\t');
   let inQuotes = false;
   let atFieldStart = true;
 
@@ -455,7 +457,7 @@ function scanUnquotedSample(
       onEol?.('\n');
       atFieldStart = true;
     } else {
-      const idx = delimiters.indexOf(ch);
+      const idx = singleDelim ? (ch === singleDelim ? 0 : -1) : delimiters.indexOf(ch);
       if (idx !== -1) {
         onDelimiter?.(idx);
         atFieldStart = true;
@@ -523,11 +525,12 @@ export interface StreamingTextDecoder {
   decodeSlice(bytes: Uint8Array, isFinal?: boolean): string;
 }
 
-function hasNonAsciiChar(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) >= 0x80) return true;
-  }
-  return false;
+function growByteBuffer(out: Uint8Array, pos: number, needed: number): Uint8Array<ArrayBuffer> {
+  let nextLen = Math.max(16, out.length * 2);
+  while (nextLen < pos + needed) nextLen *= 2;
+  const grown = new Uint8Array(nextLen);
+  grown.set(out.subarray(0, pos));
+  return grown;
 }
 
 function makeUtf8EncodeResult(
@@ -687,52 +690,59 @@ export class TextCodec {
     }
 
     const isGb18030 = encoding === 'gb18030';
-    const isMultiByte = encoding === 'shift_jis' || isGb18030;
-    let out = new Uint8Array(isMultiByte ? text.length * 2 : text.length);
+    let out = new Uint8Array((encoding === 'shift_jis' || isGb18030) ? text.length * 2 : text.length);
     let pos = 0;
 
-    const ensureSpace = (needed: number) => {
-      if (pos + needed <= out.length) return;
-      let nextLen = Math.max(16, out.length * 2);
-      while (nextLen < pos + needed) nextLen *= 2;
-      const grown = new Uint8Array(nextLen);
-      grown.set(out.subarray(0, pos));
-      out = grown;
-    };
-
-    for (let i = 0, len = text.length; i < len; i++) {
-      const c0 = text.charCodeAt(i);
-      if (c0 < 0x80) {
-        ensureSpace(1);
-        out[pos++] = c0;
-        continue;
-      }
-      const cp = text.codePointAt(i)!;
-      if (cp > 0xFFFF) {
-        i++;
-        if (isGb18030) {
-          ensureSpace(4);
+    if (isGb18030) {
+      for (let i = 0, len = text.length; i < len; i++) {
+        const c0 = text.charCodeAt(i);
+        if (c0 < 0x80) {
+          if (pos >= out.length) out = growByteBuffer(out, pos, 1);
+          out[pos++] = c0;
+          continue;
+        }
+        const cp = text.codePointAt(i)!;
+        if (cp > 0xFFFF) {
+          i++;
+          if (pos + 4 > out.length) out = growByteBuffer(out, pos, 4);
           pos = writeGb18030Pointer(out, pos, cp - 0x10000 + GB18030_SUPP_BASE_PTR);
           continue;
         }
+        const encoded = map.get(cp);
+        if (encoded === undefined) {
+          return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
+        }
+        if (encoded > 0xFFFF) {
+          if (pos + 4 > out.length) out = growByteBuffer(out, pos, 4);
+          out[pos++] = (encoded >>> 24) & 0xFF;
+          out[pos++] = (encoded >>> 16) & 0xFF;
+          out[pos++] = (encoded >>> 8) & 0xFF;
+          out[pos++] = encoded & 0xFF;
+        } else {
+          if (pos + 2 > out.length) out = growByteBuffer(out, pos, 2);
+          out[pos++] = (encoded >>> 8) & 0xFF;
+          out[pos++] = encoded & 0xFF;
+        }
       }
-      const encoded = map.get(cp);
-      if (encoded === undefined) {
-        return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
-      }
-      if (encoded > 0xFFFF) {
-        ensureSpace(4);
-        out[pos++] = (encoded >>> 24) & 0xFF;
-        out[pos++] = (encoded >>> 16) & 0xFF;
-        out[pos++] = (encoded >>> 8) & 0xFF;
-        out[pos++] = encoded & 0xFF;
-      } else if (encoded > 0xFF) {
-        ensureSpace(2);
-        out[pos++] = (encoded >>> 8) & 0xFF;
-        out[pos++] = encoded & 0xFF;
-      } else {
-        ensureSpace(1);
-        out[pos++] = encoded;
+    } else {
+      for (let i = 0, len = text.length; i < len; i++) {
+        const c0 = text.charCodeAt(i);
+        if (c0 < 0x80) {
+          out[pos++] = c0;
+          continue;
+        }
+        const cp = text.codePointAt(i)!;
+        if (cp > 0xFFFF) i++;
+        const encoded = map.get(cp);
+        if (encoded === undefined) {
+          return makeUtf8EncodeResult(text, false, true, String.fromCodePoint(cp));
+        }
+        if (encoded > 0xFF) {
+          out[pos++] = (encoded >> 8) & 0xFF;
+          out[pos++] = encoded & 0xFF;
+        } else {
+          out[pos++] = encoded;
+        }
       }
     }
 
@@ -788,13 +798,14 @@ export class TextCodec {
           decoder = new TextDecoder(encoding, { fatal: decoderFatal });
         }
         try {
+          const prevTailLen = utf8Tail ? utf8Tail.length : 0;
           const text = decoder.decode(bytes, { stream: !isFinal });
-          if (!confirmed && hasNonAsciiChar(text)) {
-            confirmed = true;
-          }
           utf8Tail = (decoderFatal && !isFinal)
             ? EncodingDetector.getIncompleteUtf8Tail(bytes)
             : null;
+          if (!confirmed && text.length > 0 && text.length < prevTailLen + bytes.byteLength - (utf8Tail ? utf8Tail.length : 0)) {
+            confirmed = true;
+          }
           return text;
         } catch {
           let fullBytes = bytes;
@@ -817,8 +828,11 @@ export class TextCodec {
         ensureInit(bytes);
         try {
           const text = new TextDecoder(encoding, { fatal: isFatalUtf8() }).decode(bytes, { stream: !isFinal });
-          if (!confirmed && hasNonAsciiChar(text)) {
-            confirmed = true;
+          if (!confirmed && text.length > 0) {
+            const nextTail = isFinal ? null : EncodingDetector.getIncompleteUtf8Tail(bytes);
+            if (text.length < bytes.byteLength - (nextTail ? nextTail.length : 0)) {
+              confirmed = true;
+            }
           }
           return text;
         } catch {

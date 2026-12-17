@@ -1,5 +1,12 @@
 import assert from 'node:assert';
-import { CsvParser, CsvSerializer, TextCodec } from '../app/core/Csv.ts';
+import {
+  CsvParser,
+  CsvSerializer,
+  TextCodec,
+  parseSepDirectiveLine,
+  detectQuotedEmptyStrings,
+  parseCustomDelimiter,
+} from '../app/core/Csv.ts';
 import { QUOTED_EMPTY_CELL } from '../app/core/Dataframe.ts';
 
 export function runCsvParserTests(): { passed: number; failed: number } {
@@ -375,12 +382,18 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     ]);
   });
 
-  test('Dialect Setting: escapeMode backslash decodes \\n and \\t escapes', () => {
-    const parser = new CsvParser({ escapeMode: 'backslash' });
-    const res = parser.parse('1,"line1\\nline2","col1\\tcol2"');
-    assert.deepStrictEqual(res, [
-      ['1', 'line1\nline2', 'col1\tcol2']
-    ]);
+  test('Dialect Setting: escapeMode backslash_c decodes \\n, \\r, \\t, \\0 escapes while structural backslash preserves Windows paths', () => {
+    const cParser = new CsvParser({ escapeMode: 'backslash_c' });
+    assert.deepStrictEqual(
+      cParser.parse('1,"line1\\nline2","col1\\tcol2","a\\rb","z\\0w"'),
+      [['1', 'line1\nline2', 'col1\tcol2', 'a\rb', 'z\0w']]
+    );
+
+    const sparkParser = new CsvParser({ escapeMode: 'backslash' });
+    assert.deepStrictEqual(
+      sparkParser.parse('1,"C:\\new_reports\\table.csv",C:\\temp\\notes,"He said \\"Hi\\""'),
+      [['1', 'C:\\new_reports\\table.csv', 'C:\\temp\\notes', 'He said "Hi"']]
+    );
   });
 
   test('Dialect Setting: RFC 4180 standard escapeMode rfc preserves literal backslashes', () => {
@@ -926,8 +939,8 @@ export function runCsvParserTests(): { passed: number; failed: number } {
   // =========================================================================
   // 17. Streaming Backslash Escapes & TextCodec BOM / Fallback Integrity
   // =========================================================================
-  test('Streaming Chunks (escapeMode=backslash): Split mid-escape across \\", \\\\, \\n, and unquoted \\, boundaries', () => {
-    const parser = new CsvParser({ escapeMode: 'backslash' });
+  test('Streaming Chunks (escapeMode=backslash_c): Split mid-escape across \\", \\\\, \\n, and unquoted \\, boundaries', () => {
+    const parser = new CsvParser({ escapeMode: 'backslash_c' });
     const chunks = [
       'id,path,note\n1,"Dir \\',
       '"C:\\',
@@ -1147,8 +1160,8 @@ export function runCsvParserTests(): { passed: number; failed: number } {
   });
 
   test('Unquoted Quotes: Backslash escape mode, commentChar lines, streaming chunk boundaries, and serializer round-trip', () => {
-    // Backslash mode: unquoted inch marks, escaped quotes, and unquoted \n before " (must NOT open quote mode!)
-    const bsTrimParser = new CsvParser({ escapeMode: 'backslash', trimUnquotedWhitespace: true });
+    // Backslash + C mode: unquoted inch marks, escaped quotes, and unquoted \n before " (must NOT open quote mode!)
+    const bsTrimParser = new CsvParser({ escapeMode: 'backslash_c', trimUnquotedWhitespace: true });
     assert.deepStrictEqual(
       bsTrimParser.parse('A1,15" Sleeve,"He said \\"hi\\"",\\n"literal"\nA2,27" Monitor,ok,done'),
       [
@@ -1156,7 +1169,7 @@ export function runCsvParserTests(): { passed: number; failed: number } {
         ['A2', '27" Monitor', 'ok', 'done'],
       ]
     );
-    const bsRawParser = new CsvParser({ escapeMode: 'backslash', trimUnquotedWhitespace: false });
+    const bsRawParser = new CsvParser({ escapeMode: 'backslash_c', trimUnquotedWhitespace: false });
     assert.deepStrictEqual(
       bsRawParser.parse('A1,15" Sleeve,\\n"literal"'),
       [['A1', '15" Sleeve', '\n"literal"']]
@@ -1202,6 +1215,118 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     assert.strictEqual(qCheck.endedInQuotes, true);
     qCheck.parse('A1\t"properly closed"');
     assert.strictEqual(qCheck.endedInQuotes, false);
+  });
+
+  // =========================================================================
+  // 19. Big-Data & Database Dialects (MySQL, Hive, Snowflake, Spark, Excel, Pandas)
+  // =========================================================================
+  test('MySQL / Hive: Unquoted backslash-EOL continuations (\\<LF> and \\<CRLF>) across streaming chunk boundaries', () => {
+    for (const escapeMode of ['backslash', 'backslash_c'] as const) {
+      const input = '1,line1\\\nline2,ok\r\n2,win1\\\r\nwin2,done\r\n';
+      const expected = [
+        ['1', 'line1\nline2', 'ok'],
+        ['2', 'win1\r\nwin2', 'done'],
+      ];
+      assert.deepStrictEqual(new CsvParser({ escapeMode }).parse(input), expected);
+
+      // Split right after \, right after \r, and mid-cell
+      for (const splitPos of [8, 9, 25, 26, 27]) {
+        const sp = new CsvParser({ escapeMode });
+        const rows = [
+          ...sp.parseChunk(input.slice(0, splitPos), false),
+          ...sp.parseChunk(input.slice(splitPos), true),
+        ];
+        assert.deepStrictEqual(rows, expected, `Failed ${escapeMode} split at ${splitPos}`);
+      }
+    }
+  });
+
+  test('MySQL / Hive nullToken=\\N: Unquoted \\N reads as empty NULL while quoted "\\N" and escaped \\\\N stay literal', () => {
+    const pBasic = new CsvParser({ escapeMode: 'backslash_c', nullToken: '\\N' });
+    assert.deepStrictEqual(
+      pBasic.parse('1,\\N,"\\N",\\\\N,hello\n2,a,\\N,b,'),
+      [
+        ['1', '', '\\N', '\\N', 'hello'],
+        ['2', 'a', '', 'b', ''],
+      ]
+    );
+
+    // With preserveQuotedEmpty=true and nullToken='\N', unquoted empty ,, is preserved as QUOTED_EMPTY_CELL distinct from \N NULL
+    const pPreserve = new CsvParser({ escapeMode: 'backslash_c', nullToken: '\\N', preserveQuotedEmpty: true });
+    assert.deepStrictEqual(
+      pPreserve.parse('1,\\N,,""\n'),
+      [['1', '', QUOTED_EMPTY_CELL, QUOTED_EMPTY_CELL]]
+    );
+
+    // Works in RFC mode too (unquoted \N -> '', quoted "\N" -> '\N')
+    const pRfc = new CsvParser({ escapeMode: 'rfc', nullToken: '\\N' });
+    assert.deepStrictEqual(pRfc.parse('1,\\N,"\\N"'), [['1', '', '\\N']]);
+  });
+
+  test('Snowflake quoteChar="\'": Single-quoted fields in RFC (\'\') and Backslash (\\\') modes', () => {
+    const sfRfc = new CsvParser({ quoteChar: "'", escapeMode: 'rfc' });
+    assert.deepStrictEqual(
+      sfRfc.parse("1,'O''Brien, Jr.','He said \"hi\"'\n2,'line1\nline2',''"),
+      [
+        ['1', "O'Brien, Jr.", 'He said "hi"'],
+        ['2', 'line1\nline2', ''],
+      ]
+    );
+
+    const sfBs = new CsvParser({ quoteChar: "'", escapeMode: 'backslash' });
+    assert.deepStrictEqual(
+      sfBs.parse("1,'O\\'Brien, Jr.','C:\\new\\file.txt'\n"),
+      [['1', "O'Brien, Jr.", 'C:\\new\\file.txt']]
+    );
+  });
+
+  test('Hive quoteChar="" (None) + Ctrl-A (\\x01): Quotes stay literal and never swallow rows', () => {
+    const hive = new CsvParser({ delimiter: '\x01', quoteChar: '', escapeMode: 'backslash_c', nullToken: '\\N' });
+    const raw = '1\x01"unclosed quote\x01\\N\x01line1\\nline2\n2\x01\'single\x01a\\\x01b\x01ok\n';
+    assert.deepStrictEqual(hive.parse(raw), [
+      ['1', '"unclosed quote', '', 'line1\nline2'],
+      ['2', "'single", 'a\x01b', 'ok'],
+    ]);
+    assert.strictEqual(hive.endedInQuotes, false);
+  });
+
+  test('Multi-char commentChar (// and --): Skips comment lines across streaming chunk boundaries', () => {
+    for (const commentChar of ['//', '--'] as const) {
+      const raw = `${commentChar} header comment\na,b\n  ${commentChar} indented comment\n1,2\n${commentChar[0]}notcomment,3\n`;
+      const expected = [['a', 'b'], ['1', '2'], [`${commentChar[0]}notcomment`, '3']];
+      assert.deepStrictEqual(new CsvParser({ commentChar }).parse(raw), expected);
+
+      // Split right between the two characters of // or --
+      const sp = new CsvParser({ commentChar });
+      const rows = [
+        ...sp.parseChunk(raw.slice(0, 1), false),
+        ...sp.parseChunk(raw.slice(1, 22), false),
+        ...sp.parseChunk(raw.slice(22), true),
+      ];
+      assert.deepStrictEqual(rows, expected, `Failed streaming split for commentChar=${commentChar}`);
+    }
+  });
+
+  test('Helpers: parseSepDirectiveLine, detectQuotedEmptyStrings, and parseCustomDelimiter', () => {
+    assert.deepStrictEqual(parseSepDirectiveLine('sep=;\r\na;b\r\n1;2'), { delimiter: ';', bodyStart: 7 });
+    assert.deepStrictEqual(parseSepDirectiveLine('\uFEFFsep=|\na|b'), { delimiter: '|', bodyStart: 7 });
+    assert.deepStrictEqual(parseSepDirectiveLine('sep=\t\na\tb'), { delimiter: '\t', bodyStart: 6 });
+    assert.strictEqual(parseSepDirectiveLine('sep=ab\na,b'), null);
+    assert.strictEqual(parseSepDirectiveLine('id,name\n1,Alice'), null);
+
+    // PostgreSQL mixed unquoted + "" -> true
+    assert.strictEqual(detectQuotedEmptyStrings('id,a,b\n1,,""\n2,foo,bar\n', ',', '"'), true);
+    // QUOTE_ALL where every field is quoted -> false (avoids false positives)
+    assert.strictEqual(detectQuotedEmptyStrings('"id","a","b"\n"1","","x"\n"2","y","z"\n', ',', '"'), false);
+    // No quote char -> false
+    assert.strictEqual(detectQuotedEmptyStrings('1\x01""\x01x\n', '\x01', ''), false);
+
+    assert.strictEqual(parseCustomDelimiter('\\x1F'), '\x1F');
+    assert.strictEqual(parseCustomDelimiter('\\x01'), '\x01');
+    assert.strictEqual(parseCustomDelimiter('SOH'), '\x01');
+    assert.strictEqual(parseCustomDelimiter('TAB'), '\t');
+    assert.strictEqual(parseCustomDelimiter('^'), '^');
+    assert.strictEqual(parseCustomDelimiter('\n'), ',');
   });
 
   return { passed, failed };

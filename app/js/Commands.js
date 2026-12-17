@@ -17,7 +17,10 @@ import {
   VALIDATION_RULE_DEFS,
   ENCODING_OPTIONS,
   DELIMITER_META,
+  QUOTE_CHAR_OPTIONS,
   ESCAPE_MODE_OPTIONS,
+  NULL_TOKEN_OPTIONS,
+  COMMENT_CHAR_OPTIONS,
 } from '../core/catalog.ts';
 import { ModalCoordinator, getShortcutKey, isInputElement, isImeComposing, resolveAltKey } from './utils.js';
 
@@ -115,6 +118,18 @@ const ACTION_HANDLERS = {
     h.updateDialect({ preserveQuotedEmpty: next });
     Notification.quick(`Quoted Empty Strings (""): ${next ? 'On' : 'Off'}`);
   },
+  toggleParseSepDirective: () => {
+    const h = getCsvHandle();
+    const next = !h.getEditableDialect().parseSepDirective;
+    h.updateDialect({ parseSepDirective: next });
+    Notification.quick(`Excel sep= Directive: ${next ? 'On' : 'Off'}`);
+  },
+  toggleTrailingNewline: () => {
+    const h = getCsvHandle();
+    const next = !h.getEditableDialect().trailingNewline;
+    h.updateDialect({ trailingNewline: next });
+    Notification.quick(`Final Newline (EOF): ${next ? 'On' : 'Off'}`);
+  },
   toggleAllowNewlinesOnSave: () => {
     const h = getCsvHandle();
     const next = h.getEditableDialect().allowNewlinesOnSave === false;
@@ -184,6 +199,30 @@ for (const { value, label } of ESCAPE_MODE_OPTIONS) {
   commands[`setEscape_${value}`].run = () => {
     getCsvHandle().updateDialect({ escapeMode: value });
     Notification.quick(`Escape standard set to ${label}`);
+  };
+}
+
+for (const { value, label } of QUOTE_CHAR_OPTIONS) {
+  const idKey = value === '"' ? 'double' : value === "'" ? 'single' : 'none';
+  commands[`setQuote_${idKey}`].run = () => {
+    getCsvHandle().updateDialect({ quoteChar: value });
+    Notification.quick(`Quote character set to ${label}`);
+  };
+}
+
+for (const { value, label } of NULL_TOKEN_OPTIONS) {
+  const idKey = value === '\\N' ? 'backslash_n' : 'empty';
+  commands[`setNullToken_${idKey}`].run = () => {
+    getCsvHandle().updateDialect({ nullToken: value });
+    Notification.quick(`Null value token set to ${label}`);
+  };
+}
+
+for (const { value, label } of COMMENT_CHAR_OPTIONS) {
+  const idKey = value === '#' ? 'hash' : value === '//' ? 'slash' : value === '--' ? 'sql' : 'none';
+  commands[`setCommentChar_${idKey}`].run = () => {
+    getCsvHandle().updateDialect({ commentChar: value });
+    Notification.quick(`Comment prefix set to ${label}`);
   };
 }
 

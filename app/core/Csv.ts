@@ -6,7 +6,21 @@
  */
 
 import { type CellValue, normalizeCellValue, displayCellValue, QUOTED_EMPTY_CELL } from './Dataframe.ts';
-import { ENCODING_OPTIONS, ESCAPE_MODE_OPTIONS, type EscapeMode, escapeHtml, MONO_FONT_STACK } from './catalog.ts';
+import {
+  ENCODING_OPTIONS,
+  DELIMITER_META,
+  ESCAPE_MODE_OPTIONS,
+  QUOTE_CHAR_OPTIONS,
+  NULL_TOKEN_OPTIONS,
+  COMMENT_CHAR_OPTIONS,
+  type EscapeMode,
+  type QuoteChar,
+  type NullToken,
+  type CommentChar,
+  type PreserveQuotedEmptyMode,
+  escapeHtml,
+  MONO_FONT_STACK,
+} from './catalog.ts';
 
 export interface CsvDialect {
   readonly delimiter: string;
@@ -15,10 +29,13 @@ export interface CsvDialect {
   readonly lineTerminator: '\r\n' | '\n' | '\r';
   readonly hasHeader: boolean;
   readonly allowNewlinesOnSave?: boolean;
+  readonly trailingNewline?: boolean;
   readonly fixedWidth?: number;
   readonly trimUnquotedWhitespace?: boolean;
   readonly quoteAlways?: boolean;
   readonly commentChar?: string;
+  readonly nullToken?: string;
+  readonly parseSepDirective?: boolean;
   readonly encoding?: string;
   readonly hasBom?: boolean;
   readonly preserveQuotedEmpty?: boolean;
@@ -31,31 +48,170 @@ export const DEFAULT_CSV_DIALECT: CsvDialect = {
   lineTerminator: '\r\n',
   hasHeader: false,
   allowNewlinesOnSave: true,
+  trailingNewline: false,
   fixedWidth: 0,
   trimUnquotedWhitespace: false,
   quoteAlways: false,
   commentChar: '',
+  nullToken: '',
+  parseSepDirective: false,
   hasBom: false,
   preserveQuotedEmpty: false
 };
 
 export function normalizeEscapeMode(val?: string | null): EscapeMode {
-  return val === 'backslash' || val === '\\' ? 'backslash' : 'rfc';
+  if (val === 'backslash_c') return 'backslash_c';
+  if (val === 'backslash' || val === '\\') return 'backslash';
+  return 'rfc';
 }
 
 export function formatEscapeModeLabel(mode?: string | null): string {
   const norm = normalizeEscapeMode(mode);
-  return ESCAPE_MODE_OPTIONS.find(o => o.value === norm)?.label || 'RFC 4180';
+  return ESCAPE_MODE_OPTIONS.find(o => o.value === norm)?.label || 'RFC 4180 ("")';
+}
+
+export function normalizeQuoteChar(val?: string | null): QuoteChar {
+  if (val === "'") return "'";
+  if (val === '' || val === 'NONE' || val === 'none') return '';
+  return '"';
+}
+
+export function formatQuoteCharLabel(val?: string | null): string {
+  const norm = normalizeQuoteChar(val);
+  return QUOTE_CHAR_OPTIONS.find(o => o.value === norm)?.label || 'Double (")';
+}
+
+export function normalizeNullToken(val?: string | null): NullToken {
+  return val === '\\N' ? '\\N' : '';
+}
+
+export function formatNullTokenLabel(val?: string | null): string {
+  const norm = normalizeNullToken(val);
+  return NULL_TOKEN_OPTIONS.find(o => o.value === norm)?.label || 'Empty (,,)';
+}
+
+export function normalizeCommentChar(val?: string | null): CommentChar {
+  if (val === '#' || val === '//' || val === '--') return val;
+  return '';
+}
+
+export function formatCommentCharLabel(val?: string | null): string {
+  const norm = normalizeCommentChar(val);
+  return COMMENT_CHAR_OPTIONS.find(o => o.value === norm)?.label || 'None';
+}
+
+export function normalizePreserveQuotedEmptyMode(val?: string | boolean | null): PreserveQuotedEmptyMode {
+  if (val === true || val === 'true' || val === 'on') return 'on';
+  if (val === 'auto') return 'auto';
+  return 'off';
+}
+
+export function parseCustomDelimiter(raw?: string | null): string {
+  if (!raw) return ',';
+  if (raw === 'TAB' || raw === '\\t') return '\t';
+  if (raw === 'SOH' || raw === '\\x01' || raw === '\\X01') return '\x01';
+  const hexMatch = /^\\x([0-9a-fA-F]{2})$/.exec(raw);
+  if (hexMatch) {
+    const code = parseInt(hexMatch[1], 16);
+    if (code > 0 && code !== 0x0A && code !== 0x0D) return String.fromCharCode(code);
+  }
+  const ch = raw[0];
+  if (!ch || ch === '\n' || ch === '\r') return ',';
+  return ch;
 }
 
 export function normalizeDelimiter(sep?: string | null): string {
   if (!sep) return ',';
-  return sep === 'TAB' ? '\t' : sep;
+  if (sep === 'TAB' || sep === '\\t') return '\t';
+  if (sep === 'SOH' || sep === '\\x01' || sep === '\\X01') return '\x01';
+  if (sep.length > 1) return parseCustomDelimiter(sep);
+  return (sep === '\n' || sep === '\r') ? ',' : sep;
 }
 
 export function formatDelimiterOption(sep?: string | null): string {
   if (!sep) return ',';
-  return sep === '\t' ? 'TAB' : sep;
+  const match = DELIMITER_META.find(d => d.value === sep || d.option === sep);
+  return match ? match.option : 'CUSTOM';
+}
+
+export function formatCustomDelimiterInput(sep?: string | null): string {
+  if (!sep) return '';
+  const code = sep.charCodeAt(0);
+  if (code < 0x20 || code === 0x7F) {
+    return `\\x${code.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return sep[0];
+}
+
+export function parseSepDirectiveLine(text: string): { readonly delimiter: string; readonly bodyStart: number } | null {
+  if (!text) return null;
+  const offset = text.charCodeAt(0) === 0xFEFF ? 1 : 0;
+  if (!text.startsWith('sep=', offset)) return null;
+  const sepIdx = offset + 4;
+  if (sepIdx >= text.length) return null;
+  const sep = text[sepIdx];
+  if (sep === '\r' || sep === '\n') return null;
+  const afterSep = sepIdx + 1;
+  if (afterSep >= text.length) return { delimiter: sep, bodyStart: afterSep };
+  if (text[afterSep] === '\n') return { delimiter: sep, bodyStart: afterSep + 1 };
+  if (text[afterSep] === '\r') {
+    return { delimiter: sep, bodyStart: text[afterSep + 1] === '\n' ? afterSep + 2 : afterSep + 1 };
+  }
+  return null;
+}
+
+export function detectQuotedEmptyStrings(sample: string, sep = ',', quoteChar = '"'): boolean {
+  if (!sample || !quoteChar) return false;
+  const len = Math.min(sample.length, 8192);
+  let hasQuotedEmpty = false;
+  let hasUnquotedField = false;
+  let inQuotes = false;
+  let atFieldStart = true;
+  let fieldWasQuoted = false;
+  let fieldLen = 0;
+
+  const finishField = () => {
+    if (fieldWasQuoted) {
+      if (fieldLen === 0) hasQuotedEmpty = true;
+    } else {
+      hasUnquotedField = true;
+    }
+    atFieldStart = true;
+    fieldWasQuoted = false;
+    fieldLen = 0;
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = sample[i];
+    if (inQuotes) {
+      if (ch === quoteChar) {
+        if (i + 1 < len && sample[i + 1] === quoteChar) {
+          fieldLen++;
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        fieldLen++;
+      }
+    } else if (ch === quoteChar && atFieldStart) {
+      inQuotes = true;
+      fieldWasQuoted = true;
+      atFieldStart = false;
+    } else if (ch === sep) {
+      finishField();
+      if (hasQuotedEmpty && hasUnquotedField) return true;
+    } else if (ch === '\r' || ch === '\n') {
+      finishField();
+      if (hasQuotedEmpty && hasUnquotedField) return true;
+      if (ch === '\r' && i + 1 < len && sample[i + 1] === '\n') i++;
+    } else {
+      fieldLen++;
+      if (atFieldStart && !(i === 0 && ch === '\uFEFF')) atFieldStart = false;
+    }
+  }
+  if (!inQuotes && (fieldWasQuoted || fieldLen > 0)) finishField();
+  return hasQuotedEmpty && hasUnquotedField;
 }
 
 export function normalizeLineTerminator(eol?: string | null): '\r\n' | '\n' | '\r' {
@@ -86,13 +242,16 @@ function resolveDialect(base: CsvDialect, override?: Partial<CsvDialect>): CsvDi
   return {
     ...merged,
     delimiter: normalizeDelimiter(merged.delimiter),
+    quoteChar: merged.quoteChar !== undefined ? normalizeQuoteChar(merged.quoteChar) : base.quoteChar,
     escapeMode: normalizeEscapeMode(merged.escapeMode),
+    nullToken: merged.nullToken !== undefined ? normalizeNullToken(merged.nullToken) : (base.nullToken ?? ''),
+    commentChar: merged.commentChar !== undefined ? normalizeCommentChar(merged.commentChar) : (base.commentChar ?? ''),
     lineTerminator: normalizeLineTerminator(merged.lineTerminator),
   };
 }
 
-const unescapeChar = (ch: string) =>
-  ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch;
+const unescapeCChar = (ch: string) =>
+  ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch === '0' ? '\0' : ch;
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: '&',
@@ -416,7 +575,7 @@ export class EncodingDetector {
   }
 }
 
-const DEFAULT_DELIMITERS: readonly string[] = [',', '\t', ';', '|'];
+const DEFAULT_DELIMITERS: readonly string[] = [',', '\t', ';', '|', '\x01'];
 
 function scanUnquotedSample(
   sample: string,
@@ -424,24 +583,42 @@ function scanUnquotedSample(
   quoteChar: string,
   delimiters: readonly string[],
   onDelimiter?: (idx: number) => void,
-  onEol?: (eol: '\r\n' | '\n' | '\r') => void
+  onEol?: (eol: '\r\n' | '\n' | '\r') => void,
+  commentChar = ''
 ): void {
   const len = Math.min(sample.length, limit);
+  const hasQuote = quoteChar.length > 0;
   const singleDelim = delimiters.length === 1 ? delimiters[0] : '';
   const tabIsDelimiter = singleDelim ? singleDelim === '\t' : delimiters.includes('\t');
   let inQuotes = false;
   let atFieldStart = true;
+  let atLineStart = true;
 
   for (let i = 0; i < len; i++) {
+    if (commentChar && !inQuotes && atLineStart) {
+      let checkIdx = i;
+      if (checkIdx === 0 && sample.charCodeAt(0) === 0xFEFF) checkIdx++;
+      while (checkIdx < len && (sample[checkIdx] === ' ' || (sample[checkIdx] === '\t' && !tabIsDelimiter))) checkIdx++;
+      if (checkIdx < len && sample.startsWith(commentChar, checkIdx)) {
+        i = checkIdx + commentChar.length;
+        while (i < len && sample[i] !== '\n' && sample[i] !== '\r') i++;
+        if (i < len && sample[i] === '\r' && i + 1 < len && sample[i + 1] === '\n') i++;
+        atFieldStart = true;
+        atLineStart = true;
+        continue;
+      }
+    }
+
     const ch = sample[i];
     if (inQuotes) {
       if (ch === quoteChar) {
         if (i + 1 < len && sample[i + 1] === quoteChar) i++;
         else inQuotes = false;
       }
-    } else if (ch === quoteChar && atFieldStart) {
+    } else if (hasQuote && ch === quoteChar && atFieldStart) {
       inQuotes = true;
       atFieldStart = false;
+      atLineStart = false;
     } else if (ch === '\r') {
       if (i + 1 < len && sample[i + 1] === '\n') {
         onEol?.('\r\n');
@@ -453,10 +630,13 @@ function scanUnquotedSample(
         onEol?.('\r');
       }
       atFieldStart = true;
+      atLineStart = true;
     } else if (ch === '\n') {
       onEol?.('\n');
       atFieldStart = true;
+      atLineStart = true;
     } else {
+      atLineStart = false;
       const idx = singleDelim ? (ch === singleDelim ? 0 : -1) : delimiters.indexOf(ch);
       if (idx !== -1) {
         onDelimiter?.(idx);
@@ -472,10 +652,15 @@ export class SeparatorDetector {
   private static readonly CANDIDATES = DEFAULT_DELIMITERS;
   private static readonly SAMPLE_LIMIT = 2000;
 
-  static detect(sample: string, candidates: readonly string[] = SeparatorDetector.CANDIDATES): string {
+  static detect(
+    sample: string,
+    candidates: readonly string[] = SeparatorDetector.CANDIDATES,
+    quoteChar = '"',
+    commentChar = ''
+  ): string {
     if (!sample || typeof sample !== 'string') return ',';
     const counts = new Array<number>(candidates.length).fill(0);
-    scanUnquotedSample(sample, SeparatorDetector.SAMPLE_LIMIT, '"', candidates, (idx) => { counts[idx]++; });
+    scanUnquotedSample(sample, SeparatorDetector.SAMPLE_LIMIT, quoteChar, candidates, (idx) => { counts[idx]++; }, undefined, commentChar);
 
     let maxCount = 0, dominantIndex = 0;
     for (let j = 0; j < counts.length; j++) {
@@ -491,7 +676,7 @@ export class SeparatorDetector {
 export class LineTerminatorDetector {
   private static readonly SAMPLE_LIMIT = 8192;
 
-  static detect(sample: string, quoteChar = '"', delimiter?: string): '\r\n' | '\n' | '\r' | null {
+  static detect(sample: string, quoteChar = '"', delimiter?: string, commentChar = ''): '\r\n' | '\n' | '\r' | null {
     if (!sample || typeof sample !== 'string') return null;
     let crlf = 0, lf = 0, cr = 0;
     const delimiters = delimiter ? [delimiter] : DEFAULT_DELIMITERS;
@@ -499,7 +684,7 @@ export class LineTerminatorDetector {
       if (eol === '\r\n') crlf++;
       else if (eol === '\n') lf++;
       else cr++;
-    });
+    }, commentChar);
 
     if (crlf === 0 && lf === 0 && cr === 0) return null;
     if (crlf >= lf && crlf >= cr) return '\r\n';
@@ -887,15 +1072,19 @@ export class CsvParser {
     const len = text.length;
     const {
       delimiter: sep,
-      quoteChar: quote,
       commentChar = '',
       trimUnquotedWhitespace: trimUnquoted = false,
       preserveQuotedEmpty = false,
+      nullToken = '',
     } = this.dialect;
-    const isBackslashEscape = this.dialect.escapeMode === 'backslash';
+    const quote = this.dialect.quoteChar ?? '"';
+    const hasQuote = quote.length > 0;
+    const isBackslashEscape = this.dialect.escapeMode === 'backslash' || this.dialect.escapeMode === 'backslash_c';
+    const isCEscape = this.dialect.escapeMode === 'backslash_c';
+    const hasNullToken = nullToken.length > 0;
 
     let parsedRows: string[][] = [];
-    let i = 0, inQuotes = false, cellWasQuoted = false, quoteClosed = false, atFieldStart = true;
+    let i = 0, inQuotes = false, cellWasQuoted = false, quoteClosed = false, atFieldStart = true, cellHadEscape = false;
     let currentCell = '', currentRow: string[] = [];
     let lastSafeIndex = 0, segmentStart = 0;
 
@@ -910,9 +1099,15 @@ export class CsvParser {
         currentCell = currentCell.slice(0, -1);
       }
       const cellVal = (!cellWasQuoted && trimUnquoted) ? currentCell.trim() : currentCell;
-      currentRow.push((preserveQuotedEmpty && cellWasQuoted && cellVal === '') ? QUOTED_EMPTY_CELL : cellVal);
+      if (hasNullToken && !cellWasQuoted && !cellHadEscape && cellVal === nullToken) {
+        currentRow.push('');
+      } else if (preserveQuotedEmpty && cellVal === '' && (cellWasQuoted || (hasNullToken && !cellHadEscape))) {
+        currentRow.push(QUOTED_EMPTY_CELL);
+      } else {
+        currentRow.push(cellVal);
+      }
       currentCell = '';
-      cellWasQuoted = quoteClosed = false;
+      cellWasQuoted = quoteClosed = cellHadEscape = false;
       atFieldStart = true;
     };
 
@@ -922,26 +1117,53 @@ export class CsvParser {
       if (commentChar && !inQuotes && currentRow.length === 0 && currentCell === '' && i === segmentStart) {
         let checkIdx = i;
         while (checkIdx < len && text[checkIdx] !== sep && (text[checkIdx] === ' ' || text[checkIdx] === '\t')) checkIdx++;
-        if (checkIdx < len && text.startsWith(commentChar, checkIdx)) {
-          i = checkIdx;
-          while (i < len && text[i] !== '\n' && text[i] !== '\r') i++;
-          if (i < len) {
-            i += (text[i] === '\r' && i + 1 < len && text[i + 1] === '\n') ? 2 : 1;
-            lastSafeIndex = segmentStart = i;
-          } else {
-            if (!isLastChunk) break;
-            lastSafeIndex = segmentStart = i;
+        if (checkIdx < len) {
+          if (!isLastChunk && commentChar.length > 1 && checkIdx + commentChar.length > len && commentChar.startsWith(text.slice(checkIdx))) {
+            break;
           }
-          continue;
+          if (text.startsWith(commentChar, checkIdx)) {
+            i = checkIdx;
+            while (i < len && text[i] !== '\n' && text[i] !== '\r') i++;
+            if (i < len) {
+              i += (text[i] === '\r' && i + 1 < len && text[i + 1] === '\n') ? 2 : 1;
+              lastSafeIndex = segmentStart = i;
+            } else {
+              if (!isLastChunk) break;
+              lastSafeIndex = segmentStart = i;
+            }
+            continue;
+          }
         }
       }
 
       if (inQuotes) {
         if (isBackslashEscape && c === '\\') {
           if (i + 1 < len) {
-            if (i > segmentStart) currentCell += text.slice(segmentStart, i);
-            currentCell += unescapeChar(text[i + 1]);
-            segmentStart = i += 2;
+            const next = text[i + 1];
+            if (next === quote || next === '\\') {
+              if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+              currentCell += next;
+              cellHadEscape = true;
+              segmentStart = i += 2;
+            } else if (next === '\n' || next === '\r') {
+              if (next === '\r' && i + 2 >= len && !isLastChunk) break;
+              if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+              if (next === '\r' && i + 2 < len && text[i + 2] === '\n') {
+                currentCell += '\r\n';
+                segmentStart = i += 3;
+              } else {
+                currentCell += next;
+                segmentStart = i += 2;
+              }
+              cellHadEscape = true;
+            } else if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+              if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+              currentCell += unescapeCChar(next);
+              cellHadEscape = true;
+              segmentStart = i += 2;
+            } else {
+              i++;
+            }
           } else if (isLastChunk) i++;
           else break;
         } else if (c === quote) {
@@ -963,16 +1185,33 @@ export class CsvParser {
         if (i + 1 < len) {
           atFieldStart = false;
           const next = text[i + 1];
-          if (next === sep || next === quote || next === '\\' || next === 'n' || next === 'r' || next === 't') {
+          if (next === sep || (hasQuote && next === quote) || next === '\\') {
             if (i > segmentStart) currentCell += text.slice(segmentStart, i);
-            currentCell += unescapeChar(next);
+            currentCell += next;
+            cellHadEscape = true;
+            segmentStart = i += 2;
+          } else if (next === '\n' || next === '\r') {
+            if (next === '\r' && i + 2 >= len && !isLastChunk) break;
+            if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+            if (next === '\r' && i + 2 < len && text[i + 2] === '\n') {
+              currentCell += '\r\n';
+              segmentStart = i += 3;
+            } else {
+              currentCell += next;
+              segmentStart = i += 2;
+            }
+            cellHadEscape = true;
+          } else if (isCEscape && (next === 'n' || next === 'r' || next === 't' || next === '0')) {
+            if (i > segmentStart) currentCell += text.slice(segmentStart, i);
+            currentCell += unescapeCChar(next);
+            cellHadEscape = true;
             segmentStart = i += 2;
           } else i++;
         } else if (isLastChunk) {
           atFieldStart = false;
           i++;
         } else break;
-      } else if (c === quote && atFieldStart) {
+      } else if (hasQuote && c === quote && atFieldStart) {
         currentCell = '';
         inQuotes = cellWasQuoted = true;
         quoteClosed = false;
@@ -1195,37 +1434,64 @@ export class CsvSerializer {
   serialize(matrix: readonly (readonly CellValue[])[], dialect?: Partial<CsvDialect>, rowOffset = 0): string {
     const opts = resolveDialect(this.dialect, dialect);
     const sep = opts.delimiter;
-    const quote = opts.quoteChar || '"';
-    const emptyQuoted = `${quote}${quote}`;
+    const quote = opts.quoteChar ?? '"';
+    const hasQuote = quote.length > 0;
+    const emptyQuoted = hasQuote ? `${quote}${quote}` : '';
     const fw = opts.fixedWidth ?? 0;
     const spaces = fw > 0 ? ' '.repeat(fw) : '';
     const disallowNewlines = opts.allowNewlinesOnSave === false;
     const lineTerm = opts.lineTerminator ?? '\r\n';
-    const isBackslash = opts.escapeMode === 'backslash';
+    const isBackslash = opts.escapeMode === 'backslash' || opts.escapeMode === 'backslash_c';
+    const isCEscape = opts.escapeMode === 'backslash_c';
+    const nullToken = opts.nullToken ?? '';
+    const hasNullToken = nullToken.length > 0;
 
-    return matrix.map((row, r) => row.map((val, c) => {
+    const body = matrix.map((row, r) => row.map((val, c) => {
       if (val === QUOTED_EMPTY_CELL) {
-        if (!opts.preserveQuotedEmpty && !opts.quoteAlways) return fw > 0 ? spaces : '';
+        if (!opts.preserveQuotedEmpty && !opts.quoteAlways) {
+          const out = hasNullToken ? nullToken : '';
+          return fw > out.length ? (spaces + out).slice(-fw) : out;
+        }
         return fw > emptyQuoted.length ? (spaces + emptyQuoted).slice(-fw) : emptyQuoted;
       }
       let cellStr = normalizeCellValue(val);
+      if (hasNullToken && cellStr === '') {
+        return fw > nullToken.length ? (spaces + nullToken).slice(-fw) : nullToken;
+      }
       if (disallowNewlines && (cellStr.includes('\n') || cellStr.includes('\r'))) {
         throw new Error(`Line return in value is not authorized on save (Row ${rowOffset + r + 1}, Col ${c + 1}): save aborted`);
       }
-      let requiresQuote = opts.quoteAlways ?? false;
+      let requiresQuote = hasQuote && (opts.quoteAlways ?? false);
+      const needsNullDisambig = hasNullToken && cellStr === nullToken;
 
       if (isBackslash && cellStr.includes('\\')) cellStr = cellStr.replaceAll('\\', '\\\\');
-      if (cellStr.includes(quote)) {
+      if (isCEscape) {
+        if (cellStr.includes('\r')) cellStr = cellStr.replaceAll('\r', '\\r');
+        if (cellStr.includes('\n')) cellStr = cellStr.replaceAll('\n', '\\n');
+        if (cellStr.includes('\t')) cellStr = cellStr.replaceAll('\t', '\\t');
+        if (cellStr.includes('\0')) cellStr = cellStr.replaceAll('\0', '\\0');
+      }
+      if (hasQuote && cellStr.includes(quote)) {
         requiresQuote = true;
         cellStr = cellStr.replaceAll(quote, isBackslash ? `\\${quote}` : emptyQuoted);
       }
-      if (!requiresQuote && (cellStr.includes(sep) || cellStr.includes('\n') || cellStr.includes('\r'))) {
-        requiresQuote = true;
+      if (!hasQuote) {
+        if (isBackslash && cellStr.includes(sep)) cellStr = cellStr.replaceAll(sep, `\\${sep}`);
+        if (isBackslash && !isCEscape && (cellStr.includes('\n') || cellStr.includes('\r'))) {
+          cellStr = cellStr.replace(/\r\n|\r|\n/g, '\\$&');
+        }
+      } else {
+        if (needsNullDisambig && !isBackslash) requiresQuote = true;
+        if (!requiresQuote && (cellStr.includes(sep) || cellStr.includes('\n') || cellStr.includes('\r'))) {
+          requiresQuote = true;
+        }
+        if (requiresQuote) cellStr = `${quote}${cellStr}${quote}`;
       }
-      if (requiresQuote) cellStr = `${quote}${cellStr}${quote}`;
       if (fw > cellStr.length) cellStr = (spaces + cellStr).slice(-fw);
       return cellStr;
     }).join(sep)).join(lineTerm);
+
+    return (opts.trailingNewline && matrix.length > 0) ? `${body}${lineTerm}` : body;
   }
 
   serializeJson(matrix: readonly (readonly CellValue[])[], options?: { hasHeader?: boolean; pretty?: boolean }): string {
@@ -1388,8 +1654,13 @@ export class CsvChunkWriter {
     const isFirst = Boolean(options?.isFirst);
     if (isFirst) this.rowsEncoded = 0;
     const lineTerm = this.dialect.lineTerminator ?? '\r\n';
-    const serialized = rows.length > 0 ? this.serializer.serialize(rows, this.dialect, this.rowsEncoded) : '';
-    const chunkText = (!isFirst && rows.length > 0) ? `${lineTerm}${serialized}` : serialized;
+    const serialized = rows.length > 0
+      ? this.serializer.serialize(rows, { trailingNewline: false }, this.rowsEncoded)
+      : '';
+    let chunkText = (!isFirst && rows.length > 0) ? `${lineTerm}${serialized}` : serialized;
+    if (options?.isLast && this.dialect.trailingNewline && (this.rowsEncoded + rows.length > 0)) {
+      chunkText += lineTerm;
+    }
     const emitBom = Boolean(isFirst && this.activeHasBom);
     const encoded = TextCodec.encode(chunkText, this.activeEncoding, emitBom);
 

@@ -29,6 +29,7 @@ import {
   isNumeric,
   isIsoDate,
   isUrl,
+  isFormulaTrigger,
   isValidCalendarDate,
   formatYmd,
 } from './catalog.ts';
@@ -122,6 +123,7 @@ function replaceTextCommas(val: string, rep = '-'): string {
 
 const RULE_TRANSFORMS: Readonly<Record<string, (val: string, options?: ValidationOptions) => string>> = {
   null_literals: val => normalizeNullLiteral(val),
+  neutralize_formulas: val => isFormulaTrigger(val) ? `'${val}` : val,
   clean_empty: (val, opts) => cleanEmptyCell(val, Boolean(opts?.preserveQuotedEmpty)),
   trim_whitespace: val => cleanWhitespace(val),
   strip_accents: val => stripAccents(val),
@@ -862,14 +864,16 @@ function cleanWhitespace(val: string): string {
 }
 
 const NULL_TOKENS = new Set([
-  'null', 'n/a', '#n/a', '#na', 'nan', '-nan', 'none', 'nil',
-  'undefined', '<na>', 'n.a.', 'not available', '#value!', '#ref!', '#div/0!', '#name?'
+  'null', 'n/a', '#n/a', '#na', 'nan', '-nan', 'nat', 'none', 'nil',
+  'undefined', '<na>', 'n.a.', 'not available',
+  '#value!', '#ref!', '#div/0!', '#name?', '#num!', '#null!'
 ]);
 
 function normalizeNullLiteral(val: string): string {
   if (!val) return val;
   const trimmed = val.trim();
-  return trimmed && NULL_TOKENS.has(trimmed.toLowerCase()) ? '' : val;
+  if (!trimmed) return val;
+  return (trimmed === '\\N' || NULL_TOKENS.has(trimmed.toLowerCase())) ? '' : val;
 }
 
 export const NON_VISUAL_ONLY_RE = /^[\s\u0000-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+$/;

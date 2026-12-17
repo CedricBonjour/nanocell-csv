@@ -579,6 +579,87 @@ export function runCsvSerializerTests(): { passed: number; failed: number } {
     );
   });
 
+  // =========================================================================
+  // 13. Big-Data & Database Ecosystem Serialization (MySQL, Hive, Snowflake, POSIX EOF)
+  // =========================================================================
+  test('MySQL round-trip: nullToken=\\N + escapeMode=backslash_c + preserveQuotedEmpty distinguishes NULL, literal \\N, and ""', () => {
+    const dialect = {
+      delimiter: ',',
+      quoteChar: '"',
+      escapeMode: 'backslash_c' as const,
+      nullToken: '\\N',
+      preserveQuotedEmpty: true,
+      lineTerminator: '\n' as const,
+    };
+    const rows = [
+      ['id', 'nullable_col', 'empty_str', 'literal_token', 'multiline'],
+      ['1', '', QUOTED_EMPTY_CELL, '\\N', 'line1\nline2\ttab'],
+    ];
+    const serialized = new CsvSerializer(dialect).serialize(rows);
+    assert.strictEqual(
+      serialized,
+      'id,nullable_col,empty_str,literal_token,multiline\n1,\\N,"",\\\\N,line1\\nline2\\ttab'
+    );
+    assert.deepStrictEqual(new CsvParser(dialect).parse(serialized), rows);
+
+    // RFC mode with nullToken='\N' quotes literal '\N' so it round-trips distinctly from unquoted \N NULL
+    const rfcDialect = { delimiter: ',', escapeMode: 'rfc' as const, nullToken: '\\N', lineTerminator: '\n' as const };
+    const rfcRows = [['1', '', '\\N']];
+    const rfcCsv = new CsvSerializer(rfcDialect).serialize(rfcRows);
+    assert.strictEqual(rfcCsv, '1,\\N,"\\N"');
+    assert.deepStrictEqual(new CsvParser(rfcDialect).parse(rfcCsv), rfcRows);
+  });
+
+  test('Hive Ctrl-A (\\x01) + quoteChar="" (None) + backslash_c + nullToken=\\N round-trips losslessly', () => {
+    const dialect = {
+      delimiter: '\x01',
+      quoteChar: '',
+      escapeMode: 'backslash_c' as const,
+      nullToken: '\\N',
+      lineTerminator: '\n' as const,
+    };
+    const rows = [
+      ['1', '15" Monitor', '', 'a\x01b', 'line1\nline2\ttab', '\\N'],
+    ];
+    const out = new CsvSerializer(dialect).serialize(rows);
+    assert.strictEqual(out, '1\x0115" Monitor\x01\\N\x01a\\\x01b\x01line1\\nline2\\ttab\x01\\\\N');
+    assert.deepStrictEqual(new CsvParser(dialect).parse(out), rows);
+  });
+
+  test('Snowflake single-quote (quoteChar="\'"): Round-trips in both rfc and backslash escape modes', () => {
+    for (const escapeMode of ['rfc', 'backslash'] as const) {
+      const dialect = { delimiter: ',', quoteChar: "'", escapeMode, lineTerminator: '\n' as const };
+      const rows = [
+        ['1', "O'Brien, Jr.", 'He said "hi"', 'C:\\new\\file.txt'],
+      ];
+      const out = new CsvSerializer(dialect).serialize(rows);
+      assert.deepStrictEqual(new CsvParser(dialect).parse(out), rows, `Snowflake round-trip failed for ${escapeMode}`);
+    }
+  });
+
+  test('POSIX trailingNewline=true: CsvSerializer and multi-chunk CsvChunkWriter emit exactly one EOF newline and round-trip cleanly', () => {
+    const rows = [['a', 'b'], ['1', '2'], ['3', '4']];
+    const lfOut = new CsvSerializer({ lineTerminator: '\n', trailingNewline: true }).serialize(rows);
+    assert.strictEqual(lfOut, 'a,b\n1,2\n3,4\n');
+    assert.deepStrictEqual(new CsvParser().parse(lfOut), rows);
+
+    const crlfOut = new CsvSerializer({ lineTerminator: '\r\n', trailingNewline: true }).serialize(rows);
+    assert.strictEqual(crlfOut, 'a,b\r\n1,2\r\n3,4\r\n');
+    assert.deepStrictEqual(new CsvParser().parse(crlfOut), rows);
+
+    // Multi-chunk CsvChunkWriter writes trailing newline strictly once on isLast
+    const writer = new CsvChunkWriter({ lineTerminator: '\n', trailingNewline: true }, { preferBinaryUtf8: false });
+    const p1 = writer.encodeChunk([['a', 'b'], ['1', '2']], { isFirst: true, isLast: false }).payload as string;
+    const p2 = writer.encodeChunk([['3', '4']], { isFirst: false, isLast: true }).payload as string;
+    assert.strictEqual(p1 + p2, 'a,b\n1,2\n3,4\n');
+
+    // Single-column empty last row preserves row count on round-trip with trailingNewline=true
+    const oneCol = [['header'], ['val'], ['']];
+    const oneColOut = new CsvSerializer({ lineTerminator: '\n', trailingNewline: true }).serialize(oneCol);
+    assert.strictEqual(oneColOut, 'header\nval\n\n');
+    assert.deepStrictEqual(new CsvParser().parse(oneColOut), oneCol);
+  });
+
   return { passed, failed };
 }
 

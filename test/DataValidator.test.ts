@@ -1896,6 +1896,64 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     );
   });
 
+  test('null_literals cleans \\N (case-sensitive), NaT, #NUM!, #NULL! and comment_rows_hash protects #NUM! / #NULL!', () => {
+    const df = new Dataframe([
+      ['col0', 'col1'],
+      ['\\N', '\\n'],
+      ['NaT', 'nat'],
+      ['#NUM!', '#NULL!'],
+      ['# actual comment', 'ok'],
+    ], { hasHeader: true });
+
+    // comment_rows_hash must skip #NUM! and #NULL! in col 0, only flagging real comment row
+    const hashProps = DataValidator.runRule(df, 'comment_rows_hash').proposals;
+    assert.deepStrictEqual(hashProps.map(p => p.y), [4]);
+
+    // null_literals must clear \N, NaT, nat, #NUM!, #NULL! while leaving lowercase \n untouched
+    const nullProps = DataValidator.runRule(df, 'null_literals').proposals;
+    assert.deepStrictEqual(
+      nullProps.map(p => [p.x, p.y, p.oldValue, p.newValue]),
+      [
+        [0, 1, '\\N', ''],
+        [0, 2, 'NaT', ''],
+        [1, 2, 'nat', ''],
+        [0, 3, '#NUM!', ''],
+        [1, 3, '#NULL!', ''],
+      ]
+    );
+  });
+
+  test('neutralize_formulas prefixes formula triggers (=, @, non-numeric +/-) without altering numbers or already-prefixed cells', () => {
+    const df = new Dataframe([
+      ['note', 'amount'],
+      ['=HYPERLINK("https://example.com")', '-42.50'],
+      ['=SUM(1+1)', '+100'],
+      ['@SUM(A1:A5)', '-1,234.56'],
+      ['+A1+B1', '+0.25'],
+      ['-A1-B1', '  -99.9  '],
+      ['  =2+2', '-$12.50'],
+      ["'=SUM(1+1)", 'plain text'],
+      ['', '0'],
+    ], { hasHeader: true });
+
+    const props = DataValidator.runRule(df, 'neutralize_formulas').proposals;
+    assert.deepStrictEqual(
+      props.map(p => [p.x, p.y, p.oldValue, p.newValue]),
+      [
+        [0, 1, '=HYPERLINK("https://example.com")', '\'=HYPERLINK("https://example.com")'],
+        [0, 2, '=SUM(1+1)', "'=SUM(1+1)"],
+        [0, 3, '@SUM(A1:A5)', "'@SUM(A1:A5)"],
+        [0, 4, '+A1+B1', "'+A1+B1"],
+        [0, 5, '-A1-B1', "'-A1-B1"],
+        [0, 6, '  =2+2', "'  =2+2"],
+      ]
+    );
+
+    // Apply and verify idempotency on second pass
+    DataValidator.applyProposals(df, 'neutralize_formulas', props, props);
+    assert.strictEqual(DataValidator.runRule(df, 'neutralize_formulas').proposals.length, 0);
+  });
+
   return { passed, failed };
 }
 

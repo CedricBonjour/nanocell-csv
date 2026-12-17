@@ -37,7 +37,7 @@ export const ENCODING_OPTIONS: readonly { readonly value: string; readonly label
 
 export interface DelimiterMeta {
   readonly suffix: string;
-  readonly option: ',' | ';' | 'TAB' | '|';
+  readonly option: string;
   readonly value: string;
   readonly label: string;
   readonly display: string;
@@ -48,16 +48,56 @@ export const DELIMITER_META: readonly DelimiterMeta[] = [
   { suffix: 'Semicolon', option: ';', value: ';', label: 'Semicolon (;)', display: '; (Semicolon)' },
   { suffix: 'Tab', option: 'TAB', value: '\t', label: 'Tab (\\t)', display: 'TAB (\\t)' },
   { suffix: 'Pipe', option: '|', value: '|', label: 'Pipe (|)', display: '| (Pipe)' },
+  { suffix: 'Caret', option: '^', value: '^', label: 'Caret (^)', display: '^ (Caret)' },
+  { suffix: 'Tilde', option: '~', value: '~', label: 'Tilde (~)', display: '~ (Tilde)' },
+  { suffix: 'Colon', option: ':', value: ':', label: 'Colon (:)', display: ': (Colon)' },
+  { suffix: 'Soh', option: 'SOH', value: '\x01', label: 'Ctrl-A (\\x01)', display: 'Ctrl-A (\\x01)' },
 ];
 
-export const DELIMITER_OPTIONS = DELIMITER_META.map(d => d.option) as readonly (',' | ';' | 'TAB' | '|')[];
+export const DELIMITER_OPTIONS: readonly { readonly value: string; readonly label: string }[] = [
+  ...DELIMITER_META.map(d => ({ value: d.option, label: d.label })),
+  { value: 'CUSTOM', label: 'Custom...' },
+];
 export const EOL_OPTIONS = ['CRLF', 'LF'] as const;
 
-export type EscapeMode = 'rfc' | 'backslash';
+export type QuoteChar = '"' | "'" | '';
+
+export const QUOTE_CHAR_OPTIONS: readonly { readonly value: QuoteChar; readonly label: string }[] = [
+  { value: '"', label: 'Double (")' },
+  { value: "'", label: "Single (')" },
+  { value: '', label: 'None' },
+];
+
+export type EscapeMode = 'rfc' | 'backslash' | 'backslash_c';
 
 export const ESCAPE_MODE_OPTIONS: readonly { readonly value: EscapeMode; readonly label: string }[] = [
-  { value: 'rfc', label: 'RFC 4180' },
-  { value: 'backslash', label: 'Backslash' },
+  { value: 'rfc', label: 'RFC 4180 ("")' },
+  { value: 'backslash', label: 'Backslash (\\" \\\\)' },
+  { value: 'backslash_c', label: 'Backslash + C (\\n \\t)' },
+];
+
+export type NullToken = '' | '\\N';
+
+export const NULL_TOKEN_OPTIONS: readonly { readonly value: NullToken; readonly label: string }[] = [
+  { value: '', label: 'Empty (,,)' },
+  { value: '\\N', label: '\\N (MySQL / Hive)' },
+];
+
+export type CommentChar = '' | '#' | '//' | '--';
+
+export const COMMENT_CHAR_OPTIONS: readonly { readonly value: CommentChar; readonly label: string }[] = [
+  { value: '', label: 'None' },
+  { value: '#', label: '# (Hash)' },
+  { value: '//', label: '// (Slash)' },
+  { value: '--', label: '-- (SQL)' },
+];
+
+export type PreserveQuotedEmptyMode = 'off' | 'auto' | 'on';
+
+export const PRESERVE_QUOTED_EMPTY_OPTIONS: readonly { readonly value: PreserveQuotedEmptyMode; readonly label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'auto', label: 'Auto (detect "")' },
+  { value: 'on', label: 'On' },
 ];
 
 export type NumberSortMode = 'before' | 'after' | 'as_text';
@@ -71,7 +111,12 @@ export const NUMBER_SORT_OPTIONS: readonly { readonly value: NumberSortMode; rea
 export function formatDelimiterDisplay(sep?: string | null): string {
   if (!sep) return ', (Comma)';
   const match = DELIMITER_META.find(d => d.value === sep || d.option === sep);
-  return match ? match.display : `'${sep}'`;
+  if (match) return match.display;
+  const code = sep.charCodeAt(0);
+  if (sep.length === 1 && (code < 0x20 || code === 0x7F)) {
+    return `\\x${code.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return `'${sep}'`;
 }
 
 export const COMMA_REPLACEMENT_META: Record<string, { readonly name: string; readonly desc: string }> = {
@@ -160,7 +205,8 @@ export const VALIDATION_RULE_DEFS: readonly ValidationRuleMeta[] = [
   { id: 'numbers', cmdId: 'validateNumbers', label: 'Format Numbers', menuLabel: 'Number', description: 'Normalize locale thousand separators, decimal commas, and accounting negatives', icon: '123' },
   { id: 'integers', cmdId: 'validateIntegers', label: 'Format Integers', menuLabel: 'Integer', description: 'Normalize numbers and round decimal values to whole integers', icon: 'integer' },
   { id: 'booleans', cmdId: 'validateBooleans', label: 'Format Booleans (true/false)', menuLabel: 'Boolean', description: 'Standardize boolean values (Yes/No, Y/N, True/False, 1/0, On/Off, ✓/✕, ✅/❌) to true/false', icon: 'true' },
-  { id: 'null_literals', cmdId: 'validateNulls', label: 'Standardize Null Values', description: 'Clear placeholder tokens (NULL, N/A, #N/A, NaN, None, undefined) to empty cells', icon: 'remove' },
+  { id: 'null_literals', cmdId: 'validateNulls', label: 'Standardize Null Values', description: 'Clear placeholder tokens (NULL, \\N, N/A, #N/A, NaN, NaT, None, #NUM!, #NULL!, undefined) to empty cells', icon: 'remove' },
+  { id: 'neutralize_formulas', cmdId: 'validateNeutralizeFormulas', label: 'Neutralize Excel Formulas', description: "Prefix cells starting with =, @, or non-numeric +/- with an apostrophe (') to prevent Excel formula injection", icon: 'replace' },
   { id: 'clean_empty', cmdId: 'validateCleanEmpty', label: 'Clean Empty Cells', description: 'Clear cells containing only non-visual characters (spaces, line returns, tabs, zero-width spaces) to empty', icon: 'remove' },
   { id: 'empty_rows_cols', cmdId: 'validateEmptyRowsCols', label: 'Trim Empty Rows & Columns', description: 'Detect and remove completely empty rows and columns across the sheet', icon: 'trim', skipColumns: true, key: 'T', ctrl: true, alt: true },
   { id: 'duplicate_rows', cmdId: 'validateDuplicates', label: 'Remove Duplicate Rows', description: 'Detect and remove exact duplicate rows across the sheet', icon: 'dup_rows', skipColumns: true },
@@ -379,9 +425,38 @@ export function buildCommandCatalog(options?: {
       description: `Set file escape character standard to ${label}`,
     };
   }
+  for (const { value, label } of QUOTE_CHAR_OPTIONS) {
+    const idKey = value === '"' ? 'double' : value === "'" ? 'single' : 'none';
+    catalog[`setQuote_${idKey}`] = {
+      label: `Set Quote Character: ${label}`,
+      description: `Set file quote character to ${label}`,
+    };
+  }
+  for (const { value, label } of NULL_TOKEN_OPTIONS) {
+    const idKey = value === '\\N' ? 'backslash_n' : 'empty';
+    catalog[`setNullToken_${idKey}`] = {
+      label: `Set Null Value Token: ${label}`,
+      description: `Set file null value token to ${label}`,
+    };
+  }
+  for (const { value, label } of COMMENT_CHAR_OPTIONS) {
+    const idKey = value === '#' ? 'hash' : value === '//' ? 'slash' : value === '--' ? 'sql' : 'none';
+    catalog[`setCommentChar_${idKey}`] = {
+      label: `Set Comment Prefix: ${label}`,
+      description: `Set file comment line prefix to ${label}`,
+    };
+  }
   catalog.togglePreserveQuotedEmpty = {
     label: 'Toggle Quoted Empty Strings ("")',
     description: 'Toggle preserving quoted empty strings ("") distinct from unquoted empty/null cells for this file',
+  };
+  catalog.toggleParseSepDirective = {
+    label: 'Toggle Excel sep= Directive',
+    description: 'Toggle parsing and stripping Excel sep=; line-1 delimiter directives for this file',
+  };
+  catalog.toggleTrailingNewline = {
+    label: 'Toggle Final Newline at EOF',
+    description: 'Toggle writing a trailing newline at end of file (POSIX / Linux CLI / dbt)',
   };
   catalog.toggleAllowNewlinesOnSave = {
     label: 'Toggle Line Returns on Save',
@@ -489,13 +564,28 @@ export function isUrl(val: unknown): boolean {
   return typeof val === 'string' && val.length >= 8 && CELL_URL_RE.test(val);
 }
 
+const SAFE_SIGNED_NUMBER_RE = /^[+-]\s*(?:[$€£¥₹₩₽₺₪฿₱₫₴]\s*)?(?:\d{1,3}(?:[,\s.'\u00A0\u202F]\d{3})+|\d+)(?:[.,]\d+)?(?:\s*(?:%|[$€£¥₹₩₽₺₪฿₱₫₴]))?$/;
+
+export function isFormulaTrigger(val: unknown): boolean {
+  if (typeof val !== 'string' || val.length === 0) return false;
+  const trimmed = val.trim();
+  if (trimmed.length === 0) return false;
+  const c0 = trimmed[0];
+  if (c0 === '=' || c0 === '@') return true;
+  if ((c0 === '+' || c0 === '-') && trimmed.length > 1 && !isNumeric(trimmed) && !SAFE_SIGNED_NUMBER_RE.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 export function classifyCell(
   value: string,
-  options?: { readonly activeSep?: string; readonly escapeMode?: EscapeMode; readonly highlightNonCompliant?: boolean }
+  options?: { readonly activeSep?: string; readonly quoteChar?: string; readonly escapeMode?: EscapeMode; readonly highlightNonCompliant?: boolean }
 ): string {
   const activeSep = options?.activeSep ?? ',';
+  const quoteChar = options?.quoteChar !== undefined ? options.quoteChar : '"';
   const highlightNonCompliant = options?.highlightNonCompliant ?? true;
-  const isBackslash = options?.escapeMode === 'backslash';
+  const isBackslash = options?.escapeMode === 'backslash' || options?.escapeMode === 'backslash_c';
   let cls = '';
   if (value[0] === '!') cls += ' error';
   if (isNumeric(value)) cls += ' num';
@@ -503,7 +593,7 @@ export function classifyCell(
   if (isUrl(value)) cls += ' url';
   if (
     highlightNonCompliant &&
-    (value.includes(activeSep) || value.includes('"') || value.includes('\n') || value.includes('\r') || (isBackslash && value.includes('\\')))
+    (value.includes(activeSep) || (quoteChar !== '' && value.includes(quoteChar)) || value.includes('\n') || value.includes('\r') || (isBackslash && value.includes('\\')))
   ) {
     cls += ' non-compliant';
   }

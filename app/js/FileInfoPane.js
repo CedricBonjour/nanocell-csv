@@ -12,16 +12,27 @@ import { copyWithFeedback } from './Notification.js';
 import { SideDrawerPane } from './SideDrawer.js';
 import {
   formatDelimiterOption,
+  formatCustomDelimiterInput,
+  parseCustomDelimiter,
+  formatQuoteCharLabel,
   formatEscapeModeLabel,
+  formatNullTokenLabel,
+  formatCommentCharLabel,
   formatLineTerminatorOption,
   formatEncodingLabel,
+  normalizeQuoteChar,
   normalizeEscapeMode,
+  normalizeNullToken,
+  normalizeCommentChar,
   supportsBom,
 } from '../core/Csv.ts';
 import {
   ENCODING_OPTIONS,
   DELIMITER_OPTIONS,
+  QUOTE_CHAR_OPTIONS,
   ESCAPE_MODE_OPTIONS,
+  NULL_TOKEN_OPTIONS,
+  COMMENT_CHAR_OPTIONS,
   EOL_OPTIONS,
   formatDelimiterDisplay,
 } from '../core/catalog.ts';
@@ -55,6 +66,7 @@ export class FileInfoPane extends SideDrawerPane {
   constructor() {
     super();
     this._editingSettings = false;
+    this._customDelimiterOpen = false;
     this._settingRows = [];
     this._copyableFileName = '';
   }
@@ -158,12 +170,28 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.encodingInput = new ListInput([...ENCODING_OPTIONS]);
     this.delimiterInput = new ListInput([...DELIMITER_OPTIONS]);
+    this.customDelimiterInput = document.createElement('input');
+    this.customDelimiterInput.type = 'text';
+    this.customDelimiterInput.className = 'ctrl-input setting-text-input';
+    this.customDelimiterInput.maxLength = 4;
+    this.customDelimiterInput.placeholder = 'e.g. ; or \\x1F';
+    this.customDelimiterInput.setAttribute('aria-label', 'Custom Delimiter');
+    this.quoteCharInput = new ListInput([...QUOTE_CHAR_OPTIONS]);
     this.escapeModeInput = new ListInput([...ESCAPE_MODE_OPTIONS]);
+    this.nullTokenInput = new ListInput([...NULL_TOKEN_OPTIONS]);
     this.preserveEmptyInput = new Glyph('', {
       variant: 'checkbox',
       title: 'Empty String ("")',
       onToggle: (checked) => {
         getCsvHandle()?.updateDialect({ preserveQuotedEmpty: checked });
+      },
+    });
+    this.commentCharInput = new ListInput([...COMMENT_CHAR_OPTIONS]);
+    this.parseSepInput = new Glyph('', {
+      variant: 'checkbox',
+      title: 'Excel sep= Line',
+      onToggle: (checked) => {
+        getCsvHandle()?.updateDialect({ parseSepDirective: checked });
       },
     });
     this.hasHeaderInput = new Glyph('', {
@@ -176,6 +204,13 @@ export class FileInfoPane extends SideDrawerPane {
       },
     });
     this.eolInput = new ListInput([...EOL_OPTIONS]);
+    this.trailingNewlineInput = new Glyph('', {
+      variant: 'checkbox',
+      title: 'Final Newline (EOF)',
+      onToggle: (checked) => {
+        getCsvHandle()?.updateDialect({ trailingNewline: checked });
+      },
+    });
     this.bomInput = new Glyph('', {
       variant: 'checkbox',
       title: 'Byte Order Mark (BOM)',
@@ -194,10 +229,17 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.encodingRow = buildToggleableInfoRow('Encoding', this.encodingInput, isEditable);
     this.delimiterRow = buildToggleableInfoRow('Delimiter', this.delimiterInput, isEditable);
+    this.customDelimiterRow = buildToggleableInfoRow('Custom Delimiter', this.customDelimiterInput, isEditable);
+    this.customDelimiterRow.row.hidden = true;
+    this.quoteCharRow = buildToggleableInfoRow('Quote Character', this.quoteCharInput, isEditable);
     this.escapeModeRow = buildToggleableInfoRow('Escape Standard', this.escapeModeInput, isEditable);
+    this.nullTokenRow = buildToggleableInfoRow('Null Token', this.nullTokenInput, isEditable);
     this.preserveEmptyRow = buildToggleableInfoRow('Empty String ("")', this.preserveEmptyInput, isEditable);
+    this.commentCharRow = buildToggleableInfoRow('Comment Prefix', this.commentCharInput, isEditable);
+    this.parseSepRow = buildToggleableInfoRow('Excel sep= Line', this.parseSepInput, isEditable);
     this.hasHeaderRow = buildToggleableInfoRow('Header Row', this.hasHeaderInput, isEditable);
     this.eolRow = buildToggleableInfoRow('Line Ending (EOL)', this.eolInput, isEditable);
+    this.trailingNewlineRow = buildToggleableInfoRow('Final Newline (EOF)', this.trailingNewlineInput, isEditable);
     this.bomRow = buildToggleableInfoRow('Byte Order Mark (BOM)', this.bomInput, isEditable);
     this.allowNewlinesRow = buildToggleableInfoRow('Line Returns on Save', this.allowNewlinesInput, isEditable);
     this.fixedWidthRow = buildToggleableInfoRow('Min Column Size', this.fixedWidthInput, isEditable);
@@ -205,10 +247,16 @@ export class FileInfoPane extends SideDrawerPane {
     this._settingRows = [
       this.encodingRow,
       this.delimiterRow,
+      this.customDelimiterRow,
+      this.quoteCharRow,
       this.escapeModeRow,
+      this.nullTokenRow,
       this.preserveEmptyRow,
+      this.commentCharRow,
+      this.parseSepRow,
       this.hasHeaderRow,
       this.eolRow,
+      this.trailingNewlineRow,
       this.bomRow,
       this.allowNewlinesRow,
       this.fixedWidthRow,
@@ -218,11 +266,17 @@ export class FileInfoPane extends SideDrawerPane {
       makeSubhead('Read & Write'),
       this.encodingRow.row,
       this.delimiterRow.row,
+      this.customDelimiterRow.row,
+      this.quoteCharRow.row,
       this.escapeModeRow.row,
+      this.nullTokenRow.row,
       this.preserveEmptyRow.row,
+      this.commentCharRow.row,
+      this.parseSepRow.row,
       this.hasHeaderRow.row,
       makeSubhead('Save Only'),
       this.eolRow.row,
+      this.trailingNewlineRow.row,
       this.bomRow.row,
       this.allowNewlinesRow.row,
       this.fixedWidthRow.row,
@@ -230,6 +284,7 @@ export class FileInfoPane extends SideDrawerPane {
 
     this.editBtn.onToggle = (active) => {
       this._editingSettings = Boolean(active);
+      if (!this._editingSettings) this._customDelimiterOpen = false;
       this._syncEditMode();
     };
 
@@ -237,10 +292,33 @@ export class FileInfoPane extends SideDrawerPane {
       getCsvHandle()?.updateDialect({ encoding: this.encodingInput.value });
     });
     this.delimiterInput.addEventListener('change', () => {
-      getCsvHandle()?.updateDialect({ delimiter: this.delimiterInput.value });
+      if (this.delimiterInput.value === 'CUSTOM') {
+        this._customDelimiterOpen = true;
+        this._syncCustomDelimiterRow();
+        this.customDelimiterInput.focus();
+        this.customDelimiterInput.select();
+      } else {
+        this._customDelimiterOpen = false;
+        this._syncCustomDelimiterRow();
+        getCsvHandle()?.updateDialect({ delimiter: this.delimiterInput.value });
+      }
+    });
+    this.customDelimiterInput.addEventListener('change', () => {
+      const parsed = parseCustomDelimiter(this.customDelimiterInput.value);
+      this._customDelimiterOpen = formatDelimiterOption(parsed) === 'CUSTOM';
+      getCsvHandle()?.updateDialect({ delimiter: parsed });
+    });
+    this.quoteCharInput.addEventListener('change', () => {
+      getCsvHandle()?.updateDialect({ quoteChar: this.quoteCharInput.value });
     });
     this.escapeModeInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ escapeMode: this.escapeModeInput.value });
+    });
+    this.nullTokenInput.addEventListener('change', () => {
+      getCsvHandle()?.updateDialect({ nullToken: this.nullTokenInput.value });
+    });
+    this.commentCharInput.addEventListener('change', () => {
+      getCsvHandle()?.updateDialect({ commentChar: this.commentCharInput.value });
     });
     this.eolInput.addEventListener('change', () => {
       getCsvHandle()?.updateDialect({ lineTerminator: this.eolInput.value });
@@ -285,6 +363,12 @@ export class FileInfoPane extends SideDrawerPane {
     await copyWithFeedback(name, `Copied: ${name}`);
   }
 
+  _syncCustomDelimiterRow() {
+    if (!this.customDelimiterRow) return;
+    const show = Boolean(this._editingSettings && (this._customDelimiterOpen || this.delimiterInput?.value === 'CUSTOM'));
+    this.customDelimiterRow.row.hidden = !show;
+  }
+
   _syncEditMode() {
     const editing = Boolean(this._editingSettings);
     if (this.editBtn && this.editBtn.active !== editing) {
@@ -299,6 +383,7 @@ export class FileInfoPane extends SideDrawerPane {
       entry.valueEl.hidden = editing;
       entry.controlEl.hidden = !editing;
     }
+    this._syncCustomDelimiterRow();
     if (focusWasInControl) this.editBtn?.focus();
   }
 
@@ -423,10 +508,15 @@ export class FileInfoPane extends SideDrawerPane {
     const dialect = csvHandle?.getEditableDialect?.() || {
       encoding: 'utf-8',
       delimiter: ',',
+      quoteChar: '"',
       escapeMode: 'rfc',
+      nullToken: '',
+      commentChar: '',
+      parseSepDirective: false,
       preserveQuotedEmpty: false,
       hasHeader: false,
       lineTerminator: '\r\n',
+      trailingNewline: false,
       hasBom: false,
       allowNewlinesOnSave: true,
       fixedWidth: 0,
@@ -438,8 +528,14 @@ export class FileInfoPane extends SideDrawerPane {
       this.eolInput.setOptions(desiredEolList);
     }
 
+    const delimOpt = formatDelimiterOption(dialect.delimiter);
+    const quoteCharVal = normalizeQuoteChar(dialect.quoteChar);
     const escapeModeVal = normalizeEscapeMode(dialect.escapeMode);
+    const nullTokenVal = normalizeNullToken(dialect.nullToken);
+    const commentCharVal = normalizeCommentChar(dialect.commentChar);
+    const parseSepVal = Boolean(dialect.parseSepDirective);
     const preserveEmptyVal = Boolean(dialect.preserveQuotedEmpty);
+    const trailingNewlineVal = Boolean(dialect.trailingNewline);
     const bomSupported = supportsBom(dialect.encoding);
     const bomValue = bomSupported && Boolean(dialect.hasBom);
     const hasHeaderVal = Boolean(sheet ? sheet.hasHeader : dialect.hasHeader);
@@ -449,21 +545,36 @@ export class FileInfoPane extends SideDrawerPane {
     // Update static read-only spans
     setField(this.encodingRow.valueEl, formatEncodingLabel(dialect.encoding));
     setField(this.delimiterRow.valueEl, formatDelimiterDisplay(dialect.delimiter));
+    setField(this.customDelimiterRow.valueEl, formatCustomDelimiterInput(dialect.delimiter));
+    setField(this.quoteCharRow.valueEl, formatQuoteCharLabel(quoteCharVal));
     setField(this.escapeModeRow.valueEl, formatEscapeModeLabel(escapeModeVal));
+    setField(this.nullTokenRow.valueEl, formatNullTokenLabel(nullTokenVal));
     setField(this.preserveEmptyRow.valueEl, preserveEmptyVal ? 'On' : 'Off');
+    setField(this.commentCharRow.valueEl, formatCommentCharLabel(commentCharVal));
+    setField(this.parseSepRow.valueEl, parseSepVal ? 'On' : 'Off');
     setField(this.hasHeaderRow.valueEl, hasHeaderVal ? 'On' : 'Off');
     setField(this.eolRow.valueEl, eolOpt);
+    setField(this.trailingNewlineRow.valueEl, trailingNewlineVal ? 'On' : 'Off');
     setField(this.bomRow.valueEl, bomSupported ? (bomValue ? 'On' : 'Off') : '—');
     setField(this.allowNewlinesRow.valueEl, allowNewlinesVal ? 'On' : 'Off');
     setField(this.fixedWidthRow.valueEl, String(fixedWidthVal));
 
     // Update interactive controls
     this.encodingInput.value = dialect.encoding;
-    this.delimiterInput.value = formatDelimiterOption(dialect.delimiter);
+    this.delimiterInput.value = (this._editingSettings && this._customDelimiterOpen) ? 'CUSTOM' : delimOpt;
+    if (document.activeElement !== this.customDelimiterInput) {
+      this.customDelimiterInput.value = formatCustomDelimiterInput(dialect.delimiter);
+    }
+    this._syncCustomDelimiterRow();
+    this.quoteCharInput.value = quoteCharVal;
     this.escapeModeInput.value = escapeModeVal;
+    this.nullTokenInput.value = nullTokenVal;
     this.preserveEmptyInput.checked = preserveEmptyVal;
+    this.commentCharInput.value = commentCharVal;
+    this.parseSepInput.checked = parseSepVal;
     this.hasHeaderInput.checked = hasHeaderVal;
     this.eolInput.value = eolOpt;
+    this.trailingNewlineInput.checked = trailingNewlineVal;
     this.bomInput.disabled = !bomSupported;
     this.bomInput.checked = bomValue;
     this.bomRow.row.title = bomSupported ? '' : 'BOM is only supported for UTF-8 and UTF-16 encodings';

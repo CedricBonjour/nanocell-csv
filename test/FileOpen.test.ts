@@ -9,6 +9,7 @@ import {
   createWriteWorkerHandler,
 } from '../app/js/csvWorker.js';
 import { CsvParser, TextCodec } from '../app/core/Csv.ts';
+import { classifyCell } from '../app/core/catalog.ts';
 import { getSheet, setSheet, setCsvHandle, isPreserveQuotedEmpty, getSourceDelimiter } from '../app/js/state.js';
 import { Dataframe, QUOTED_EMPTY_CELL, PREVIEW_GAP_CELL } from '../app/core/Dataframe.ts';
 
@@ -1055,7 +1056,7 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
 
   await test('preserveQuotedEmpty & escapeMode E2E: Per-file File Info dialect seeds from defaults, updates live without silent reload, persists across reparse, and honors forceDefaultSave', async () => {
     const { csvHandle } = createMockTestHarness();
-    settings.preserveQuotedEmpty = true;
+    settings.preserveQuotedEmpty = 'on';
     settings.trim = true;
 
     const rawCsv = 'id,nullable_col,empty_str_col\r\n1,,""\r\n2,"",\r\n';
@@ -1080,7 +1081,7 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     assert.strictEqual(written.includes('\0'), false, 'Saved file must never contain raw \\0 byte');
 
     // 3. Changing global CSV File Defaults does not overwrite the open file's per-file dialect unless forceDefaultSave is enabled
-    settings.preserveQuotedEmpty = false;
+    settings.preserveQuotedEmpty = 'off';
     assert.strictEqual(isPreserveQuotedEmpty(), true, 'Open file retains its per-file preserveQuotedEmpty setting');
 
     // Toggling preserveQuotedEmpty per-file via updateDialect refreshes sheet without triggering a silent reload
@@ -2479,6 +2480,183 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
       ['丄', '🚀 品牌™\n第二行', '北京'],
       ['𠮷田', '© 䶵 "引用"', '上海'],
     ]);
+  });
+
+  await test('Big-Data & Database Ecosystem E2E: RFC 4180 defaults, MySQL, PostgreSQL Auto, Spark, Snowflake, Hive, Excel sep=, Pandas comments, and POSIX EOF', async () => {
+    // 1. Verify global defaults strictly conform to RFC 4180 and openPickerOptions includes .dat/.psv/.txt/.tab/.dsv/.log
+    const { csvHandle: defHandle } = createMockTestHarness();
+    const def = CsvHandle.getDefaultDialect();
+    assert.strictEqual(def.encoding, 'utf-8');
+    assert.strictEqual(def.delimiter, ',');
+    assert.strictEqual(def.quoteChar, '"');
+    assert.strictEqual(def.escapeMode, 'rfc');
+    assert.strictEqual(def.nullToken, '');
+    assert.strictEqual(def.commentChar, '');
+    assert.strictEqual(def.parseSepDirective, false);
+    assert.strictEqual(def.preserveQuotedEmpty, false);
+    assert.strictEqual(def.lineTerminator, '\r\n');
+    assert.strictEqual(def.trailingNewline, false);
+    assert.strictEqual(def.hasBom, false);
+    assert.strictEqual(def.allowNewlinesOnSave, true);
+    assert.strictEqual(CsvHandle.openPickerOptions.excludeAcceptAllOption, false);
+    const acceptedExts = Object.values(CsvHandle.openPickerOptions.types[0].accept).flat();
+    for (const ext of ['.csv', '.tsv', '.tab', '.txt', '.dat', '.psv', '.dsv', '.log']) {
+      assert.ok(acceptedExts.includes(ext), `openPickerOptions must accept ${ext}`);
+    }
+    // Verify legacy boolean coercion on settings.preserveQuotedEmpty and empty quoteChar setting
+    (settings as any).preserveQuotedEmpty = true;
+    assert.strictEqual(settings.preserveQuotedEmpty, 'on');
+    (settings as any).preserveQuotedEmpty = false;
+    assert.strictEqual(settings.preserveQuotedEmpty, 'off');
+    settings.quoteChar = '';
+    assert.strictEqual(settings.quoteChar, '');
+    settings.quoteChar = '"';
+    assert.strictEqual(defHandle.dialect.quoteChar, '"');
+
+    // 2. MySQL E2E: backslash_c + nullToken=\N + preserveQuotedEmpty + unquoted \<LF> across loadCsv, save, and indexLocalCsv
+    const mysqlRaw = 'id,nullable,empty,lit,note\n1,\\N,,"\\N",line1\\\nline2\n2,a,\\N,\\\\N,tab\\there\n';
+    const { csvHandle: mysqlHandle } = createMockTestHarness();
+    settings.escapeMode = 'backslash_c';
+    settings.nullToken = '\\N';
+    settings.preserveQuotedEmpty = 'on';
+    const mysqlFileHandle = createMockFileHandle(mysqlRaw, 'mysql_dump.csv');
+    await mysqlHandle.launchFile(mysqlFileHandle);
+    await waitForReadComplete(mysqlHandle);
+    assert.deepStrictEqual(getSheet().df.data, [
+      ['id', 'nullable', 'empty', 'lit', 'note'],
+      ['1', '', QUOTED_EMPTY_CELL, '\\N', 'line1\nline2'],
+      ['2', 'a', '', '\\N', 'tab\there'],
+    ]);
+    await mysqlHandle.save();
+    assert.strictEqual(
+      mysqlFileHandle.getWrittenContent(),
+      'id,nullable,empty,lit,note\n1,\\N,"",\\\\N,line1\\nline2\n2,a,\\N,\\\\N,tab\\there'
+    );
+    const mysqlIdxMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: await mysqlFileHandle.getFile(), readId: 401, stride: 2, escapeMode: 'backslash_c', nullToken: '\\N', preserveQuotedEmpty: true },
+      (m: any) => mysqlIdxMsgs.push(m)
+    );
+    const mysqlIdxComplete = mysqlIdxMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(mysqlIdxComplete.totalRows, 3);
+
+    // 3. PostgreSQL Auto mode: resolves true on mixed ,,"", false on QUOTE_ALL
+    const pgFile = createMockFileHandle('id,null_col,empty_col\n1,,""\n2,"",ok\n', 'pg_auto.csv');
+    const { csvHandle: pgHandle } = createMockTestHarness();
+    settings.preserveQuotedEmpty = 'auto';
+    await pgHandle.launchFile(pgFile);
+    await waitForReadComplete(pgHandle);
+    assert.strictEqual(pgHandle.dialect.preserveQuotedEmpty, true, 'Auto must detect PostgreSQL ,"",');
+    assert.deepStrictEqual(getSheet().df.data[1], ['1', '', QUOTED_EMPTY_CELL]);
+
+    const quoteAllFile = createMockFileHandle('"id","a","b"\n"1","","x"\n"2","y","z"\n', 'quote_all.csv');
+    const { csvHandle: qaHandle } = createMockTestHarness();
+    settings.preserveQuotedEmpty = 'auto';
+    await qaHandle.launchFile(quoteAllFile);
+    await waitForReadComplete(qaHandle);
+    assert.strictEqual(qaHandle.dialect.preserveQuotedEmpty, false, 'Auto must stay false on QUOTE_ALL files');
+    assert.deepStrictEqual(getSheet().df.data[1], ['1', '', 'x']);
+
+    // 4. Spark (structural backslash preserving Windows paths) & Snowflake (single quotes + classifyCell)
+    const { csvHandle: sparkHandle } = createMockTestHarness();
+    settings.escapeMode = 'backslash';
+    const sparkFile = createMockFileHandle('id,path,quote\n1,"C:\\new_reports\\table.csv","He said \\"Hi\\""\n', 'spark.csv');
+    await sparkHandle.launchFile(sparkFile);
+    await waitForReadComplete(sparkHandle);
+    assert.deepStrictEqual(getSheet().df.data[1], ['1', 'C:\\new_reports\\table.csv', 'He said "Hi"']);
+
+    const { csvHandle: sfHandle } = createMockTestHarness();
+    settings.quoteChar = "'";
+    settings.escapeMode = 'backslash';
+    const sfFile = createMockFileHandle("id,name\n1,'O\\'Brien, Jr.'\n", 'snowflake.csv');
+    await sfHandle.launchFile(sfFile);
+    await waitForReadComplete(sfHandle);
+    assert.deepStrictEqual(getSheet().df.data[1], ['1', "O'Brien, Jr."]);
+    assert.strictEqual(classifyCell("O'Brien", { activeSep: ',', quoteChar: "'", escapeMode: 'rfc', highlightNonCompliant: true }), 'non-compliant');
+    assert.strictEqual(classifyCell('15" Monitor', { activeSep: '\x01', quoteChar: '', escapeMode: 'backslash_c', highlightNonCompliant: true }), '');
+
+    // 5. Hive Ctrl-A (\x01) auto-detection + quoteChar='' + nullToken='\N' + backslash_c
+    const { csvHandle: hiveHandle } = createMockTestHarness();
+    settings.quoteChar = '';
+    settings.escapeMode = 'backslash_c';
+    settings.nullToken = '\\N';
+    const hiveRaw = 'id\x01desc\x01opt\n1\x0115" Monitor\x01\\N\n2\x01line1\\nline2\x01ok\n';
+    const hiveFile = createMockFileHandle(hiveRaw, 'hive_export.dat');
+    await hiveHandle.launchFile(hiveFile);
+    await waitForReadComplete(hiveHandle);
+    assert.strictEqual(hiveHandle.dialect.delimiter, '\x01', 'Hive Ctrl-A delimiter must auto-detect');
+    assert.deepStrictEqual(getSheet().df.data, [
+      ['id', 'desc', 'opt'],
+      ['1', '15" Monitor', ''],
+      ['2', 'line1\nline2', 'ok'],
+    ]);
+
+    // 6. Excel sep=; directive across loadCsv, loadCsvViewOnly, and indexLocalCsv (with BOM)
+    const sepRaw = '\uFEFFsep=;\r\nid;name;city\r\n1;Alice;Paris\r\n2;Bob;Lyon\r\n';
+    const { csvHandle: sepHandle } = createMockTestHarness();
+    settings.parseSepDirective = true;
+    const sepFile = createMockFileHandle(sepRaw, 'excel_sep.csv');
+    await sepHandle.launchFile(sepFile);
+    await waitForReadComplete(sepHandle);
+    assert.strictEqual(sepHandle.dialect.delimiter, ';');
+    assert.deepStrictEqual(getSheet().df.data, [
+      ['id', 'name', 'city'],
+      ['1', 'Alice', 'Paris'],
+      ['2', 'Bob', 'Lyon'],
+    ]);
+
+    const sepIdxMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: await sepFile.getFile(), readId: 402, stride: 2, parseSepDirective: true },
+      (m: any) => sepIdxMsgs.push(m)
+    );
+    const sepIdxReady = sepIdxMsgs.find(m => m.cmd === 'index_ready');
+    const sepIdxComplete = sepIdxMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(sepIdxReady.sep, ';');
+    assert.deepStrictEqual(sepIdxReady.firstBlockRows, [['id', 'name', 'city'], ['1', 'Alice', 'Paris']]);
+    assert.strictEqual(sepIdxComplete.totalRows, 3);
+
+    const sepViewMsgs: any[] = [];
+    await loadCsvViewOnly(
+      { file: await sepFile.getFile(), readId: 403, previewChunks: 1, previewRows: 10, parseSepDirective: true },
+      (m: any) => sepViewMsgs.push(m)
+    );
+    assert.strictEqual(sepViewMsgs[0].sep, ';');
+    assert.deepStrictEqual(sepViewMsgs[0].chunk, [['id', 'name', 'city'], ['1', 'Alice', 'Paris'], ['2', 'Bob', 'Lyon']]);
+
+    // 7. Pandas / Scientific commentChar='#' across loadCsv and indexLocalCsv (including mid-file comment across block boundary)
+    const commentLines = ['# generated metadata', 'id,val', '1,a', '2,b', '# mid-file comment', '3,c', '4,d'];
+    const { csvHandle: cmtHandle } = createMockTestHarness();
+    settings.commentChar = '#';
+    const cmtFile = createMockFileHandle(commentLines.join('\n') + '\n', 'pandas_meta.csv');
+    await cmtHandle.launchFile(cmtFile);
+    await waitForReadComplete(cmtHandle);
+    assert.deepStrictEqual(getSheet().df.data, [['id', 'val'], ['1', 'a'], ['2', 'b'], ['3', 'c'], ['4', 'd']]);
+
+    const cmtIdxMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: await cmtFile.getFile(), readId: 404, stride: 3, commentChar: '#' },
+      (m: any) => cmtIdxMsgs.push(m)
+    );
+    const cmtIdxComplete = cmtIdxMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(cmtIdxComplete.totalRows, 5);
+    const cmtBlock1: any[] = [];
+    await fetchIndexedBlock({ readId: 404, blockIndex: 1 }, (m: any) => cmtBlock1.push(m));
+    assert.deepStrictEqual(cmtBlock1[0].rows, [['3', 'c'], ['4', 'd']]);
+
+    // 8. Linux CLI / dbt: LF + trailingNewline=true saves with trailing \n and reopens cleanly
+    const { csvHandle: posixHandle } = createMockTestHarness();
+    settings.lineTerminator = 'LF';
+    settings.trailingNewline = true;
+    const posixFile = createMockFileHandle('k,v\n1,a\n2,b\n', 'seed.csv');
+    await posixHandle.launchFile(posixFile);
+    await waitForReadComplete(posixHandle);
+    await posixHandle.save();
+    assert.strictEqual(posixFile.getWrittenContent(), 'k,v\n1,a\n2,b\n');
+    const { csvHandle: posixReopen } = createMockTestHarness();
+    await posixReopen.launchFile(posixFile);
+    await waitForReadComplete(posixReopen);
+    assert.deepStrictEqual(getSheet().df.data, [['k', 'v'], ['1', 'a'], ['2', 'b']]);
   });
 
   return { passed, failed };

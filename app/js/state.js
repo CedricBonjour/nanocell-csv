@@ -9,13 +9,23 @@ import {
   THEME_BG1,
   ENCODING_OPTIONS,
   DELIMITER_OPTIONS,
+  QUOTE_CHAR_OPTIONS,
   ESCAPE_MODE_OPTIONS,
+  NULL_TOKEN_OPTIONS,
+  COMMENT_CHAR_OPTIONS,
+  PRESERVE_QUOTED_EMPTY_OPTIONS,
   NUMBER_SORT_OPTIONS,
   EOL_OPTIONS,
   COMMA_REPLACEMENTS,
   BOOLEAN_FORMATS,
   DEFAULT_MACROS,
 } from '../core/catalog.ts';
+import {
+  normalizeDelimiter,
+  normalizeQuoteChar,
+  normalizePreserveQuotedEmptyMode,
+  parseCustomDelimiter,
+} from '../core/Csv.ts';
 
 let activeSheet = null;
 let activeCsvHandle = null;
@@ -25,11 +35,15 @@ export function setSheet(sheet) { activeSheet = sheet; }
 export function getCsvHandle() { return activeCsvHandle; }
 export function setCsvHandle(handle) { activeCsvHandle = handle; }
 export function isPreserveQuotedEmpty() {
-  return Boolean(activeCsvHandle?.getEditableDialect?.()?.preserveQuotedEmpty ?? settings.preserveQuotedEmpty);
+  const fileVal = activeCsvHandle?.getEditableDialect?.()?.preserveQuotedEmpty;
+  if (fileVal !== undefined) return Boolean(fileVal);
+  return normalizePreserveQuotedEmptyMode(settings.preserveQuotedEmpty) === 'on';
 }
 export function getSourceDelimiter() {
-  const raw = activeCsvHandle?.sourceDelimiter ?? settings.delimiter ?? ',';
-  return raw === 'TAB' ? '\t' : raw;
+  const raw = activeCsvHandle?.sourceDelimiter
+    ?? (settings.delimiter === 'CUSTOM' ? parseCustomDelimiter(settings.customDelimiter) : settings.delimiter)
+    ?? ',';
+  return normalizeDelimiter(raw);
 }
 
 /**
@@ -53,9 +67,14 @@ export const dom = {};
  * @property {boolean} highlightNonCompliant
  * @property {string} encoding
  * @property {string} delimiter
+ * @property {string} customDelimiter
+ * @property {string} quoteChar
  * @property {string} escapeMode
- * @property {boolean} preserveQuotedEmpty
+ * @property {string} nullToken
+ * @property {string} preserveQuotedEmpty
+ * @property {string} commentChar
  * @property {string} lineTerminator
+ * @property {boolean} trailingNewline
  * @property {boolean} hasBom
  * @property {boolean} allowNewlinesOnSave
  * @property {number} fixedWidthSize
@@ -63,6 +82,7 @@ export const dom = {};
  * @property {boolean} readOnlyOnOpen
  * @property {boolean} trim
  * @property {boolean} trimUnquoted
+ * @property {boolean} parseSepDirective
  * @property {number} editMaxFileSize
  * @property {number} previewChunks
  * @property {number} previewRows
@@ -86,7 +106,9 @@ function cloneArrayValue(arr) {
   );
 }
 
-function coerceSettingValue(val, defaultVal) {
+function coerceSettingValue(val, def) {
+  if (typeof def.coerce === 'function') return def.coerce(val);
+  const defaultVal = def.defaultValue;
   if (Array.isArray(defaultVal)) {
     if (Array.isArray(val)) return cloneArrayValue(val);
     if (typeof val === 'string' && val.trim()) {
@@ -97,7 +119,7 @@ function coerceSettingValue(val, defaultVal) {
     }
     return cloneArrayValue(defaultVal);
   }
-  if (val === null || val === undefined || val === '') return defaultVal;
+  if (val === null || val === undefined || (val === '' && !def.allowEmpty)) return defaultVal;
   if (typeof defaultVal === 'number') return !isNaN(val) ? Number(val) : defaultVal;
   if (typeof defaultVal === 'boolean') return val === true || val === 'true';
   return val;
@@ -110,12 +132,12 @@ export class Setting {
 
     this.key = def.key;
     this.onChange = def.onChange;
-    this.value = stored !== null ? coerceSettingValue(stored, def.defaultValue) : (Array.isArray(def.defaultValue) ? cloneArrayValue(def.defaultValue) : def.defaultValue);
+    this.value = stored !== null ? coerceSettingValue(stored, def) : (Array.isArray(def.defaultValue) ? cloneArrayValue(def.defaultValue) : def.defaultValue);
 
     Object.defineProperty(settings, this.key, {
       get: () => this.value,
       set: (value) => {
-        this.value = coerceSettingValue(value, def.defaultValue);
+        this.value = coerceSettingValue(value, def);
         try {
           const serialized = Array.isArray(this.value) ? JSON.stringify(this.value) : this.value;
           globalThis.localStorage?.setItem(def.key, serialized);
@@ -220,13 +242,21 @@ Setting.list = [
     if (!activeCsvHandle?._parsedDelimiter) dom.macroPane?.syncWithSheet?.();
     refreshSheetAndFileInfo();
   } },
+  { key: 'customDelimiter', defaultValue: ',', name: 'Custom delimiter (char or \\xHH)', type: 'text', maxLength: 4, placeholder: 'e.g. ; or \\x1F', visibleWhen: () => settings.delimiter === 'CUSTOM', onChange: () => {
+    if (!activeCsvHandle?._parsedDelimiter) dom.macroPane?.syncWithSheet?.();
+    refreshSheetAndFileInfo();
+  } },
+  { key: 'quoteChar', defaultValue: '"', name: 'Default quote character', list: [...QUOTE_CHAR_OPTIONS], coerce: (val) => (val === null || val === undefined ? '"' : normalizeQuoteChar(val)), onChange: refreshSheetAndFileInfo },
   { key: 'escapeMode', defaultValue: 'rfc', name: 'Escape character standard', list: [...ESCAPE_MODE_OPTIONS], onChange: refreshSheetAndFileInfo },
-  { key: 'preserveQuotedEmpty', defaultValue: false, name: 'Preserve quoted empty strings ("")', onChange: () => {
+  { key: 'nullToken', defaultValue: '', name: 'Null value token', list: [...NULL_TOKEN_OPTIONS], allowEmpty: true, onChange: refreshFileInfo },
+  { key: 'preserveQuotedEmpty', defaultValue: 'off', name: 'Preserve quoted empty strings ("")', list: [...PRESERVE_QUOTED_EMPTY_OPTIONS], coerce: (val) => normalizePreserveQuotedEmptyMode(val), onChange: () => {
     dom.macroPane?.syncWithSheet?.();
     refreshSheetAndFileInfo();
   } },
+  { key: 'commentChar', defaultValue: '', name: 'Comment line prefix', list: [...COMMENT_CHAR_OPTIONS], allowEmpty: true, onChange: refreshFileInfo },
   { subhead: 'Save Only' },
   { key: 'lineTerminator', defaultValue: 'CRLF', name: 'Default line ending (EOL)', list: [...EOL_OPTIONS], onChange: refreshFileInfo },
+  { key: 'trailingNewline', defaultValue: false, name: 'Write final newline at end of file (EOF)', onChange: refreshFileInfo },
   { key: 'hasBom', defaultValue: false, name: 'Default Byte Order Mark (BOM)', onChange: refreshFileInfo },
   { key: 'allowNewlinesOnSave', defaultValue: true, name: 'Authorize line returns in values on save', onChange: refreshFileInfo },
   { key: 'fixedWidthSize', defaultValue: 0, name: 'Default minimum column size', min: 0, max: 100, onChange: refreshFileInfo },
@@ -236,6 +266,7 @@ Setting.list = [
   { key: 'readOnlyOnOpen', defaultValue: false, name: 'Open files in read-only mode' },
   { key: 'trim', defaultValue: false, name: 'Remove empty rows and columns on open' },
   { key: 'trimUnquoted', defaultValue: false, name: 'Trim unquoted whitespace on parse' },
+  { key: 'parseSepDirective', defaultValue: false, name: 'Parse Excel sep= delimiter directive (line 1)', onChange: refreshFileInfo },
 
   { title: 'Large Files' },
   { key: 'editMaxFileSize', defaultValue: 10, name: 'Max editable file size (MB)', min: 1, max: Infinity, stepMode: 'pow2' },

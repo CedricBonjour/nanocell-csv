@@ -164,6 +164,32 @@ export function runSeparatorDetectorTests(): { passed: number; failed: number } 
     );
   });
 
+  test('Auto-detects Apache Hive Ctrl-A (\\x01) delimiter without false-positives on :, ~, ^', () => {
+    const hive = 'id\x01name\x01amount\n1\x01Alice\x01100\n2\x01Bob\x01200\n';
+    assert.strictEqual(SeparatorDetector.detect(hive), '\x01');
+    assert.strictEqual(SeparatorDetector.detect(hive, undefined, ''), '\x01');
+
+    // Timestamps with colons and prose with ~ / ^ must NOT trigger colon/tilde/caret auto-detection
+    const timestamps = 'id,ts,note\n1,12:30:45,a~b^c\n2,14:05:10,x~y^z\n';
+    assert.strictEqual(SeparatorDetector.detect(timestamps), ',');
+    const singleColTimestamps = '12:30:45\n14:05:10\n16:20:00\n';
+    assert.strictEqual(SeparatorDetector.detect(singleColTimestamps), ',');
+  });
+
+  test('Respects commentChar preamble lines and single-quote quoteChar in delimiter and EOL detection', () => {
+    const commented = '# Generated: 2026-01-01, host=a,b,c\n# Columns: id;name;val\nid;name;val\n1;Alice;10\n2;Bob;20\n';
+    assert.strictEqual(SeparatorDetector.detect(commented, undefined, '"', '#'), ';');
+    assert.strictEqual(LineTerminatorDetector.detect(commented, '"', ';', '#'), '\n');
+
+    const sqlCommented = '-- note: a,b,c\r\nid|name\r\n1|Alice\r\n2|Bob\r\n';
+    assert.strictEqual(SeparatorDetector.detect(sqlCommented, undefined, '"', '--'), '|');
+    assert.strictEqual(LineTerminatorDetector.detect(sqlCommented, '"', '|', '--'), '\r\n');
+
+    // Snowflake single-quoted fields containing commas do not fool semicolon detector
+    const singleQuoted = "id;desc;qty\n1;'apple, banana, pear';5\n2;'orange, grape, kiwi';8\n";
+    assert.strictEqual(SeparatorDetector.detect(singleQuoted, undefined, "'"), ';');
+  });
+
   return { passed, failed };
 }
 

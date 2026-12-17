@@ -2064,7 +2064,7 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     }
     assert.deepStrictEqual(bsAll, expectedBsTrim, 'Indexed backslash+trimUnquoted blocks must match CsvParser');
 
-    // 4. Tier 1 View-Only sampled preview (loadCsvViewOnly -> parseJumpedPreviewSlice / endsInQuotes):
+    // 4. Tier 1 View-Only sampled preview (loadCsvViewOnly -> parseJumpedPreviewSlice / CsvParser.endedInQuotes):
     // Unpaired 15" in middle jumped chunks AND in the EOF tail chunk must NOT trigger false unbalancedA quote prepending
     const bigLines: string[] = ['item_id\tproduct_name\tprice'];
     for (let i = 1; i <= 4000; i++) {

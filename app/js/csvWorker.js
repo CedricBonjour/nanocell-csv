@@ -90,34 +90,6 @@ function computeExpectedColCount(rows) {
   return bestCols;
 }
 
-function endsInQuotes(text, startInQuotes = false, escapeMode = 'rfc', sep = ',', trimUnquoted = false) {
-  const isBackslashEscape = normalizeEscapeMode(escapeMode) === 'backslash';
-  let inQuotes = startInQuotes;
-  let atFieldStart = !startInQuotes;
-  for (let i = 0, len = text.length; i < len; i++) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (isBackslashEscape && ch === '\\') {
-        i++;
-      } else if (ch === '"') {
-        if (i + 1 < len && text[i + 1] === '"') i++;
-        else inQuotes = false;
-      }
-    } else if (isBackslashEscape && ch === '\\') {
-      atFieldStart = false;
-      i++;
-    } else if (ch === '"' && atFieldStart) {
-      inQuotes = true;
-      atFieldStart = false;
-    } else if (ch === sep || ch === '\n' || ch === '\r') {
-      atFieldStart = true;
-    } else if (atFieldStart && (!trimUnquoted || (ch !== ' ' && ch !== '\t'))) {
-      atFieldStart = false;
-    }
-  }
-  return inQuotes;
-}
-
 function scorePreviewCandidate(rows, expectedCols, isEndOfFile) {
   const evalRows = isEndOfFile
     ? rows.slice(1)
@@ -137,15 +109,15 @@ function scorePreviewCandidate(rows, expectedCols, isEndOfFile) {
 function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, rowsPerChunk) {
   const baseText = trimLeadingPartialLine(text);
   if (!baseText) return [];
-  const parse = (src) => new CsvParser(parserOpts).parseChunk(src, true);
-  const rowsA = parse(baseText);
-  if (!baseText.includes('"')) return rowsA;
+  const runParse = (src) => {
+    const parser = new CsvParser(parserOpts);
+    return { rows: parser.parseChunk(src, true), unbalanced: parser.endedInQuotes };
+  };
+  const resA = runParse(baseText);
+  if (!baseText.includes('"')) return resA.rows;
 
-  const esc = parserOpts.escapeMode ?? 'rfc';
-  const sep = parserOpts.delimiter ?? ',';
-  const trimUnquoted = Boolean(parserOpts.trimUnquotedWhitespace);
-  const scoreA = scorePreviewCandidate(rowsA, expectedCols, isEndOfFile);
-  const unbalancedA = isEndOfFile ? endsInQuotes(baseText, false, esc, sep, trimUnquoted) : false;
+  const scoreA = scorePreviewCandidate(resA.rows, expectedCols, isEndOfFile);
+  const unbalancedA = isEndOfFile ? resA.unbalanced : false;
 
   if (
     !unbalancedA
@@ -153,22 +125,22 @@ function parseJumpedPreviewSlice(text, parserOpts, expectedCols, isEndOfFile, ro
     && scoreA.evalCount >= Math.min(rowsPerChunk, 3)
     && scoreA.matchRatio >= 0.9
   ) {
-    return rowsA;
+    return resA.rows;
   }
 
-  const rowsB = parse('"' + baseText);
-  if (rowsB.length <= 1) return rowsA;
+  const resB = runParse('"' + baseText);
+  if (resB.rows.length <= 1) return resA.rows;
 
-  const scoreB = scorePreviewCandidate(rowsB, expectedCols, isEndOfFile);
-  const unbalancedB = isEndOfFile ? endsInQuotes(baseText, true, esc, sep, trimUnquoted) : false;
+  const scoreB = scorePreviewCandidate(resB.rows, expectedCols, isEndOfFile);
+  const unbalancedB = isEndOfFile ? resB.unbalanced : false;
 
   const preferB =
     (isEndOfFile && unbalancedA && !unbalancedB && scoreB.matchRatio >= scoreA.matchRatio)
     || (scoreB.matchRatio > scoreA.matchRatio + 0.15)
     || (scoreB.matchRatio >= scoreA.matchRatio && scoreB.exactMatches > scoreA.exactMatches * 1.5 && scoreB.exactMatches >= 2);
 
-  if (!preferB) return rowsA;
-  return isEndOfFile ? rowsB.slice(1) : rowsB;
+  if (!preferB) return resA.rows;
+  return isEndOfFile ? resB.rows.slice(1) : resB.rows;
 }
 
 function concatUint8Arrays(chunks, totalBytes) {

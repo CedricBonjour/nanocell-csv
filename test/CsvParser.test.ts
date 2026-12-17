@@ -1131,6 +1131,15 @@ export function runCsvParserTests(): { passed: number; failed: number } {
       const serialized = new CsvSerializer({ delimiter: '\t', escapeMode }).serialize(parsed);
       assert.deepStrictEqual(new CsvParser({ delimiter: '\t', escapeMode }).parse(serialized), parsed);
     }
+
+    // CsvParser.endedInQuotes reflects genuine unclosed field-start quotes, never mid-field inch marks
+    const qCheck = new CsvParser({ delimiter: '\t' });
+    qCheck.parse('A1\t15" MacBook Sleeve\t29.99');
+    assert.strictEqual(qCheck.endedInQuotes, false);
+    qCheck.parse('A1\t"unclosed quoted field');
+    assert.strictEqual(qCheck.endedInQuotes, true);
+    qCheck.parse('A1\t"properly closed"');
+    assert.strictEqual(qCheck.endedInQuotes, false);
   });
 
   return { passed, failed };

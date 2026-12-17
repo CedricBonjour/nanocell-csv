@@ -460,8 +460,16 @@ export interface EncodeResult {
 export interface StreamingTextDecoder {
   readonly encoding: string;
   readonly hasBom: boolean;
+  readonly isConfirmed: boolean;
   decode(bytes: Uint8Array, isFinal: boolean): string;
   decodeSlice(bytes: Uint8Array, isFinal?: boolean): string;
+}
+
+function hasNonAsciiChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) >= 0x80) return true;
+  }
+  return false;
 }
 
 function makeUtf8EncodeResult(
@@ -637,9 +645,10 @@ export class TextCodec {
     const fatalExplicit = Boolean(options?.fatalExplicit);
     let encoding = explicit ? String(options!.encoding).toLowerCase() : 'utf-8';
     let hasBom = false;
-    let bomDetected = false;
+    let confirmed = explicit && !fatalExplicit;
     let initialized = false;
     let decoder: TextDecoder | null = null;
+    let decoderFatal = false;
     let utf8Tail: Uint8Array | null = null;
 
     const ensureInit = (bytes: Uint8Array) => {
@@ -652,21 +661,30 @@ export class TextCodec {
         encoding = EncodingDetector.detect(bytes);
         hasBom = bomEnc !== null;
       }
-      bomDetected = hasBom;
+      if (hasBom || encoding !== 'utf-8') {
+        confirmed = true;
+      }
     };
 
-    const isFatalUtf8 = () => (!explicit || fatalExplicit) && !bomDetected && encoding === 'utf-8';
+    const isFatalUtf8 = () => (!explicit || fatalExplicit) && !confirmed && encoding === 'utf-8';
 
     return {
       get encoding() { return encoding; },
       get hasBom() { return hasBom; },
+      get isConfirmed() { return confirmed; },
       decode(bytes: Uint8Array, isFinal: boolean): string {
         if (bytes.length === 0 && !initialized) return '';
         ensureInit(bytes);
-        decoder ||= new TextDecoder(encoding, { fatal: isFatalUtf8() });
+        if (!decoder) {
+          decoderFatal = isFatalUtf8();
+          decoder = new TextDecoder(encoding, { fatal: decoderFatal });
+        }
         try {
           const text = decoder.decode(bytes, { stream: !isFinal });
-          utf8Tail = (isFatalUtf8() && !isFinal)
+          if (!confirmed && hasNonAsciiChar(text)) {
+            confirmed = true;
+          }
+          utf8Tail = (decoderFatal && !isFinal)
             ? EncodingDetector.getIncompleteUtf8Tail(bytes)
             : null;
           return text;
@@ -680,6 +698,8 @@ export class TextCodec {
           }
           hasBom = false;
           encoding = EncodingDetector.detectFallback(fullBytes);
+          confirmed = true;
+          decoderFatal = false;
           decoder = new TextDecoder(encoding, { fatal: false });
           return decoder.decode(fullBytes, { stream: !isFinal });
         }
@@ -688,11 +708,16 @@ export class TextCodec {
         if (bytes.length === 0) return '';
         ensureInit(bytes);
         try {
-          return new TextDecoder(encoding, { fatal: isFatalUtf8() }).decode(bytes, { stream: !isFinal });
+          const text = new TextDecoder(encoding, { fatal: isFatalUtf8() }).decode(bytes, { stream: !isFinal });
+          if (!confirmed && hasNonAsciiChar(text)) {
+            confirmed = true;
+          }
+          return text;
         } catch {
           hasBom = false;
           encoding = EncodingDetector.detectFallback(bytes);
-          return new TextDecoder(encoding, { fatal: false }).decode(bytes);
+          confirmed = true;
+          return new TextDecoder(encoding, { fatal: false }).decode(bytes, { stream: !isFinal });
         }
       },
     };

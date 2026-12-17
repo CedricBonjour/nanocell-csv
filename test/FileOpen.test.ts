@@ -2093,6 +2093,274 @@ export async function runFileOpenTests(): Promise<{ passed: number; failed: numb
     );
   });
 
+  await test('Late non-UTF-8 detection (Issue #12): Remote O(1) Range Preview & Local View-Only auto-switch to Windows-1252 after pure ASCII prefix while respecting explicit UTF-8 override', async () => {
+    // 1. Remote O(1) Range Preview (~220 KB): first >105 KB (2,600 rows) is pure ASCII, rest is Windows-1252
+    const header = 'id,city,name,amount\n';
+    const asciiRow = '1001,Boston,John Smith,100.00\n'; // 30 bytes -> 3,600 rows = 108 KB pure ASCII
+    const winRow = '2501,Montréal,François Müller,150.00 €\n';
+    const remoteText = header + asciiRow.repeat(3600) + winRow.repeat(3600);
+    const remoteEncoded = TextCodec.encode(remoteText, 'windows-1252', false);
+    assert.strictEqual(remoteEncoded.fallbackUsed, false);
+    const remoteBytes = remoteEncoded.bytes;
+    // Verify initial 64 KB window is 100% pure ASCII
+    for (let i = 0; i < 65536; i++) {
+      assert.ok(remoteBytes[i] < 0x80, `Expected pure ASCII in first 64 KB (byte ${i} = ${remoteBytes[i]})`);
+    }
+
+    const mockFetch = async (_url: string, init: any = {}) => {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'HEAD') {
+        return {
+          ok: true,
+          status: 200,
+          url: 'https://example.test/late-win1252.csv',
+          headers: new Headers({
+            'content-length': String(remoteBytes.byteLength),
+            'accept-ranges': 'bytes',
+            'content-encoding': 'identity',
+            'content-type': 'text/csv',
+          }),
+        };
+      }
+      const m = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.Range || init.headers?.range || '');
+      if (!m) throw new Error('Expected Range header');
+      const start = Number(m[1]);
+      const end = Math.min(remoteBytes.byteLength - 1, Number(m[2]));
+      const slice = remoteBytes.slice(start, end + 1);
+      return {
+        ok: true,
+        status: 206,
+        url: 'https://example.test/late-win1252.csv',
+        headers: new Headers({
+          'content-range': `bytes ${start}-${end}/${remoteBytes.byteLength}`,
+          'content-encoding': 'identity',
+          'content-type': 'text/csv',
+        }),
+        async arrayBuffer() {
+          return slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
+        },
+      };
+    };
+
+    const remoteChunks: any[] = [];
+    await loadRemoteCsv(
+      {
+        url: 'https://example.test/late-win1252.csv',
+        readId: 340,
+        editMaxFileSize: 0.05,
+        previewChunks: 4,
+        previewRows: 5,
+      },
+      (m: any) => { if (m.cmd === 'chunk_loaded') remoteChunks.push(m); },
+      mockFetch as any
+    );
+
+    assert.strictEqual(remoteChunks.length, 4, 'Remote preview should emit all 4 chunks');
+    assert.deepStrictEqual(remoteChunks[0].chunk[0], ['id', 'city', 'name', 'amount']);
+    assert.deepStrictEqual(remoteChunks[0].chunk[1], ['1001', 'Boston', 'John Smith', '100.00']);
+    for (const msg of remoteChunks) {
+      for (const row of msg.chunk) {
+        for (const cell of row) {
+          assert.ok(!cell.includes('\uFFFD'), `Remote chunk ${msg.chunkId} must not contain mojibake: ${cell}`);
+        }
+      }
+    }
+    const remoteLast = remoteChunks[remoteChunks.length - 1];
+    assert.strictEqual(remoteLast.encoding, 'windows-1252', 'Remote preview must update encoding to windows-1252');
+    assert.strictEqual(remoteLast.hasBom, false);
+    assert.deepStrictEqual(
+      remoteLast.chunk[remoteLast.chunk.length - 1],
+      ['2501', 'Montréal', 'François Müller', '150.00 €']
+    );
+
+    // Explicit encodingOverride='utf-8' must remain locked to utf-8 (no auto-fallback)
+    const overrideChunks: any[] = [];
+    await loadRemoteCsv(
+      {
+        url: 'https://example.test/late-win1252.csv',
+        readId: 341,
+        editMaxFileSize: 0.05,
+        previewChunks: 4,
+        previewRows: 5,
+        encodingOverride: 'utf-8',
+      },
+      (m: any) => { if (m.cmd === 'chunk_loaded') overrideChunks.push(m); },
+      mockFetch as any
+    );
+    assert.strictEqual(overrideChunks.length, 4);
+    for (const msg of overrideChunks) {
+      assert.strictEqual(msg.encoding, 'utf-8', 'Explicit encodingOverride=utf-8 must not auto-fallback');
+    }
+
+    // 2. Local View-Only Preview (>500 KB pure ASCII prefix spanning entire Chunk 1, then Windows-1252)
+    const localAsciiPrefix = TextCodec.encode(header + asciiRow.repeat(20000), 'windows-1252', false).bytes; // ~600 KB
+    const localWinSuffix = TextCodec.encode(winRow.repeat(16000), 'windows-1252', false).bytes; // ~624 KB
+    const localCombined = new Uint8Array(localAsciiPrefix.byteLength + localWinSuffix.byteLength);
+    localCombined.set(localAsciiPrefix, 0);
+    localCombined.set(localWinSuffix, localAsciiPrefix.byteLength);
+    const localBlob = new Blob([localCombined as BlobPart], { type: 'text/csv' }) as any;
+    localBlob.name = 'late-viewonly.csv';
+    localBlob.lastModified = Date.now();
+
+    const viewChunks: any[] = [];
+    await loadCsvViewOnly(
+      { file: localBlob, readId: 342, previewChunks: 4, previewRows: 5 },
+      (m: any) => { if (m.cmd === 'chunk_loaded') viewChunks.push(m); }
+    );
+    assert.strictEqual(viewChunks.length, 4);
+    for (const msg of viewChunks) {
+      for (const row of msg.chunk) {
+        for (const cell of row) {
+          assert.ok(!cell.includes('\uFFFD'), `View-only chunk ${msg.chunkId} must not contain mojibake: ${cell}`);
+        }
+      }
+    }
+    const viewLast = viewChunks[viewChunks.length - 1];
+    assert.strictEqual(viewLast.encoding, 'windows-1252', 'View-only preview must update encoding to windows-1252');
+    assert.deepStrictEqual(
+      viewLast.chunk[viewLast.chunk.length - 1],
+      ['2501', 'Montréal', 'François Müller', '150.00 €']
+    );
+  });
+
+  await test('Late non-UTF-8 detection (Issue #12): Load Full File (indexLocalCsv + fetchIndexedBlock + CsvHandle) detects Windows-1252, Shift_JIS (0x5C trail), and slice-boundary 0xC3 after >2 MB ASCII prefix', async () => {
+    const SLICE_BYTES = 2 * 1024 * 1024;
+    const encUtf8 = new TextEncoder();
+
+    // 1. Windows-1252 past 2 MB INDEX_SLICE_BYTES boundary — full CsvHandle.readIndexed end-to-end
+    const header = 'id,city,name,amount\n';
+    const asciiRow = '1001,Boston,John Smith,100.00\n'; // 30 bytes
+    const asciiCount = Math.ceil((SLICE_BYTES + 4096) / asciiRow.length); // > 2 MB pure ASCII
+    const winTailRows = [
+      '90001,Montréal,François Müller,150.00 €',
+      '90002,Genève,Chloé Noël,249.50 €',
+      '90003,Zürich,Jürgen Weiß,99.00 €',
+    ];
+    const asciiPrefixBytes = encUtf8.encode(header + asciiRow.repeat(asciiCount));
+    assert.ok(asciiPrefixBytes.byteLength > SLICE_BYTES, 'ASCII prefix must exceed 2 MB INDEX_SLICE_BYTES');
+    const winTailBytes = TextCodec.encode(winTailRows.join('\n') + '\n', 'windows-1252', false).bytes;
+    const fullWinBytes = new Uint8Array(asciiPrefixBytes.byteLength + winTailBytes.byteLength);
+    fullWinBytes.set(asciiPrefixBytes, 0);
+    fullWinBytes.set(winTailBytes, asciiPrefixBytes.byteLength);
+
+    const winBlob = new Blob([fullWinBytes as BlobPart], { type: 'text/csv' }) as any;
+    winBlob.name = 'large-late-win1252.csv';
+    winBlob.lastModified = Date.now();
+
+    const { csvHandle } = createMockTestHarness();
+    csvHandle.readIndexed(winBlob);
+    await waitForReadComplete(csvHandle);
+
+    assert.strictEqual(csvHandle.dialect.encoding, 'windows-1252', 'CsvHandle must sync late-detected windows-1252 encoding');
+    assert.strictEqual(csvHandle.dialect.hasBom, false);
+    const totalExpectedRows = 1 + asciiCount + winTailRows.length;
+    const lastBlockIndex = Math.floor((totalExpectedRows - 1) / 64);
+    const tailBlockMsgs: any[] = [];
+    await fetchIndexedBlock({ readId: csvHandle.readId, blockIndex: lastBlockIndex }, (m: any) => tailBlockMsgs.push(m));
+    const tailLoaded = tailBlockMsgs.find(m => m.cmd === 'block_loaded');
+    assert.ok(tailLoaded, 'Final indexed block must load');
+    assert.strictEqual(tailLoaded.encoding, 'windows-1252');
+    for (const row of tailLoaded.rows) {
+      for (const cell of row) {
+        assert.ok(!cell.includes('\uFFFD'), `Indexed block must not contain mojibake: ${cell}`);
+      }
+    }
+    assert.deepStrictEqual(tailLoaded.rows.slice(-3), [
+      ['90001', 'Montréal', 'François Müller', '150.00 €'],
+      ['90002', 'Genève', 'Chloé Noël', '249.50 €'],
+      ['90003', 'Zürich', 'Jürgen Weiß', '99.00 €'],
+    ]);
+
+    // 2. Shift_JIS with '表' (0x95 0x5C trail backslash before '"') under escapeMode='backslash' appearing AFTER 2 MB pure ASCII
+    const sjisTailCsv = [
+      '"表","1行目\n2行目",東京',
+      '"能","C:\\\\Temp",大阪',
+      '"表","終端\\"引用",札幌',
+    ].join('\r\n') + '\r\n';
+    const sjisTailEncoded = TextCodec.encode(sjisTailCsv, 'shift_jis', false);
+    assert.strictEqual(sjisTailEncoded.fallbackUsed, false);
+    const sjisAsciiHeader = 'name,desc,city\r\n';
+    const sjisAsciiRow = 'alpha,plain,Boston\r\n'; // 20 bytes
+    const sjisAsciiCount = Math.ceil((SLICE_BYTES + 2048) / sjisAsciiRow.length);
+    const sjisPrefixBytes = encUtf8.encode(sjisAsciiHeader + sjisAsciiRow.repeat(sjisAsciiCount));
+    const fullSjisBytes = new Uint8Array(sjisPrefixBytes.byteLength + sjisTailEncoded.bytes.byteLength);
+    fullSjisBytes.set(sjisPrefixBytes, 0);
+    fullSjisBytes.set(sjisTailEncoded.bytes, sjisPrefixBytes.byteLength);
+
+    const sjisBlob = new Blob([fullSjisBytes as BlobPart], { type: 'text/csv' }) as any;
+    sjisBlob.name = 'large-late-sjis.csv';
+    sjisBlob.lastModified = Date.now();
+
+    const sjisMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: sjisBlob, readId: 350, stride: 64, escapeMode: 'backslash' },
+      (m: any) => sjisMsgs.push(m)
+    );
+    const sjisComplete = sjisMsgs.find(m => m.cmd === 'index_complete');
+    assert.ok(sjisComplete, 'Shift_JIS index_complete must fire');
+    assert.strictEqual(sjisComplete.encoding, 'shift_jis', 'Indexer must flip to shift_jis before scanning Slice 1');
+    const sjisExpectedTotalRows = 1 + sjisAsciiCount + 3;
+    assert.strictEqual(sjisComplete.totalRows, sjisExpectedTotalRows, 'Shift_JIS 0x5C trail byte must not corrupt row checkpoints');
+
+    const sjisLastBlockIdx = sjisComplete.indexedBlocks - 1;
+    const sjisBlockMsgs: any[] = [];
+    await fetchIndexedBlock({ readId: 350, blockIndex: sjisLastBlockIdx }, (m: any) => sjisBlockMsgs.push(m));
+    const sjisBlock = sjisBlockMsgs.find(m => m.cmd === 'block_loaded');
+    assert.ok(sjisBlock);
+    assert.deepStrictEqual(sjisBlock.rows.slice(-3), [
+      ['表', '1行目\n2行目', '東京'],
+      ['能', 'C:\\Temp', '大阪'],
+      ['表', '終端"引用', '札幌'],
+    ]);
+
+    // 3. Slice-boundary 0xC3 at exact last byte of Slice 0 (SLICE_BYTES - 1):
+    //    (a) followed by 0x20 on Slice 1 -> Windows-1252 'Ã '
+    //    (b) followed by 0xA9 on Slice 1 -> UTF-8 'é'
+    const makeBoundaryFile = (nextByte: number) => {
+      const hdr = 'k,v\n'; // 4 bytes
+      const padLine = 'a,0123456789abcdef\n'; // 19 bytes
+      const prefixTarget = SLICE_BYTES - 3; // leave room for 'x,' + 0xC3 ending at SLICE_BYTES - 1
+      const reps = Math.floor((prefixTarget - hdr.length) / padLine.length);
+      const baseStr = hdr + padLine.repeat(reps);
+      const gap = prefixTarget - baseStr.length;
+      const fillerRow = gap > 0 ? ('z'.repeat(Math.max(0, gap - 1)) + '\n') : '';
+      const preSlice = encUtf8.encode(baseStr + fillerRow + 'x,');
+      assert.strictEqual(preSlice.byteLength, SLICE_BYTES - 1, '0xC3 must sit at exact byte SLICE_BYTES - 1');
+      const tail = new Uint8Array([0xc3, nextByte, ...encUtf8.encode('end\n')]);
+      const combined = new Uint8Array(preSlice.byteLength + tail.byteLength);
+      combined.set(preSlice, 0);
+      combined.set(tail, preSlice.byteLength);
+      const blob = new Blob([combined as BlobPart], { type: 'text/csv' }) as any;
+      blob.name = `boundary-${nextByte.toString(16)}.csv`;
+      blob.lastModified = Date.now();
+      return blob;
+    };
+
+    // (a) 0xC3 | 0x20 -> Windows-1252 'Ã end'
+    const winBoundaryMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: makeBoundaryFile(0x20), readId: 351, stride: 64 },
+      (m: any) => winBoundaryMsgs.push(m)
+    );
+    const winBoundaryComplete = winBoundaryMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(winBoundaryComplete?.encoding, 'windows-1252', '0xC3|0x20 across slice boundary must resolve to windows-1252');
+    const winBoundaryBlock: any[] = [];
+    await fetchIndexedBlock({ readId: 351, blockIndex: winBoundaryComplete.indexedBlocks - 1 }, (m: any) => winBoundaryBlock.push(m));
+    assert.deepStrictEqual(winBoundaryBlock[0].rows[winBoundaryBlock[0].rows.length - 1], ['x', 'Ã end']);
+
+    // (b) 0xC3 | 0xA9 -> UTF-8 'éend'
+    const utf8BoundaryMsgs: any[] = [];
+    await indexLocalCsv(
+      { file: makeBoundaryFile(0xa9), readId: 352, stride: 64 },
+      (m: any) => utf8BoundaryMsgs.push(m)
+    );
+    const utf8BoundaryComplete = utf8BoundaryMsgs.find(m => m.cmd === 'index_complete');
+    assert.strictEqual(utf8BoundaryComplete?.encoding, 'utf-8', '0xC3|0xA9 across slice boundary must stay utf-8');
+    const utf8BoundaryBlock: any[] = [];
+    await fetchIndexedBlock({ readId: 352, blockIndex: utf8BoundaryComplete.indexedBlocks - 1 }, (m: any) => utf8BoundaryBlock.push(m));
+    assert.deepStrictEqual(utf8BoundaryBlock[0].rows[utf8BoundaryBlock[0].rows.length - 1], ['x', 'éend']);
+  });
+
   return { passed, failed };
 }
 

@@ -994,6 +994,68 @@ export function runCsvParserTests(): { passed: number; failed: number } {
     assert.strictEqual(out, 'a,Ã b\n');
   });
 
+  test('TextCodec.createDecoder: isConfirmed distinguishes tentative ASCII-only UTF-8 from confirmed UTF-8, BOM, fallback, and explicit overrides', () => {
+    const enc = new TextEncoder();
+
+    // 1. Pure ASCII remains tentative (isConfirmed === false) across decode and decodeSlice
+    const asciiStream = TextCodec.createDecoder();
+    assert.strictEqual(asciiStream.isConfirmed, false);
+    assert.strictEqual(asciiStream.decode(enc.encode('city,name\nBoston,John\n'), false), 'city,name\nBoston,John\n');
+    assert.strictEqual(asciiStream.encoding, 'utf-8');
+    assert.strictEqual(asciiStream.isConfirmed, false);
+
+    const asciiSlice = TextCodec.createDecoder();
+    assert.strictEqual(asciiSlice.decodeSlice(enc.encode('city,name\nBoston,John\n'), false), 'city,name\nBoston,John\n');
+    assert.strictEqual(asciiSlice.encoding, 'utf-8');
+    assert.strictEqual(asciiSlice.isConfirmed, false);
+
+    // 2. Decoding valid multi-byte UTF-8 confirms utf-8 and locks subsequent decodeSlice against stray corrupt bytes
+    const utf8Slice = TextCodec.createDecoder();
+    assert.strictEqual(utf8Slice.decodeSlice(enc.encode('city\ncafé\n'), false), 'city\ncafé\n');
+    assert.strictEqual(utf8Slice.encoding, 'utf-8');
+    assert.strictEqual(utf8Slice.isConfirmed, true);
+    const corrupt = new Uint8Array([0x31, 0x2c, 0xff, 0x0a]);
+    assert.strictEqual(utf8Slice.decodeSlice(corrupt, true), '1,\uFFFD\n');
+    assert.strictEqual(utf8Slice.encoding, 'utf-8');
+
+    // 3. UTF-8 BOM confirms utf-8 immediately even when payload is pure ASCII
+    const bomDec = TextCodec.createDecoder();
+    const bomAscii = new Uint8Array([0xef, 0xbb, 0xbf, ...enc.encode('a,b\n1,2\n')]);
+    bomDec.decodeSlice(bomAscii, true);
+    assert.strictEqual(bomDec.encoding, 'utf-8');
+    assert.strictEqual(bomDec.hasBom, true);
+    assert.strictEqual(bomDec.isConfirmed, true);
+
+    // 4. Incomplete trailing UTF-8 lead byte (0xC3) keeps isConfirmed=false until next chunk resolves
+    const splitUtf8 = TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    assert.strictEqual(splitUtf8.isConfirmed, false);
+    assert.strictEqual(splitUtf8.decode(new Uint8Array([0x61, 0x2c, 0xc3]), false), 'a,');
+    assert.strictEqual(splitUtf8.isConfirmed, false);
+    assert.strictEqual(splitUtf8.decode(new Uint8Array([0xa9, 0x0a]), true), 'é\n');
+    assert.strictEqual(splitUtf8.encoding, 'utf-8');
+    assert.strictEqual(splitUtf8.isConfirmed, true);
+
+    const splitWin = TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    assert.strictEqual(splitWin.decode(new Uint8Array([0x61, 0x2c, 0xc3]), false), 'a,');
+    assert.strictEqual(splitWin.isConfirmed, false);
+    assert.strictEqual(splitWin.decode(new Uint8Array([0x20, 0x62, 0x0a]), true), 'Ã b\n');
+    assert.strictEqual(splitWin.encoding, 'windows-1252');
+    assert.strictEqual(splitWin.isConfirmed, true);
+
+    // 5. Explicit encoding override starts confirmed (no auto-fallback), while fatalExplicit=true starts tentative
+    const winBytes = TextCodec.encode('Montréal,150.00 €\n', 'windows-1252', false).bytes;
+    const explicitUtf8 = TextCodec.createDecoder({ encoding: 'utf-8' });
+    assert.strictEqual(explicitUtf8.isConfirmed, true);
+    assert.ok(explicitUtf8.decodeSlice(winBytes, true).includes('\uFFFD'));
+    assert.strictEqual(explicitUtf8.encoding, 'utf-8');
+
+    const tentativeUtf8 = TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    assert.strictEqual(tentativeUtf8.isConfirmed, false);
+    assert.strictEqual(tentativeUtf8.decodeSlice(winBytes, true), 'Montréal,150.00 €\n');
+    assert.strictEqual(tentativeUtf8.encoding, 'windows-1252');
+    assert.strictEqual(tentativeUtf8.isConfirmed, true);
+  });
+
   // =========================================================================
   // 18. Unquoted Mid-Field Quotes (RFC 4180 Field-Start Quoting)
   // =========================================================================

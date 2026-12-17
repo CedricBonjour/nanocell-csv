@@ -1004,9 +1004,22 @@ export class CsvHandle {
     });
   }
 
+  _syncDetectedEncoding(encoding, hasBom) {
+    if (!encoding || !this.dialect) return;
+    const normalized = String(encoding).toLowerCase();
+    const nextBom = hasBom !== undefined ? Boolean(hasBom) : this.dialect.hasBom;
+    if (normalized === this.dialect.encoding && nextBom === this.dialect.hasBom) return;
+    this._applyDialect({
+      ...this.dialect,
+      encoding: normalized,
+      hasBom: nextBom,
+    }, this._dialectModified);
+  }
+
   onIndexProgress(data) {
     if (data.readId !== undefined && data.readId !== this.readId) return;
     if (!this._indexedDf) return;
+    this._syncDetectedEncoding(data.encoding, data.hasBom);
     this._indexedDf.updateIndexProgress({
       totalRows: data.totalRows,
       colCount: data.colCount,
@@ -1023,6 +1036,7 @@ export class CsvHandle {
     if (data.readId !== undefined && data.readId !== this.readId) return;
     this.isReadComplete = true;
     this._readProgressText = null;
+    this._syncDetectedEncoding(data.encoding, data.hasBom);
     if (this._indexedDf) {
       this._indexedDf.updateIndexProgress({
         totalRows: data.totalRows,
@@ -1054,6 +1068,7 @@ export class CsvHandle {
   onBlockLoaded(data) {
     if (data.readId !== undefined && data.readId !== this.readId) return;
     if (!this._indexedDf) return;
+    this._syncDetectedEncoding(data.encoding, data.hasBom);
     this._indexedDf.setBlock(data.blockIndex, data.rows || []);
     getSheet()?.refresh?.();
     if (dom.cellDialog?.isOpen) dom.cellDialog.syncFromSheet?.();

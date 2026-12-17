@@ -676,16 +676,23 @@ async function runSampledPreview(opts) {
   const rowsPerChunk = Math.max(1, Math.floor(Number(previewRows) || 100));
   const explicitSep = delimiterOverride ? normalizeDelimiter(delimiterOverride) : null;
   const decoder = TextCodec.createDecoder({ encoding: encodingOverride });
+  let encoding = decoder.encoding;
+  let encodingConfirmed = decoder.isConfirmed;
   let sep = explicitSep ?? ',';
   let eol = null;
   let expectedCols = 1;
   let totalRowsEmitted = 0;
 
   const parse = (isFirst) => (bytes, s, e) => {
-    const sliceDecoder = (!isFirst && concurrency > 1)
-      ? TextCodec.createDecoder({ encoding: decoder.encoding })
-      : decoder;
-    return decodeSampleSlice(bytes, s, e, fileSize, sliceDecoder, isFirst ? explicitSep : sep, expectedCols, rowsPerChunk, data);
+    const sliceDecoder = isFirst
+      ? decoder
+      : TextCodec.createDecoder({ encoding, fatalExplicit: !encodingConfirmed });
+    const parsed = decodeSampleSlice(bytes, s, e, fileSize, sliceDecoder, isFirst ? explicitSep : sep, expectedCols, rowsPerChunk, data);
+    if (isFirst || (!encodingConfirmed && sliceDecoder.isConfirmed)) {
+      encoding = sliceDecoder.encoding;
+      encodingConfirmed = sliceDecoder.isConfirmed;
+    }
+    return parsed;
   };
 
   const emitChunk = (chunkId, rows) => {
@@ -695,14 +702,14 @@ async function runSampledPreview(opts) {
     postFn({
       cmd: 'chunk_loaded', readId, status: chunkId / totalChunks, chunk: rows, chunkId,
       isFirstChunk: isFirst, isComplete: chunkId === totalChunks, viewOnly: true,
-      sep, encoding: decoder.encoding, hasBom: decoder.hasBom, eol,
+      sep, encoding, hasBom: encoding === 'utf-8' ? decoder.hasBom : false, eol,
       rowCount: trackRowCount ? totalRowsEmitted : 0,
       sampledChunks: chunkId, totalChunks, dividerCount: isFirst ? 0 : 1,
       ...(buildExtra ? buildExtra() : null),
     });
   };
 
-  const first = await readWindow(1, totalChunks, rowsPerChunk, decoder.encoding, parse(true));
+  const first = await readWindow(1, totalChunks, rowsPerChunk, encoding, parse(true));
   if (!first || first.stop || runToken !== activeRunToken) return first?.result ?? { handled: true };
 
   ({ sep, eol } = first.parsed);
@@ -721,7 +728,7 @@ async function runSampledPreview(opts) {
     while (pendingQueue.length > 0 && runToken === activeRunToken && !failedErr) {
       const iter = pendingQueue.shift();
       try {
-        const res = await readWindow(iter, totalChunks, rowsPerChunk, decoder.encoding, parse(false));
+        const res = await readWindow(iter, totalChunks, rowsPerChunk, encoding, parse(false));
         if (!res || res.stop || runToken !== activeRunToken || failedErr) return;
         completed.set(iter, trimSampleChunk(res.parsed.matrix, iter, totalChunks, rowsPerChunk, headerColCount));
         while (completed.has(nextToEmit) && runToken === activeRunToken) {
@@ -1419,8 +1426,16 @@ async function loadRemoteCsv(data, postFn = postWorkerMessage, fetchFn = globalT
 }
 
 function parseIndexedRangeBytes(bytes, session) {
-  const dec = TextCodec.createDecoder({ encoding: session.encoding });
+  const dec = TextCodec.createDecoder({
+    encoding: session.encoding,
+    fatalExplicit: !session.encodingConfirmed,
+  });
   const text = dec.decodeSlice(bytes, true);
+  if (!session.encodingConfirmed && dec.isConfirmed) {
+    session.encoding = dec.encoding;
+    session.hasBom = dec.encoding === 'utf-8' ? session.hasBom : false;
+    session.encodingConfirmed = true;
+  }
   if (!text) return [];
   return new CsvParser(buildParserOpts(session.sep, session.encoding, session)).parseChunk(text, true);
 }
@@ -1455,8 +1470,9 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   const sampleDecoder = TextCodec.createDecoder({ encoding: encodingOverride });
   const sampleLen = Math.min(firstBytes.byteLength, 65536);
   const sampleText = sampleDecoder.decodeSlice(firstBytes.subarray(0, sampleLen), firstEnd >= fileSize && sampleLen >= firstBytes.byteLength);
-  const encoding = sampleDecoder.encoding;
-  const hasBom = sampleDecoder.hasBom;
+  let encoding = sampleDecoder.encoding;
+  let hasBom = sampleDecoder.hasBom;
+  const encodingConfirmed = sampleDecoder.isConfirmed;
   sep = hasExplicitDelimiter ? normalizeDelimiter(delimiterOverride) : SeparatorDetector.detect(sampleText);
   const eol = LineTerminatorDetector.detect(sampleText, '"', sep);
   const bomBytes = hasBom
@@ -1465,8 +1481,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
 
   const isUtf16 = encoding === 'utf-16le' || encoding === 'utf-16be';
   const isLE = encoding === 'utf-16le';
-  const isShiftJis = encoding === 'shift_jis';
-  const isGb18030 = encoding === 'gb18030';
+  let isShiftJis = encoding === 'shift_jis';
+  let isGb18030 = encoding === 'gb18030';
   const unitSize = isUtf16 ? 2 : 1;
   const quoteCode = 0x22;
   const backslashCode = 0x5C;
@@ -1497,6 +1513,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     sep,
     encoding,
     hasBom,
+    encodingConfirmed,
     eol,
     bomBytes,
     trimUnquoted: Boolean(trimUnquoted),
@@ -1672,6 +1689,46 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
   let offset = 0;
   let readyEmitted = false;
   let lastProgressAt = Date.now();
+  let probeDecoder = null;
+  let hasPendingProbe = false;
+
+  const syncSessionEncoding = () => {
+    if (encoding === session.encoding && hasBom === session.hasBom) return;
+    encoding = session.encoding;
+    hasBom = session.hasBom;
+    isShiftJis = encoding === 'shift_jis';
+    isGb18030 = encoding === 'gb18030';
+  };
+
+  const probeSliceEncoding = (bytes, isEof) => {
+    if (session.encodingConfirmed) return;
+    let startIdx = -1;
+    if (hasPendingProbe) {
+      startIdx = 0;
+    } else {
+      for (let i = 0; i < bytes.byteLength; i++) {
+        if (bytes[i] >= 0x80) {
+          startIdx = i;
+          break;
+        }
+      }
+    }
+    if (startIdx < 0) return;
+
+    probeDecoder ||= TextCodec.createDecoder({ encoding: 'utf-8', fatalExplicit: true });
+    const probeEnd = Math.min(bytes.byteLength, startIdx + 16384);
+    const probeIsFinal = isEof && probeEnd >= bytes.byteLength;
+    probeDecoder.decode(bytes.subarray(startIdx, probeEnd), probeIsFinal);
+    if (probeDecoder.isConfirmed) {
+      session.encoding = probeDecoder.encoding;
+      session.hasBom = probeDecoder.encoding === 'utf-8' ? session.hasBom : false;
+      session.encodingConfirmed = true;
+      probeDecoder = null;
+      hasPendingProbe = false;
+    } else {
+      hasPendingProbe = true;
+    }
+  };
 
   while (offset < fileSize && runToken === activeRunToken) {
     const sliceStart = offset;
@@ -1686,8 +1743,11 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
       offset = nextEnd;
     }
 
-    scanSlice(bytes, sliceStart);
     const isEof = offset >= fileSize;
+    probeSliceEncoding(bytes, isEof);
+    syncSessionEncoding();
+
+    scanSlice(bytes, sliceStart);
 
     if (isEof) {
       if (mbState !== 0) {
@@ -1713,6 +1773,7 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         : await readSliceBytes(file.slice(checkpoints[0], block0End));
       if (runToken !== activeRunToken) return;
       let firstBlockRows = parseIndexedRangeBytes(block0Bytes, session);
+      syncSessionEncoding();
       if (firstBlockRows.length === 0) firstBlockRows = [['']];
       for (let r = 0; r < firstBlockRows.length; r++) {
         if (firstBlockRows[r].length > maxCols) maxCols = firstBlockRows[r].length;
@@ -1722,8 +1783,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
         cmd: 'index_ready',
         readId,
         sep,
-        encoding,
-        hasBom,
+        encoding: session.encoding,
+        hasBom: session.hasBom,
         eol,
         stride,
         firstBlockRows,
@@ -1745,6 +1806,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
           colCount: maxCols,
           indexedBlocks: Math.max(1, cpCount - 1),
           status: Math.min(0.99, offset / fileSize),
+          encoding: session.encoding,
+          hasBom: session.hasBom,
         });
       }
     }
@@ -1759,8 +1822,8 @@ async function indexLocalCsv(data, postFn = postWorkerMessage) {
     colCount: maxCols,
     indexedBlocks: cpCount,
     sep,
-    encoding,
-    hasBom,
+    encoding: session.encoding,
+    hasBom: session.hasBom,
     eol,
   });
 }
@@ -1787,6 +1850,8 @@ async function fetchIndexedBlock(data, postFn = postWorkerMessage) {
     blockIndex,
     startRow: blockIndex * session.stride,
     rows,
+    encoding: session.encoding,
+    hasBom: session.hasBom,
   });
 }
 

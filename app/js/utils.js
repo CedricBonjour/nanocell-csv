@@ -110,8 +110,8 @@ export function bindOverlayKeys(
     el.addEventListener('mousedown', (event) => {
       if (event.target.closest('[data-selectable]')) return;
       if (!event.target.closest('input, select, textarea, button, a, ui-glyph, ui-num, ui-list, ui-tabs, ui-button, [tabindex]')) {
-        event.preventDefault();
-        if (!el.contains(document.activeElement)) {
+        const resumeFocus = () => {
+          if (el.contains(document.activeElement)) return;
           const last = el.lastFocused;
           const resume = last?.isConnected && !last.disabled && !last.closest('[hidden]')
             ? last
@@ -120,6 +120,14 @@ export function bindOverlayKeys(
             suppressFocusScroll = true;
             try { resume.focus({ preventScroll: true }); } finally { suppressFocusScroll = false; }
           }
+        };
+        // A prevented mousedown never fires dragstart, so draggable elements keep the default
+        // and focus is restored after the browser has moved it.
+        if (event.target.closest('[draggable="true"]')) {
+          setTimeout(resumeFocus);
+        } else {
+          event.preventDefault();
+          resumeFocus();
         }
       }
     });

@@ -12,6 +12,21 @@ export class Notification extends HTMLElement {
       options.mode === 'choice' ||
       (!options.duration && Boolean(options.onConfirm || options.onCancel));
 
+    this._toastDuration = 0;
+    this._remainingMs = 0;
+    this._startedAt = 0;
+    this._timerRunning = false;
+    this._hovered = false;
+    this._focused = false;
+    this._toastHoverEnter = () => { this._hovered = true; this._syncToastTimer(); };
+    this._toastHoverLeave = () => { this._hovered = false; this._syncToastTimer(); };
+    this._toastFocusIn = () => { this._focused = true; this._syncToastTimer(); };
+    this._toastFocusOut = (event) => {
+      if (event.relatedTarget && this.contains(event.relatedTarget)) return;
+      this._focused = false;
+      this._syncToastTimer();
+    };
+
     this.content = document.createElement('div');
     this.content.className = 'ui-msg-text';
     if (message instanceof HTMLElement) this.content.appendChild(message);
@@ -88,16 +103,54 @@ export class Notification extends HTMLElement {
 
     if (this.options.duration) {
       const duration = Number(this.options.duration) || 2000;
+      this._toastDuration = duration;
+      this._remainingMs = duration;
       const progress = document.createElement('div');
       progress.className = 'ui-toast-progress';
       progress.style.setProperty('--toast-duration', `${duration}ms`);
       this.appendChild(progress);
-      this.timer = setTimeout(() => this.dismiss(), duration);
+      this.addEventListener('mouseenter', this._toastHoverEnter);
+      this.addEventListener('mouseleave', this._toastHoverLeave);
+      this.addEventListener('focusin', this._toastFocusIn);
+      this.addEventListener('focusout', this._toastFocusOut);
+      this._startToastTimer();
+    }
+  }
+
+  _startToastTimer() {
+    this._startedAt = Date.now();
+    this._timerRunning = true;
+    this.timer = setTimeout(() => this.dismiss(), this._remainingMs);
+  }
+
+  _pauseToastTimer() {
+    if (!this._timerRunning) return;
+    this._timerRunning = false;
+    clearTimeout(this.timer);
+    this.timer = null;
+    const elapsed = Math.max(0, Date.now() - this._startedAt);
+    this._remainingMs = Math.max(0, this._remainingMs - elapsed);
+    this.classList.add('ui-toast-paused');
+  }
+
+  _syncToastTimer() {
+    if (!this._toastDuration) return;
+    if (this._hovered || this._focused) {
+      this._pauseToastTimer();
+    } else if (!this._timerRunning) {
+      this.classList.remove('ui-toast-paused');
+      this._startToastTimer();
     }
   }
 
   disconnectedCallback() {
     clearTimeout(this.timer);
+    this.timer = null;
+    this._timerRunning = false;
+    this.removeEventListener('mouseenter', this._toastHoverEnter);
+    this.removeEventListener('mouseleave', this._toastHoverLeave);
+    this.removeEventListener('focusin', this._toastFocusIn);
+    this.removeEventListener('focusout', this._toastFocusOut);
   }
 
   show() {

@@ -10,6 +10,7 @@ import { runDataframeTests } from './Dataframe.test.ts';
 import { runDataValidatorTests } from './DataValidator.test.ts';
 import { runEnvAndPwaTests } from './EnvAndPwa.test.ts';
 import { runFileOpenTests } from './FileOpen.test.ts';
+import { runNotificationTests } from './Notification.test.ts';
 
 interface SuiteResult {
   name: string;
@@ -53,6 +54,7 @@ const suites: SuiteResult[] = [
   await runSuite('DataValidator', runDataValidatorTests),
   await runSuite('EnvAndPwa', runEnvAndPwaTests),
   await runSuite('FileOpen', runFileOpenTests),
+  await runSuite('Notification', runNotificationTests),
 ];
 
 const durationMs = performance.now() - startTime;

@@ -1733,6 +1733,8 @@ ui-input:has([aria-invalid="true"]) .ctrl-badge {
   animation: ui-toast-shrink var(--toast-duration, 2000ms) linear forwards;
 }
 
+.ui-toast-paused .ui-toast-progress { animation-play-state: paused; }
+
 .ui-toast-success .ui-toast-progress { background-color: var(--green); }
 .ui-toast-warning .ui-toast-progress { background-color: var(--orange); }
 .ui-toast-error .ui-toast-progress { background-color: var(--red); }

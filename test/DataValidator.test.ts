@@ -390,6 +390,13 @@ export function runDataValidatorTests(): { passed: number; failed: number } {
     assert.strictEqual(DataValidator.runRule(dfRules, 'strip_accents').proposals[0].newValue, 'cafe naive ss');
     assert.strictEqual(DataValidator.runRule(dfRules, 'titlecase').proposals.find(p => p.x === 7)?.newValue, 'John Doe');
 
+    const dfApostrophes = new Dataframe([["don't stop", "john's book", "'hello world'", "say 'hi'"]]);
+    const apostropheProps = DataValidator.runRule(dfApostrophes, 'titlecase').proposals;
+    assert.strictEqual(apostropheProps.find(p => p.x === 0)?.newValue, "Don't Stop");
+    assert.strictEqual(apostropheProps.find(p => p.x === 1)?.newValue, "John's Book");
+    assert.strictEqual(apostropheProps.find(p => p.x === 2)?.newValue, "'Hello World'");
+    assert.strictEqual(apostropheProps.find(p => p.x === 3)?.newValue, "Say 'Hi'");
+
     const dfNulls = new Dataframe([['NULL', 'N/A', '#N/A', 'NaN', 'None', 'undefined', 'valid']]);
     const nullProps = DataValidator.runRule(dfNulls, 'null_literals').proposals;
     assert.strictEqual(nullProps.length, 6);

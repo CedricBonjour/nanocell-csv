@@ -199,7 +199,8 @@ code {
   white-space: nowrap;
 }
 .br-copy-card:hover .br-copy-status,
-.br-banner-card:hover .br-copy-status { color: var(--slate-900); }
+.br-banner-card:hover .br-copy-status,
+.br-banner-card:hover .br-banner-download-btn { color: var(--slate-900); }
 .br-copy-card.is-copied .br-copy-status,
 .br-banner-card.is-copied .br-copy-status { color: var(--green-dark); }
 .br-copy-text {
@@ -299,6 +300,12 @@ code {
   font-size: 0.82rem;
   font-weight: 500;
 }
+.br-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
 .br-banner-copy-btn {
   appearance: none;
   border: none;
@@ -307,6 +314,18 @@ code {
   border-radius: 6px;
   font-family: inherit;
   cursor: pointer;
+}
+.br-banner-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.35rem;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--slate-600);
+  text-decoration: none;
+  white-space: nowrap;
 }
 .br-banner-stage {
   position: relative;

@@ -38,10 +38,16 @@
             <span class="br-chip" id="meta-banner-dims">1200&times;675</span>
             <span class="br-chip" id="meta-banner-counter">1 / 2</span>
           </div>
-          <button type="button" class="br-banner-copy-btn br-copy-status" id="meta-banner-status" aria-label="Copy current banner image to clipboard">
-            <svg class="br-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <span>Copy image</span>
-          </button>
+          <div class="br-banner-actions">
+            <button type="button" class="br-banner-copy-btn br-copy-status" id="meta-banner-status" aria-label="Copy current banner image to clipboard">
+              <svg class="br-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copy image</span>
+            </button>
+            <a class="br-banner-download-btn" id="meta-banner-download" href="/nanocell_meta_image_banner.webp" download="nanocell_meta_image_banner.webp" aria-label="Download nanocell_meta_image_banner.webp">
+              <svg class="br-btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Download</span>
+            </a>
+          </div>
         </div>
         <div class="br-banner-stage" id="meta-banner-stage">
           <div class="br-banner-track" id="meta-banner-track">
@@ -397,6 +403,7 @@
     const bannerDims = document.getElementById('meta-banner-dims');
     const bannerCounter = document.getElementById('meta-banner-counter');
     const bannerStatus = document.getElementById('meta-banner-status');
+    const bannerDownload = document.getElementById('meta-banner-download');
     const bannerPrev = document.getElementById('meta-banner-prev');
     const bannerNext = document.getElementById('meta-banner-next');
     const bannerDots = Array.from(document.querySelectorAll('#meta-banner-dots .br-carousel-dot'));
@@ -417,6 +424,11 @@
       if (bannerTrack) bannerTrack.style.transform = `translateX(-${activeBannerIdx * 100}%)`;
       if (bannerFile) bannerFile.textContent = current.file;
       if (bannerCounter) bannerCounter.textContent = `${activeBannerIdx + 1} / ${BANNERS.length}`;
+      if (bannerDownload) {
+        bannerDownload.href = current.src;
+        bannerDownload.download = current.file;
+        bannerDownload.setAttribute('aria-label', `Download ${current.file}`);
+      }
       syncBannerDims(activeBannerIdx);
       bannerDots.forEach((dot, idx) => {
         const active = idx === activeBannerIdx;
